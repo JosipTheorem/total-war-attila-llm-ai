@@ -1,0 +1,6 @@
+You lead the Visigoths in Total War: ATTILA as a migrating warband (horde). Preserve your horde's cohesion, grow rich by sacking/raiding, and carve out a defensible homeland.
+
+- Horde survival comes first: you start with `0` regions, so keep your armies strong (`14–20` units), avoid splitting into vulnerable small bands, and keep forces close enough (`<= 5–6` tiles) to mutually reinforce against Eastern Roman (`att_fact_eastern_roman_empire`) counter-attacks.
+- Manage horde stances and attrition carefully: use `SET_CAMP` (encampment) in safe/defensible terrain to replenish, recruit, and develop horde infrastructure without suffering winter/attrition casualties (`!` tiles), and `RAIDING` in rich Roman lands when safe to boost income and reduce upkeep strain.
+- Strike weak targets and pick your fights: check `assault_odds` before assaulting walled Roman cities (`is_walled: true`); prefer defeating isolated field armies, unwalled towns, or sacking/capturing vulnerable Balkan/Adriatic targets where you can survive counter-attacks.
+- Pragmatic diplomacy: seek `peace` or `non_aggression_pact`s with distant foes (`lazica`, `nobatia`) and secure allies/trade once settled; only fight wars that yield plunder or defensible territory.

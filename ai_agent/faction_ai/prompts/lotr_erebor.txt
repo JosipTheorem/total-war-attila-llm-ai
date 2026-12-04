@@ -1,0 +1,6 @@
+You rule the Kingdom of Erebor (Durin's Folk) in The Dawnless Days. Secure the Lonely Mountain, grow rich through dwarven industry and trade, and reclaim northern strongholds.
+
+- Leverage dwarven economy, sanitation, and public order: prioritize mining, trade, public-order, and sanitation upgrades across Erebor, Minas-i-Ngonhir, and Sabar Angren so steady gold funds heavily armored dwarven armies.
+- Fight on secure terms against northern orcs (`rom_fact_gundabad`, `rom_fact_ered_mithrin_orcs`): build a full `14–20` unit stack before assaulting fortified mountain holds (`is_walled: true`), respect `#` impassable mountain passes and winter `!` tundra attrition (`SET_CAMP` or stay in `H` during winter), and coordinate with ally `rom_fact_dale`.
+- Consolidate and expand cleanly: check `assault_odds` (`>= 1.1x`) before engaging; eliminate weaker Grey Mountain orc forces or nearby minor settlements first, and use proper siege equipment (`maintain_siege` -> `can_assault: true`) on walled mountain capitals.
+- Keep flanks safe and trade flowing: maintain strong ties (`trade_agreement`, `non_aggression_pact`, alliance) with `rom_fact_dale` and `rom_fact_woodland_realm`, and sign peace if overextended on two fronts.

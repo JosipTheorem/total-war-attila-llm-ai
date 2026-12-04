@@ -1,0 +1,148 @@
+# Total War Smart AI — Implemented Capabilities & Cross-Game Blueprint
+
+Purpose
+-------
+This document inventories everything currently implemented and proven in `total_war_smart_ai` (built first for Total War: ATTILA + Medieval Kingdoms 1212 AD), excluding open items in `TODO.txt`. When porting this architecture to another Total War title (Rome II, Shogun 2, Three Kingdoms, Warhammer, etc.), use this file as the exact feature checklist and contract specification that every subsystem must implement and verify.
+
+================================================================================
+1. CORE ARCHITECTURE & SAFETY INVARIANTS
+================================================================================
+1. Read-Only Observer (`state_reader`)
+   - Separate from write actions; dumps full campaign JSON on UUID handshake (`request.txt` -> `state.json`).
+2. Strictly Data-Driven Action Bridge (`state_writer` Lua + optional native C++ DLL)
+   - Consumes strict JSON commands (`command.json` -> `result.json` + `results/<command_id>.json`).
+   - Hard-rejects arbitrary Lua execution (`load`/`loadstring`), tracks processed `command_id`s across reloads, and records `before`/`after` snapshots per action.
+   - Installs strictly additively into campaign mod folders without overwriting vanilla entry points or third-party packs (`install.py`, dry-run default).
+3. Game Process & UI Controller (`game_controler`)
+   - Automates clean cold-boot save loading (`start_game_continue`) and safe End Turn progression (`end_turn`), including optional UI handlers for interruptions.
+4. LLM Faction Strategic Loop (`ai_agent`)
+   - Wraps official local CLIs (`codex_agent` and `agy_agent`) — model outputs JSON orders only, never engine code.
+   - Compresses raw multi-MB game dumps into a small faction-centered briefing, runs a single-turn LLM call with bounded cross-turn disk memory, validates every ID/cost/rule strictly in Python, schedules commands inside the exact AI turn window, and monitors failures with fail-safe turn recovery.
+5. Clear Separation of Verification Tiers
+   - Offline unit/mock tests (`python -m unittest discover -s tests -v`), dry-run previews, and real in-game verification on disposable saves (`AI_TEST.save`).
+
+================================================================================
+2. SUBSYSTEM 1: CAMPAIGN STATE OBSERVER (`state_reader`)
+================================================================================
+What the game observer exposes in `state.json`:
+- World/turn metadata: `request_id`, `elapsed_ms`, `twase_version`, `campaign_name`, `turn`, `season`, `is_player_turn`, `is_multiplayer`, `difficulty_level`, `campaign_type`, `climate_phase_index`, `player_faction`, `camera`, `current_ui_tab`, `saved_values`, `pending_battle`.
+- Per-faction state (`factions` + `inactive_factions`):
+  - `key`, localized `name`, `is_human`, `treasury`, `losing_money`, `has_food_shortage`, `research_queue_idle`, `home_region`, `leader_cqi`, `cai_stance_to_player`, `cai_stances_nonzero`, trade status flags (`sea_trade_route_raided`, `trade_route_limit_reached`, `trade_ship_not_in_trade_node`, `unused_international_trade_route`).
+  - Diplomatic relations: `at_war_with`, `allied_with`, `trading_with`, `attitudes` map (`faction_key -> score`), plus supplemental native `query_treaty("all")` (`non_aggression_pacts_with`, `defensive_allies_with`, `military_allies_with`, `vassals`, `overlord`).
+  - Owned `regions` keys, `levy_pool`, `characters`, and `forces`.
+- Per-character fields:
+  - `cqi`, `forename`, `forename_key`, `surname_key`, `age`, `rank`, `loyalty`, `gravitas`, `region`, `garrison_region`, `force_cqi`, `x`, `y`, `display_x`, `display_y`, `movement_per_turn`, `movement_percent` (note: in Attila this is % spent, so `briefing.py` inverts to `movement_remaining_pct`), role booleans (`is_general`, `is_admiral`, `is_colonel`, `is_champion`, `is_dignitary`, `is_spy`, `is_politician`, `is_faction_leader`, `in_settlement`, `in_port`, `is_besieging`, `is_blockading`, `is_ambushing`, `is_hidden`, `is_embedded_in_force`, `performed_action_this_turn`, `has_recruited_mercenaries`, `turns_at_sea`, `turns_in_enemy_regions`, `turns_in_own_regions`, battle/siege counters, `number_of_traits`).
+- Per-force fields:
+  - `force_cqi`, `general_cqi`, `embedded_character_cqis`, `is_army`, `is_navy`, `is_garrison`, `is_horde`, `garrison_region`, `stance`, `upkeep`, `contains_mercenaries`, and `units` (`key`, `strength_pct`, category/class/stats).
+- Per-region state (`regions`):
+  - Region `key`, localized `name`, `owner`, `(x, y)`, `public_order`, `sanitation`, `squalor`, `under_siege`, `garrison_unit_count`, `adjacent` neighbor keys, and construction `slots` (`name`, `type` primary/secondary, `has_building`, `building.{key, chain, health_pct}`).
+- Database lookups (`db_units`, `db_buildings`):
+  - Unit `recruitment_cost`, `upkeep_cost`, `create_time`, `num_men`; building `chain`, `level`, `create_cost`, `create_time`, `upkeep_cost`.
+- Event/UI diagnostics:
+  - `recent_events`, `ui_visible`, `live_api_methods` discovery helpers.
+- Crash-safety lesson for ports:
+  - Always probe and wrap unstable character/post-battle pointers carefully (e.g., in Attila `routed_in_battle()` and `body_guard_casulties()` dereference dangling pointers after AI battles and were removed).
+
+================================================================================
+3. SUBSYSTEM 2: CAMPAIGN ACTION BRIDGE & NATIVE DLL (`state_writer`)
+================================================================================
+A. Polling & Turn-Phase Scheduling (`scripting.lua`)
+- Polls `command.json` on a 1s `TimeTrigger` and on turn lifecycle events:
+  `immediate`, `FactionTurnStart`, `FactionBeginTurnPhaseNormal`, `CharacterTurnStart`, `CharacterTurnEnd`, `FactionAboutToEndTurn`, `FactionTurnEnd`.
+- Observed engine execution order per AI faction turn:
+  `FactionTurnStart` -> `FactionBeginTurnPhaseNormal` -> (Native CAI executes) -> `FactionAboutToEndTurn` -> `FactionTurnEnd`.
+- Supports `min_turn` gating, queued execution (`M.pending`), `clear_pending`, per-command result files (`results/<command_id>.json`), and thread-safe atomic command writes (`write.py` `_CMD_WRITE_LOCK` + unique temp files).
+
+B. Implemented Lua / Hybrid Actions (`SUPPORTED_ACTIONS`)
+1. Movement, Stance, Combat, Sieges & Garrison:
+   - `move_to` (exact `(x, y)`, supports `queued` flag, auto-unlocks character movement while optionally preserving faction lock via `enable_faction_movement`).
+   - `attack` (by `target_character_cqi`, or auto-resolves defender/garrison commander from `target_region_key`).
+   - `probe_siege`, `build_siege_equipment`, `maintain_siege`, `initiate_siege_assault` (native C++ helpers inspecting `Siege` + `SiegeEquipmentManager` + `Siege::CanAssault`, queuing rams/towers/ladders, calling `PreBattle_MaintainSiege` to dismiss AI-turn `popup_pre_battle` cleanly, and initiating siege assault once `can_assault=true`).
+   - Per-unit `index`, `cqi`, `key`, `class`, `category`, `strength_pct`, `is_land`, `is_navy`, `can_upgrade`, `can_upgrade_equipment`, `force_commander_cqi`, `unit_commander_cqi` (only set on commander cards).
+   - Native force management (`state_writer.dll`): `probe_force_management`, `raise_army`, `appoint_general`, `transfer_units`, `merge_units`, `disband_unit` (land army caps, general candidate pool, bodyguard key, WeakRef handle resolution).
+   - Naval & amphibious awareness: `is_navy`, `is_at_sea`, `turns_at_sea`, `in_port`, `is_blockading`, `has_port`, `has_naval_garrison`, and `prefer_naval_garrison` siege attack targeting.
+   - `force_character_force_into_stance` (`DEFAULT`, `SET_CAMP`, `MUSTER`). Note: commits asynchronously ~1–2 ticks later.
+   - `replenish_action_points`, `zero_action_points`.
+   - `enable_movement_for_character`, `disable_movement_for_character`, `enable_movement_for_faction`, `disable_movement_for_faction`.
+   - `join_garrison`, `leave_garrison` (exposed; note `cm:leave_garrison` is a stub in Attila, so settlement exit uses `move_to`/`attack`).
+   - `force_change_cai_faction_personality`.
+2. Recruitment & Buildings (Native C++ DLL + Lua):
+   - `probe_character_recruit`: lists available unit keys, costs, and pool flags without mutating state (supports both horde camps and settled land/naval provinces).
+   - `recruit_unit`: queues specific unit keys directly for both horde camps and settled land/naval provinces (supports `force_muster_stance`; in Attila settled provinces still require `MUSTER` stance).
+   - `probe_slot`: inspects building slot site pointer, current building, and active construction project.
+   - `construct_building`: starts construction/upgrade directly via engine site-construction call, honoring treasury, prerequisites, and slot unlock rules.
+   - `repair_building`: triggers native building repair (`site->vtable[0x20]`) on damaged built slots (`health_pct < 100`).
+   - `instantly_dismantle_building`: downgrades/removes a building via `cm:instantly_dismantle_building` (one tier per call).
+   - `unlock_technology`: unlocks tech node prerequisite availability (`cm:unlock_technology`).
+3. Diplomacy & 4-Direction Negotiation Control (Native C++ DLL + Lua):
+   - `force_declare_war`, `force_make_peace`, `faction_offers_peace_to_other_faction`, `force_make_trade_agreement`, `force_make_vassal`, `force_break_non_aggression_pact`, `force_break_alliance`, `force_break_defensive_alliance`, `force_break_military_alliance`.
+   - `force_diplomacy`: expands `"all"` to all 31 explicit diplomacy strings (Attila ignores literal `"all"`), supports `bidirectional` and asymmetric `reverse_can_offer` / `reverse_can_accept` flags so AI outgoing deals are locked while incoming deals stay enabled.
+   - `query_treaty`: native read-only treaty-manager hash walk returning pair flags or full faction treaty lists (`non_aggression_pacts_with`, `defensive_allies_with`, `military_allies_with`, `vassals`, `overlord`).
+   - `probe_negotiation`: inspects active world negotiation manager state.
+   - `propose_deal`: builds native deal terms (`trade_agreement`, `non_aggression_pact`, `defensive_alliance`, `military_alliance`, `military_access`, `peace`, `make_tributary`, `payments` + scalar `offer_gold`/`demand_gold`) and dispatches real negotiations toward either AI targets (immediate AI evaluation) or the human player (opens UI offer).
+   - `enable_diplomacy_hook` / `disable_diplomacy_hook`: inline C++ hook on AI negotiation handler (`CAI_RespondToNeg`) providing:
+     * Live RPC forwarding of Human -> Controlled-AI proposals (`diplomacy_request.json` -> `diplomacy_response.json`).
+     * In-memory capture queue of AI -> Controlled-AI incoming proposals via `pop_incoming_offers`.
+4. Turn Pause/Resume & Diagnostics:
+   - `disable_end_turn`, `force_end_turn` (`cm:end_turn(true)`) — enables holding an AI faction's turn open at `FactionAboutToEndTurn` while executing `immediate` commands, then releasing cleanly.
+   - `inspect` (faction/character/slot + recursive UI tree inspection with root dimensions & button snapshots), `version` (DLL ABI + SHA-256 verification).
+5. UI Automation (`SimulateLClick` + component snapshot):
+   - `end_turn` (supports `confirm_warning`, checks `"active"` or `"hover"` states), `respond_diplomacy` (visible subtree filtering across `subpanel_group`, `war_declared -> button_ok_war_declared`, `offers_panel -> button_set*`, and `ally_attacked`), `respond_dilemma`, `respond_battle` (two-stage `popup_pre_battle` -> `autoresolve_panel` -> `button_balanced`, `button_set_siege -> button_continue_siege`, and `tx_battle_results`-aware `popup_battle_results` dismissal).
+
+================================================================================
+4. SUBSYSTEM 3: LAUNCHER & UNATTENDED TURN CONTROLLER (`game_controler`)
+================================================================================
+- Cold-Boot Launcher (`game_controler/start_game_continue/launch_continue.py`):
+  - Validates game exe, AppID file, mod load-order file (`used_mods.txt`), pack presence, script extender, installed mod scripts/DLL, and target save (`--save`, newest save default).
+  - Spawns game detached (`DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP`) or reuses existing instance (`--reuse-running`), failing fast if the game crashes during startup, and confirms readiness via `state_writer` (`version`) + `state_reader`.
+- End-Turn & Popup Controller (`game_controler/end_turn/end_turn.py`):
+  - Preflight safety checks: verifies `is_player_turn`, no active battle, no blocking UI, and `button_end_turn` ready (`"active"` or `"hover"`).
+  - Optional automated popup responders (`confirm_warning` for `end_turn_warning`, `auto_diplomacy` for `diplomacy_dropdown`/`ally_attacked`, `auto_dilemma` for `events_dropdown -> requires_response -> event_dilemma`, `auto_battle` for `popup_pre_battle` + `autoresolve_panel` + `popup_battle_results`).
+  - Resolution-aware Win32 `PostMessageW` fallback click scaled by `GetClientRect / root_w, root_h` after a `1.1s` close-animation settle window (skipping fallback right after `button_autoresolve` so `autoresolve_panel` can slide out cleanly), loop/retry bounds (`same_popup_clicks <= 20`, `attempt` button rotation), and automatic `Attila.exe` exit detection + state verification.
+
+================================================================================
+5. SUBSYSTEM 4: LLM FACTION STRATEGIC BRAIN (`ai_agent`)
+================================================================================
+A. CLI Clients (`codex_agent`, `agy_agent`)
+- Discovers local official CLI binaries (`codex`, `agy`/`gemini`), supports model & reasoning/thinking level flags, `--dry-run`, and timeout handling.
+
+B. Compact Briefing Builder (`ai_agent/faction_ai/briefing.py` + `config.py`)
+- Editable defaults in `config.py` (`AGENT`, `MODEL`, `THINKING`, `PROMPT_NAME`, `MAX_HISTORY=15`, `MAX_TURN_STEPS=3`, `NEARBY_RADIUS=65.0`, `DEBUG_ORDER_REASONS=False`).
+- Converts raw `~4 MB` `state.json` into a `~7.3 KB` compact JSON briefing centered on the controlled faction (~`18 KB` total prompt with compact formatting & optional `"reason"` omission):
+  - Own faction summary (`treasury`, `losing_money`/`has_food_shortage` when true, active war/alliance/trade/NAP/vassal/overlord lists, `incoming_offers`, attitudes).
+  - Own mobile field armies (`cqi`, name, `(x, y)`, region, true-only `in_settlement`/`is_at_sea`/`in_port`/`is_navy`/`is_besieging`, stance, inverted `movement_remaining_pct`, explicit `can_move`, `unit_count`, `avg_strength_pct`, `role_summary`, per-card `units` roster with `cmd` from `unit_commander_cqi`, attached affordable `recruit_options` with `needs_muster`, and `siege` state), plus `force_management` (`army_count`, `army_cap`, `candidates`). Properly distinguishes zero-upkeep settled static garrisons from replacement colonels commanding paid field forces after general death.
+  - Own settlements (`key`, name, coords, `public_order`, `sanitation`, `squalor`, `garrison_unit_count`, built-only `slots` omitting `health_pct` unless `< 100`, damaged-only `repair_options`, and `construct_building` `build_options` divided into `upgrade` vs `new_building` filtered by `locked_slots`).
+  - Nearby factions only (player, war/treaty/offer partners, or within nearby radius), with their `nearby_regions` (true-only `is_walled`/`has_port`/`is_adjacent_to_us`, `distance_to_us`, `garrison_unit_count`) and `nearby_armies`.
+  - Filtered `recent_events` (noise/CAI tax/research/build events stripped and scoped to relevant factions).
+
+C. Persistent Cross-Turn Memory (`ai_agent/faction_ai/memory.py`)
+- Stores per-faction JSON (`last_turn`, `current_goal`, `plan_notes`, auto-diffed `milestones` capped at `10`, `declined_deals` tracker, AI-maintained `lessons` capped at `8`, capped `15`-turn `recent_history`, `last_order_results`, `locked_slots` tied to primary slot building key so empty slots unlock automatically when the city tiers up, plus hidden `_prev_snapshot` stripped before prompting).
+
+D. Strict Order Schema & Validator (`ai_agent/faction_ai/planner.py`, `executor.py`)
+- Supported JSON order types:
+  - Army & Roster: `move_army`, `attack_settlement` (checks war status; initiates siege + delayed `build_siege_equipment` & `maintain_siege` on `is_walled: true` targets without artillery, gates assault on `can_assault: true` for already-besieging armies via `initiate_siege_assault`, sets `prefer_naval_garrison` for coastal assaults), `maintain_siege`, `build_siege_equipment`, `attack_army`, `set_stance` (`DEFAULT`, `SET_CAMP` when outside city and not at sea, `MUSTER` field or city), `recruit_unit` (max 2/army/turn, treasury-checked, auto-emits Batch 1 `MUSTER` + 1.5s settle before Batch 2 `recruit_unit`), `raise_army`, `appoint_general`, `transfer_units`, `merge_units`, `disband_unit` (protecting commander cards via `cmd`), `hold`.
+  - City: `construct_building` (strictly matched against `build_options` + remaining treasury), `repair_building` (exposed & schema-included only when damaged slots `< 100%` exist and not under siege), `dismantle_building`.
+  - Diplomacy: `declare_war`, `offer_peace`, `propose_deal` (pre-filters already-active treaties against `treaties_with_us` / `trading_with`), `break_treaty` (diplomacy orders sorted first so same-turn `declare_war` unlocks `attack_*`).
+- Strict validator rejects unknown IDs, duplicate army/slot/target orders, insufficient treasury, invalid war/peace preconditions, and illegal stance combinations cleanly and reports rejections in `last_order_results`.
+
+E. Automatic Turn Watcher & Manual Turn Runner (`watch_turns.py`, `run_turn.py`)
+- `run_turn.py`: supports `--no-ai`, dry-run preview, live execution (`pre-turn` multi-phase or `mid_turn=True` `immediate`), live `probe_character_recruit`, and a bounded intra-turn follow-up loop (`MAX_TURN_STEPS=3`) within one persistent `TurnSession` (`CodexSession` `exec resume` or `AgySession` `stream-json` pipe) sending compact delta JSON when builds/repairs fail, deals reject, armies stick, forces raise, popups resolve, or new enemies appear.
+- `watch_turns.py`:
+  - Locks outgoing native CAI diplomacy & activates native Human->LLM / AI->LLM diplomacy hook cleanly.
+  - Polls and answers Human->LLM `diplomacy_request.json` offers in character via `plan_diplomacy_response`.
+  - Arms `FactionTurnStart` hold (`disable_movement_for_faction` + `disable_end_turn(true)`), waits for `FactionAboutToEndTurn`, logs `native_cai_treasury` spending (`turn_start -> after_cai`), drains `pop_incoming_offers`, runs `run_faction_turn(..., mid_turn=True, execute=True)`, waits for async commands, releases turn (`enable_movement_for_faction` + `disable_end_turn(false)` + `force_end_turn(true)`), and re-arms for `turn + 1`.
+  - Fail-safe `finally` recovery unlocks movement, clears pending holds, forces end turn if currently held, and disables the native diplomacy hook cleanly.
+- Personality System (`ai_agent/faction_ai/prompts/*.txt`):
+  - Modular plain-text doctrines (`scotland.txt`, `scotland_warlord.txt`, `scotland_defensive.txt`, `scotland_builder_diplomat.txt`) verified to produce distinct military, economic, and diplomatic behavior from the same codebase.
+
+================================================================================
+6. VERIFICATION & PORTING CHECKLIST FOR ANOTHER TOTAL WAR GAME
+================================================================================
+When adapting this project to another Total War engine/game, verify each layer in order:
+1. Mod Injection & Read-Only State: Confirm script loader (or mod pack hook), verify `state_reader` schema without unstable/crashing getters, check AP semantics (normal vs inverted % spent) and stance strings.
+2. Safe Turn Control: Verify `FactionTurnStart` -> CAI -> `FactionAboutToEndTurn` -> `FactionTurnEnd` hook ordering, `move_to`, `attack` (field + settlement garrison), `disable_movement_*`, `disable_end_turn` + `force_end_turn`.
+3. Economy & Recruitment Native Hooks (if Lua API lacks direct calls): Reverse-engineer building site construction, settled/horde unit pool + recruit execution, and diplomacy negotiation structs + treaty state reader + AI incoming/player RPC hook.
+4. UI Automation Mapping: Map End Turn button IDs/states, confirmation modal, pre-battle & battle-results panels (including 2-stage autoresolve & Victory/Defeat button containers), dilemmas/events, ally calls, and diplomacy response/notification panels.
+5. Offline Unit Suite: Port mock Lua harness tests + briefing/executor/watcher/UI-controller unit tests cleanly so every safety invariant runs offline in seconds.
+6. Live Smoke Tests: Validate Turn 1 dry-run, Turn 1->2 manual/watch_turns, settled recruitment completion across turns, human & AI diplomacy round-trips, and a multi-turn unattended dual-personality test (aggressive vs defensive) while keeping game audio muted and display awake.
+(For open ATTILA-specific follow-ups such as native CAI treasury blocking, prompt trimming, and multi-AI factions, see `TODO.txt`.)

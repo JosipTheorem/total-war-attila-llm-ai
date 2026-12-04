@@ -1,0 +1,56 @@
+# ---------- Python / tooling ----------
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.vscode/
+.idea/
+*.log
+
+# ---------- Local backups and scratch ----------
+_backup_before_*/
+*.bak
+*.tmp
+New Text Document*.txt
+TODO.txt
+
+# ---------- Live game bridge (generated at runtime) ----------
+state_reader/request.txt
+state_reader/state.json
+state_reader/state.json.tmp
+state_writer/command.json
+state_writer/result.json
+state_writer/results/
+state_writer/tick_log.txt
+state_writer/tick_debug.flag
+
+# Native build intermediates (state_writer.dll itself stays tracked)
+state_writer/native/build/*.obj
+state_writer/native/build/*.exp
+state_writer/native/build/*.lib
+state_writer/native/build/*.pdb
+state_writer/native/build/*.ilk
+state_writer/native/build/_build_x86.bat
+state_writer/native/build/build_meta.json
+
+# ---------- Faction AI runtime data ----------
+ai_agent/faction_ai/cache/
+ai_agent/faction_ai/memory/
+
+# ---------- Launcher user data (contains local paths) ----------
+campaign_data/launcher/.bridge.lock
+campaign_data/launcher/profiles/
+campaign_data/launcher/sessions/
+campaign_data/launcher/model_cache.json
+campaign_data/launcher/commands.txt
+
+# ---------- Campaign test runs, benchmarks, prompt dumps ----------
+# Everything in campaign_data except the launcher and the smoke-test script.
+campaign_data/*
+!campaign_data/launcher/
+!campaign_data/run_universality_smoke.py
+
+# ---------- Legacy gpt_tools archive ----------
+gpt_tools/

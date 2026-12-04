@@ -1,0 +1,3 @@
+LIBRARY state_writer
+EXPORTS
+    luaopen_state_writer

@@ -1,0 +1,797 @@
+"""Supervise one Attila session over stdin/stdout JSON Lines."""
+
+from __future__ import annotations
+
+import contextlib
+import ctypes
+from ctypes import wintypes
+from dataclasses import asdict, replace
+import json
+import os
+from pathlib import Path
+import queue
+import shutil
+import struct
+import sys
+import tempfile
+import threading
+import time
+from typing import Any, TextIO
+from uuid import uuid4
+
+from ai_agent.agy_agent.client import find_agy
+from ai_agent.codex_agent.client import find_codex
+from ai_agent.claude_agent.client import find_claude
+from ai_agent.faction_ai import config, diplomatic_chat, watch_turns as watcher
+from state_writer import install
+from . import profiles
+
+launch = watcher.lc_mod
+writer = watcher.sw_write
+MAX_LINE = 65_536
+MAX_CHAT_TEXT = 2_000
+MAX_CAMPAIGN_ARCHIVES = 3
+
+
+class JsonEvents:
+    def __init__(self, stream: TextIO) -> None:
+        self.stream = stream
+        self.lock = threading.Lock()
+        self.sequence = 0
+
+    def __call__(self, event: str, **fields: Any) -> None:
+        with self.lock:
+            self.sequence += 1
+            record = {"event": event, "seq": self.sequence, "time": time.time(), **fields}
+            line = json.dumps(record, ensure_ascii=False, allow_nan=False)
+            if len(line.encode("utf-8")) >= MAX_LINE:
+                line = json.dumps({
+                    "event": "error", "seq": self.sequence, "time": record["time"],
+                    "error": f"{event} exceeded the size limit.",
+                })
+            try:
+                print(line, file=self.stream, flush=True)
+            except (BrokenPipeError, OSError):
+                # stdin EOF still initiates session cleanup if the window was closed.
+                pass
+
+
+@contextlib.contextmanager
+def bridge_lock(folder: Path):
+    """Make concurrent launcher workers fail before touching the shared bridge."""
+    folder.mkdir(parents=True, exist_ok=True)
+    with (folder / ".bridge.lock").open("a+b") as handle:
+        try:
+            if os.name == "nt":
+                import msvcrt
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            raise RuntimeError("Another launcher worker owns the Attila bridge.") from exc
+        yield
+
+
+class GameProcess:
+    """Keep a handle to the verified Windows process for this session."""
+
+    def __init__(self, root: Path, pid: int | None = None) -> None:
+        if os.name != "nt":
+            raise OSError("Live Attila sessions require Windows.")
+        api = launch._k32
+        if pid is None:
+            api.GetProcessId.argtypes = [wintypes.HANDLE]
+            api.GetProcessId.restype = wintypes.DWORD
+            if not launch.is_attila_running():
+                raise RuntimeError("Attila.exe is not running.")
+            with launch._PROCESS_CACHE_LOCK:
+                cached = launch._PROCESS_HANDLE_CACHE.get("attila.exe")
+                pid = int(api.GetProcessId(cached)) if cached else None
+        if not pid:
+            raise RuntimeError("Could not identify the running Attila process.")
+        self.handle = api.OpenProcess(launch._PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        if not self.handle:
+            raise RuntimeError("Could not open the running Attila process.")
+        self.api = api
+        self.pid = pid
+        try:
+            api.QueryFullProcessImageNameW.argtypes = [
+                wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD),
+            ]
+            api.QueryFullProcessImageNameW.restype = wintypes.BOOL
+            length = wintypes.DWORD(32768)
+            path = ctypes.create_unicode_buffer(length.value)
+            if not api.QueryFullProcessImageNameW(self.handle, 0, path, ctypes.byref(length)):
+                raise RuntimeError("Could not verify the Attila executable path.")
+            if Path(path.value).resolve() != (root / "Attila.exe").resolve():
+                raise RuntimeError("The running Attila instance is from a different game root.")
+            times = [wintypes.FILETIME() for _ in range(4)]
+            api.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
+            api.GetProcessTimes.restype = wintypes.BOOL
+            got_times = api.GetProcessTimes(self.handle, *(ctypes.byref(value) for value in times))
+            created = (times[0].dwHighDateTime << 32 | times[0].dwLowDateTime) if got_times else 0
+            self.identity = f"{pid}:{created}"
+        except BaseException:
+            self.close()
+            raise
+
+    def running(self) -> bool:
+        code = wintypes.DWORD()
+        return bool(
+            self.handle and self.api.GetExitCodeProcess(self.handle, ctypes.byref(code))
+            and code.value == launch._STILL_ACTIVE
+        )
+
+    def close(self) -> None:
+        if self.handle:
+            self.api.CloseHandle(self.handle)
+            self.handle = None
+
+
+def preflight(profile: profiles.Profile, *, starting: bool) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    env = launch.inspect_launch_environment(
+        profile.game_root, profile.save_dir, save_name=None,
+        allow_empty_mods=profile.allow_vanilla, require_save=False,
+    )
+    if starting and profile.save_name:
+        candidate = profile.save_dir / profile.save_name
+        if candidate.is_file():
+            env["target_save"] = {"name": profile.save_name, "path": str(candidate)}
+    setup = install.inspect_environment(profile.game_root)
+    campaign = env["installed_campaign_mods"].get(profile.campaign_folder, {})
+    checks = []
+
+    def add(label: str, ok: bool, detail: str) -> None:
+        checks.append({"label": label, "ok": ok, "detail": detail})
+
+    add("Attila and Steam App ID", env["exe_exists"] and env["steam_appid_ok"], env["exe_path"])
+    add("Active mod list", env["used_mods"]["valid"], str(env["used_mods"]["path"]))
+    if profile.preset == "mk1212":
+        packs = {name.lower() for name in env["used_mods"].get("mods", [])}
+        add("MK 1212 scripts pack", "1-1212scripts.pack" in packs, "1-1212scripts.pack")
+    add("Compatible game engine", setup["engine_sha256_ok"], str(setup["engine_dll"]))
+    add("TWASE and auto-load", setup["twase_present"] and setup["twase_auto_load_mods"] is True,
+        str(profile.game_root / "TWASE"))
+    add("Reader and writer campaign scripts", all(campaign.get(key) for key in ("state_reader", "state_writer")),
+        profile.campaign_folder)
+    dll = profile.game_root / "state_writer.dll"
+    try:
+        pe = install.parse_pe_exports(dll)
+        dll_ok = pe["is_x86"] and "luaopen_state_writer" in pe["exports"]
+    except (OSError, ValueError, RuntimeError, struct.error):
+        dll_ok = False
+    add("Writer DLL", dll_ok, str(dll))
+    if starting:
+        target_save = env.get("target_save")
+        save_path = Path(target_save["path"]) if isinstance(target_save, dict) and target_save.get("path") else None
+        save_ok = bool(profile.save_name is not None and save_path is not None and save_path.is_file())
+        detail = str(save_path) if save_path is not None else f"Missing save: {profile.save_name or '(none selected)'}"
+        add("Selected save", save_ok, detail)
+        add("Attila save directory", profile.save_dir == launch.default_save_dir().resolve(), str(profile.save_dir))
+    agents = [faction.ai.agent for faction in profile.factions]
+    if profile.emperor_ai is not None and profile.imperial_mode in ("auto", "council"):
+        agents.append(profile.emperor_ai.agent)
+    for agent in dict.fromkeys(agents):
+        try:
+            program = {"agy": find_agy, "claude": find_claude}.get(agent, find_codex)()
+        except (OSError, RuntimeError) as exc:
+            add(f"{agent} CLI", False, str(exc))
+        else:
+            add(f"{agent} CLI", True, str(program))
+    return env, checks
+
+
+def _bounded_turn(report: dict[str, Any]) -> dict[str, Any]:
+    planning = [item for item in report.get("planning") or [] if isinstance(item, dict)]
+    return {
+        "turn": report.get("turn"),
+        "faction_key": report.get("faction_key"),
+        "status": report.get("status", "ok"),
+        "error": str(report.get("error") or "")[:1000],
+        "summary": str(report.get("thought_summary") or "")[:4000],
+        "held_seconds": report.get("held_seconds"),
+        "timing": report.get("timing") or [],
+        "planning": [
+            {key: item[key] for key in ("role", "seconds", "speculative_hit", "speculative_saved_seconds") if key in item}
+            for item in planning[:30]
+        ],
+        "speculative_hit": bool(report.get("speculative_hit")),
+        "valid_count": len(report.get("valid_orders") or []),
+        "rejected_count": len(report.get("rejected_orders") or []),
+        "orders": [
+            {"type": str(order.get("type") or "")[:80], "reason": str(order.get("reason") or "")[:180]}
+            for name in ("valid_orders", "rejected_orders") for order in (report.get(name) or [])[:16]
+            if isinstance(order, dict)
+        ],
+    }
+
+
+def bind_campaign_memory(
+    folder: Path,
+    state: dict[str, Any],
+    process_identity: str,
+    *,
+    keep_archives: int = MAX_CAMPAIGN_ARCHIVES,
+) -> Path | None:
+    """Archive prior profile data when the launcher sees a fresh campaign."""
+    binding_path = folder / "campaign_memory.json"
+    try:
+        previous = json.loads(binding_path.read_text(encoding="utf-8"))
+    except (FileNotFoundError, ValueError):
+        previous = {}
+    if not isinstance(previous, dict):
+        previous = {}
+    binding = {
+        "campaign": state.get("campaign_name"),
+        "player": state.get("player_faction"),
+        "process": process_identity,
+    }
+    changed_campaign = any(previous.get(key) and previous[key] != binding[key] for key in ("campaign", "player"))
+    turn_one = state.get("turn") == 1
+    new_start = turn_one and previous.get("process") != process_identity
+    if turn_one and not new_start:
+        for path in (folder / "memory").glob("*.json"):
+            try:
+                memory = json.loads(path.read_text(encoding="utf-8"))
+            except (FileNotFoundError, ValueError):
+                continue
+            last_turn = memory.get("last_turn") if isinstance(memory, dict) else None
+            if isinstance(last_turn, int) and last_turn > 1:
+                new_start = True
+                break
+
+    archived = None
+    campaign_data = [folder / name for name in ("memory", "chat", "turn-audit.jsonl", "turn-timing.jsonl")
+                     if (folder / name).exists()]
+    if (changed_campaign or new_start) and campaign_data:
+        archive_root = folder / "campaign_archive"
+        archive_root.mkdir(parents=True, exist_ok=True)
+        archived = Path(tempfile.mkdtemp(prefix=time.strftime("%Y%m%d-%H%M%S-"), dir=archive_root))
+        for path in campaign_data:
+            path.rename(archived / path.name)
+        if binding_path.is_file():
+            binding_path.rename(archived / binding_path.name)
+        if keep_archives > 0:
+            archives = sorted(
+                (p for p in archive_root.iterdir() if p.is_dir()),
+                key=lambda p: (p.stat().st_mtime_ns, p.name),
+                reverse=True,
+            )
+            for old in archives[keep_archives:]:
+                if old != archived:
+                    shutil.rmtree(old, ignore_errors=True)
+    if archived is not None or binding != previous:
+        folder.mkdir(parents=True, exist_ok=True)
+        temp = binding_path.with_suffix(".tmp")
+        temp.write_text(json.dumps(binding, ensure_ascii=False) + "\n", encoding="utf-8")
+        temp.replace(binding_path)
+    return archived
+
+
+class SessionWorker:
+    def __init__(self, emit: JsonEvents, *, data_dir: Path = profiles.DATA_DIR) -> None:
+        self.emit = emit
+        self.data_dir = data_dir
+        self.actions: queue.Queue[dict[str, Any]] = queue.Queue(maxsize=16)
+        self.stop = threading.Event()
+        self.pause = threading.Event()
+        self.closing = threading.Event()
+        self.lock = threading.RLock()
+        self.phase = "idle"
+        self.profile: profiles.Profile | None = None
+        self.player: str | None = None
+        self.campaign: str | None = None
+        self.process: GameProcess | None = None
+        self.lease: contextlib.ExitStack | None = None
+        self.recovery: dict[str, Any] = {}
+
+    def _phase(self, name: str, **fields: Any) -> None:
+        with self.lock:
+            self.phase = name
+            self.emit("session", phase=name, **fields)
+
+    def _queue(self, command: dict[str, Any]) -> None:
+        try:
+            self.actions.put_nowait(command)
+        except queue.Full as exc:
+            raise ValueError("The launcher is busy. Try again after the current action.") from exc
+
+    def accept(self, command: dict[str, Any]) -> None:
+        """Accept control and chat while the main thread is inside the watcher."""
+        name = command.get("cmd")
+        with self.lock:
+            if name == "shutdown":
+                self.closing.set()
+                self.stop.set()
+            elif name == "stop":
+                if self.phase in ("checking", "starting", "watching", "pausing", "paused", "recovery"):
+                    self.stop.set()
+                    self._phase("stopping")
+            elif name == "pause":
+                if self.phase != "watching":
+                    raise ValueError("Pause requires a running watcher.")
+                self.pause.set()
+                self._phase("pausing")
+            elif name in ("send_chat", "chat_history"):
+                self._chat(command, send=name == "send_chat")
+            elif name == "recover":
+                if self.phase == "watching":
+                    self._queue(command)
+                    self.pause.set()
+                    self._phase("pausing")
+                elif self.phase in ("paused", "recovery"):
+                    self._queue(command)
+                else:
+                    raise ValueError("Recovery needs a session owned by this worker.")
+            elif name == "resume":
+                if self.phase != "paused":
+                    raise ValueError("Resume requires a paused session with confirmed cleanup.")
+                self._queue(command)
+                self.pause.clear()
+                self._phase("starting")
+            elif name in ("check", "install", "scan", "start", "attach"):
+                if self.phase != "idle":
+                    raise ValueError("Stop the current session before starting another setup action.")
+                self._queue(command)
+                self.stop.clear()
+                self.pause.clear()
+                self._phase("starting" if name in ("start", "attach") else "checking")
+            else:
+                raise ValueError(f"Unknown worker command: {name!r}")
+
+    def read_commands(self, stream: TextIO) -> None:
+        while not self.closing.is_set():
+            line = stream.readline(MAX_LINE + 1)
+            if not line:
+                self.accept({"cmd": "shutdown"})
+                break
+            try:
+                if len(line.encode("utf-8")) > MAX_LINE or not line.endswith("\n"):
+                    while line and not line.endswith("\n"):
+                        line = stream.readline(MAX_LINE + 1)
+                    raise ValueError("Worker command exceeded the line limit or was incomplete.")
+                command = json.loads(line)
+                if not isinstance(command, dict):
+                    raise ValueError("Worker commands must be JSON objects.")
+                self.accept(command)
+            except (OSError, ValueError) as exc:
+                self.emit("error", error=str(exc)[:1500])
+
+    def _chat(self, command: dict[str, Any], *, send: bool) -> None:
+        profile, player = self.profile, self.player
+        if profile is None or player is None:
+            raise ValueError("Start or attach to a campaign to use diplomacy chat.")
+        recipient = command.get("faction_key")
+        if recipient not in {faction.key for faction in profile.factions}:
+            raise ValueError("Choose a watched faction.")
+        folder = profile.folder(self.data_dir) / "chat"
+        if send:
+            if self.phase != "watching" or self.stop.is_set() or self.pause.is_set():
+                raise ValueError("Resume the session to send a message.")
+            message = command.get("text")
+            if not isinstance(message, str) or not message.strip() or len(message) > MAX_CHAT_TEXT:
+                raise ValueError(f"Enter a message up to {MAX_CHAT_TEXT} characters.")
+            diplomatic_chat.send(folder, player, recipient, message)
+            self.emit("chat_sent", faction_key=recipient)
+        messages = diplomatic_chat.thread(folder, player, recipient)[-16:]
+        self.emit("chat_history", faction_key=recipient, messages=[
+            {
+                "sender": msg.get("sender"), "recipient": msg.get("recipient"),
+                "turn": msg.get("turn"), "text": msg["text"][:900],
+            }
+            for msg in messages
+        ])
+
+    def _check_cancel(self) -> None:
+        if self.stop.is_set():
+            raise InterruptedError("Stopped by the launcher.")
+        if self.process is not None and not self.process.running():
+            raise RuntimeError("The verified Attila process exited.")
+
+    def _attach_snapshot(self, require_writer: bool) -> dict[str, Any]:
+        state = {}
+
+        def read() -> dict[str, Any]:
+            state.update(launch.read_campaign_state(timeout_s=15, check_cancel=self._check_cancel))
+            return state
+
+        if require_writer:
+            launch.wait_for_campaign_ready(timeout_s=120, read_state_fn=read, check_cancel=self._check_cancel)
+        else:
+            read()
+        self.emit("factions", choices=profiles.faction_choices(state), player=state.get("player_faction"),
+                  campaign=state.get("campaign_name"), turn=state.get("turn"))
+        return state
+
+    def _cleanup_session(self, **fields: Any) -> None:
+        if self.process is not None:
+            self.process.close()
+            self.process = None
+        if self.lease is not None:
+            self.lease.close()
+            self.lease = None
+        with self.lock:
+            self.player = None
+            self.campaign = None
+            self.profile = None
+            self.recovery = {}
+            self._phase("idle", **fields)
+
+    def _scan_factions(self, game_root: Any) -> None:
+        if not isinstance(game_root, str) or not game_root.strip():
+            raise ValueError("Enter the Attila install path before scanning.")
+        with bridge_lock(self.data_dir), contextlib.closing(GameProcess(Path(game_root).expanduser().resolve())) as process:
+            self.process = process
+            try:
+                self._attach_snapshot(require_writer=False)
+            finally:
+                self.process = None
+
+    def _setup_action(self, name: str, profile: profiles.Profile) -> None:
+        with bridge_lock(self.data_dir):
+            self._check_cancel()
+            if name == "install":
+                plan = install.plan_install(
+                    profile.game_root, [profile.campaign_folder], discover_logs=True, with_state_reader=True,
+                )
+                env = plan["environment"]
+                if install.is_attila_running() or env["attila_running"]:
+                    raise RuntimeError("Exit Attila before installing the bridge.")
+                if not env["twase_present"] or env["twase_auto_load_mods"] is not True:
+                    raise RuntimeError("TWASE with auto_load_mods=true is required for the bridge.")
+                self._check_cancel()
+                result = install.apply_install(plan)
+                self.emit("install_complete", files=result["installed_files"], unchanged=result["skipped_unchanged"])
+            env, checks = preflight(profile, starting=profile.save_name is not None)
+            self.emit(
+                "preflight",
+                checks=checks,
+                attila_running=bool(env.get("attila_running")),
+                active_mods=list(env.get("used_mods", {}).get("mods") or []),
+            )
+
+    def _start(self, name: str, profile: profiles.Profile) -> None:
+        self.lease = contextlib.ExitStack()
+        self.lease.enter_context(bridge_lock(self.data_dir))
+        self._check_cancel()
+        writer.enable_serialized_writes(True, require_ack=True, ack_timeout_s=8.0)
+        self.lease.callback(writer.enable_serialized_writes, False)
+        starting = name == "start"
+        env, checks = preflight(profile, starting=starting)
+        self.emit(
+            "preflight",
+            checks=checks,
+            attila_running=bool(env.get("attila_running")),
+            active_mods=list(env.get("used_mods", {}).get("mods") or []),
+        )
+        failed = [check["label"] for check in checks if not check["ok"]]
+        if failed:
+            raise RuntimeError("Resolve preflight checks: " + ", ".join(failed))
+        self._check_cancel()
+        if starting:
+            if env["attila_running"]:
+                raise RuntimeError("Attila is already running. Use Attach or exit Attila first.")
+            if profile.backup:
+                backup = profiles.backup_selected_save(
+                    Path(env["target_save"]["path"]), profile.folder(self.data_dir) / "backups",
+                )
+                self.emit("save_backed_up", path=str(backup))
+            self._check_cancel()
+            launched = launch.start_game_continue(
+                game_root=profile.game_root, save_dir=profile.save_dir, save_name=profile.save_name,
+                wait=False, allow_empty_mods=profile.allow_vanilla, clear_stale_command=True,
+            )
+            self.process = GameProcess(profile.game_root, launched["pid"])
+        else:
+            self.process = GameProcess(profile.game_root)
+        state = self._attach_snapshot(require_writer=True)
+        if profile.preset == "mk1212" and profile.player is None:
+            # Option 1 leaves the detected human court under player control.
+            factions = tuple(faction for faction in profile.factions if faction.key != state.get("player_faction"))
+            if not factions:
+                raise ValueError("No AI factions remain after excluding the human player.")
+            profile = replace(profile, factions=factions)
+        # Drop dead/eliminated AI factions automatically when loading a mid-campaign save,
+        # while still letting validate_roster reject human-player clashes or wrong-campaign rosters.
+        profile = self._prune_dead_factions(profile, state)
+        player = profiles.validate_roster(profile, state)
+        self._bind_campaign_memory(profile, state)
+        with self.lock:
+            self.profile = profile
+            self.player = player
+            self.campaign = state.get("campaign_name")
+        self._watch()
+
+    def _bind_campaign_memory(self, profile: profiles.Profile, state: dict[str, Any]) -> None:
+        assert self.process is not None
+        archived = bind_campaign_memory(profile.folder(self.data_dir), state, self.process.identity)
+        if archived is not None:
+            self.emit("campaign_memory_archived", path=str(archived))
+
+    def _prune_dead_factions(self, profile: profiles.Profile, state: dict[str, Any]) -> profiles.Profile:
+        live_choices = {item["key"]: item["is_human"] for item in profiles.faction_choices(state)}
+        surviving = tuple(f for f in profile.factions if live_choices.get(f.key) is not None)
+        pruned_dead = [f.key for f in profile.factions if live_choices.get(f.key) is None]
+        if pruned_dead and surviving:
+            profile = replace(profile, factions=surviving)
+            self.emit("pruned_dead_factions", factions=pruned_dead)
+        return profile
+
+    def _watch(self) -> None:
+        self._check_cancel()
+        assert self.profile is not None and self.player is not None and self.process is not None
+        profile = self.profile
+        main, *others = profile.factions
+        folder = profile.folder(self.data_dir)
+        memory = folder / "memory"
+        chat = folder / "chat"
+
+        timing_path = folder / "turn-timing.jsonl"
+        audit_path = folder / "turn-audit.jsonl"
+        game_process_identity = self.process.identity
+        watch_id = uuid4().hex
+        timing_write_error = False
+        timing_write_lock = threading.Lock()
+        audit_write_error = False
+        audit_write_lock = threading.Lock()
+        last_event_by_stream: dict[str, int] = {}
+        last_forces_by_faction: dict[str, tuple[str | None, int, set[int]]] = {}
+
+        def record_audit(record: dict[str, Any]) -> None:
+            with audit_write_lock:
+                write_audit_record(record)
+
+        def write_audit_record(record: dict[str, Any]) -> None:
+            nonlocal audit_write_error
+            row = {"schema_version": 1, "profile": profile.name, "watch_id": watch_id,
+                   "game_process": game_process_identity, "recorded_at_unix": time.time(), **record}
+            snapshot = row.get("snapshot")
+            stream = None
+            last_event = None
+            force_observation = None
+            if isinstance(snapshot, dict):
+                window = snapshot.get("event_window") or {}
+                stream = window.get("stream")
+                if isinstance(stream, str):
+                    previous_event = last_event_by_stream.get(stream, 0)
+                    dropped = window.get("dropped", 0)
+                    events = [event for event in window.get("events", []) if event["audit_sequence"] > previous_event]
+                    last_event = events[-1]["audit_sequence"] if events else previous_event
+                    row["snapshot"] = {**snapshot, "event_window": {
+                        **window, "events": events, "unseen_events_dropped": max(0, dropped - previous_event),
+                    }}
+                faction_key = row.get("faction_key")
+                turn = snapshot.get("turn")
+                if isinstance(faction_key, str) and isinstance(turn, int) and snapshot.get("faction_found"):
+                    force_ids = {f["force_cqi"] for f in snapshot.get("forces", []) if isinstance(f.get("force_cqi"), int)}
+                    previous = last_forces_by_faction.get(faction_key)
+                    if previous is not None and previous[0] == stream and previous[1] <= turn:
+                        row["forces_missing_since_last_snapshot"] = sorted(previous[2] - force_ids)
+                    force_observation = (faction_key, (stream, turn, force_ids))
+            try:
+                with audit_path.open("a", encoding="utf-8") as handle:
+                    handle.write(json.dumps(row, ensure_ascii=False, allow_nan=False) + "\n")
+            except (OSError, ValueError, TypeError) as exc:
+                if not audit_write_error:
+                    self.emit("error", error=f"Could not save turn audit to {audit_path}: {exc}")
+                    audit_write_error = True
+            else:
+                audit_write_error = False
+                if last_event is not None:
+                    last_event_by_stream[stream] = last_event
+                if force_observation is not None:
+                    last_forces_by_faction[force_observation[0]] = force_observation[1]
+
+        def record_timing(report: dict[str, Any]) -> None:
+            nonlocal timing_write_error
+            if not report.get("timing"):
+                return
+            row = {
+                key: report[key] for key in (
+                    "turn", "faction_key", "status", "agent", "model", "thinking", "held_seconds",
+                    "steps_executed", "speculative_hit", "release_status", "trigger", "timing",
+                    "hold_command_id", "speculative",
+                ) if key in report
+            }
+            row["recorded_at_unix"] = time.time()
+            row["game_process"] = game_process_identity
+            row["watch_id"] = watch_id
+            if report.get("planning"):
+                row["model_calls"] = [
+                    {key: item[key] for key in (
+                        "role", "seconds", "speculative_hit", "speculative_saved_seconds",
+                    ) if key in item}
+                    for item in report["planning"] if isinstance(item, dict)
+                ]
+            with timing_write_lock:
+                try:
+                    with timing_path.open("a", encoding="utf-8") as handle:
+                        handle.write(json.dumps(row, ensure_ascii=False, allow_nan=False) + "\n")
+                except OSError as exc:
+                    if not timing_write_error:
+                        self.emit("error", error=f"Could not save turn timings to {timing_path}: {exc}")
+                        timing_write_error = True
+                else:
+                    timing_write_error = False
+
+        def on_turn(report: dict[str, Any]) -> None:
+            record_timing(report)
+            self.emit("turn_report", **_bounded_turn(report))
+
+        def on_event(record: dict[str, Any]) -> None:
+            event = str(record["event"])
+            fields = {key: val for key, val in record.items() if key != "event"}
+            if event == "orders_acknowledged":
+                fields.pop("planning", None)
+            elif event in ("turn_timing", "background_strategy_timing"):
+                record_timing(record)
+            self.emit(event, **fields)
+
+        record_audit({
+            "event": "watch_started", "player": self.player, "preset": profile.preset,
+            "imperial_mode": profile.imperial_mode, "include_faction_lore": profile.include_faction_lore,
+            "turn_planning": profile.turn_planning, "directed_movement": profile.directed_movement,
+            "parallel_fanout": profile.parallel_fanout,
+            "fast_policy_diplomacy": profile.fast_policy_diplomacy,
+            "strategic_plan_interval": profile.strategic_plan_interval,
+            "strategic_thinking": profile.strategic_thinking,
+            "strategic_plan_async": profile.strategic_plan_async,
+            "max_steps": profile.max_steps, "agy_game_agent": profile.agy_game_agent,
+            "debug_order_reasons": profile.debug_order_reasons,
+            "debug_keep_bridge_results": profile.debug_keep_bridge_results,
+            "interactive": profile.interactive, "lock_native_diplomacy": profile.lock_native_diplomacy,
+            "auto_battle": profile.auto_battle, "auto_diplomacy": profile.auto_diplomacy,
+            "factions": [{"key": faction.key, "personality": faction.prompt.name, **asdict(faction.ai)}
+                         for faction in profile.factions],
+        })
+        self._phase("watching", player=self.player, faction_keys=[faction.key for faction in profile.factions])
+        cfg_overrides = {
+            "SPECULATIVE_PREPLAN_ENABLED": profile.parallel_fanout,
+            "FAST_POLICY_DIPLOMACY_ENABLED": profile.fast_policy_diplomacy,
+            "STRATEGIC_PLAN_INTERVAL": profile.strategic_plan_interval,
+            "STRATEGIC_THINKING": profile.strategic_thinking,
+            "STRATEGIC_PLAN_ASYNC": profile.strategic_plan_async,
+            "AGY_GAME_AGENT": profile.agy_game_agent,
+            "DEBUG_ORDER_REASONS": profile.debug_order_reasons,
+            "DEBUG_KEEP_BRIDGE_RESULTS": profile.debug_keep_bridge_results,
+        }
+        prev_cfg = {k: getattr(config, k) for k in cfg_overrides}
+        for k, v in cfg_overrides.items():
+            setattr(config, k, v)
+        try:
+            result = watcher.watch_turns(
+                faction_key=main.key, player_faction_key=self.player, prompt_file=main.prompt,
+                memory_file=memory / f"{main.key}.json",
+                additional_factions={faction.key: (faction.prompt, memory / f"{faction.key}.json") for faction in others},
+                ai_settings_by_faction={faction.key: faction.ai for faction in profile.factions},
+                emperor_ai_override=profile.emperor_ai, imperial_mode=profile.imperial_mode, chat_dir=chat,
+                lock_native_diplomacy=profile.lock_native_diplomacy, interactive=profile.interactive,
+                auto_battle=profile.auto_battle, auto_diplomacy=profile.auto_diplomacy,
+                stop_event=self.stop, pause_event=self.pause, is_running_fn=self.process.running,
+                on_event_fn=on_event, on_turn_fn=on_turn,
+                on_audit_fn=record_audit,
+                include_faction_lore=profile.include_faction_lore, game_root=profile.game_root,
+                turn_planning=profile.turn_planning, directed_movement=profile.directed_movement,
+                parallel_fanout=profile.parallel_fanout, max_steps=profile.max_steps,
+                debug_reasons=profile.debug_order_reasons,
+            )
+        finally:
+            for k, v in prev_cfg.items():
+                setattr(config, k, v)
+        self.recovery = result.get("recovery") or {}
+        status, release = result["status"], result.get("release_status")
+        record_audit({"event": "watch_finished", "status": status, "release_status": release, "reason": result.get("reason")})
+        if release == "unconfirmed":
+            self._phase("recovery", release_status=release, reason=result.get("reason"))
+        elif status in ("paused", "stopped_on_popup") and not self.stop.is_set():
+            self._phase("paused", release_status=release, reason=result.get("reason"))
+        else:
+            self._cleanup_session(status=status, release_status=release, reason=result.get("reason"))
+
+    def _recover(self) -> None:
+        if self.process is None:
+            return
+        if not self.process.running():
+            self._cleanup_session(release_status="game_exited")
+            return
+        if self.recovery:
+            payload = dict(self.recovery)
+            diplomacy = payload.pop("diplomacy_factions", [])
+            if payload:
+                recovered = watcher.recover_faction_turns(**payload, is_running_fn=self.process.running)
+                if not watcher._release_confirmed(recovered) and recovered.get("status") != "noop":
+                    raise RuntimeError(f"Control recovery returned {recovered.get('status')}.")
+                self.recovery = {"diplomacy_factions": diplomacy} if diplomacy else {}
+            if diplomacy:
+                restored = watcher.restore_native_diplomacy(
+                    diplomacy, command_path=writer.DEFAULT_COMMAND_PATH, result_path=writer.DEFAULT_RESULT_PATH,
+                )
+                if not watcher._release_confirmed(restored):
+                    raise RuntimeError(f"Diplomacy recovery returned {restored.get('status')}.")
+            self.recovery = {}
+            self.emit("recovered", release_status="released")
+        else:
+            self.emit("recovered", release_status="not_needed")
+        if self.stop.is_set():
+            self._cleanup_session(release_status="released")
+        else:
+            self._phase("paused")
+
+    def _perform(self, command: dict[str, Any]) -> None:
+        name = command["cmd"]
+        if name == "recover":
+            self._recover()
+        elif name == "resume":
+            if self.profile is None or self.stop.is_set():
+                return
+            state = self._attach_snapshot(require_writer=True)
+            resumed_profile = self._prune_dead_factions(self.profile, state)
+            player = profiles.validate_roster(resumed_profile, state)
+            if player != self.player or state.get("campaign_name") != self.campaign:
+                raise ValueError("Loaded campaign or player changed. Stop and attach again.")
+            self._bind_campaign_memory(resumed_profile, state)
+            with self.lock:
+                self.profile = resumed_profile
+            self._watch()
+        elif name == "scan":
+            self._check_cancel()
+            self._scan_factions(command.get("game_root"))
+            self._phase("idle")
+        else:
+            profile = profiles.resolve_profile(command.get("profile"))
+            if name in ("start", "attach"):
+                self._start(name, profile)
+            else:
+                self._setup_action(name, profile)
+                self._phase("idle")
+
+    def run(self) -> None:
+        try:
+            while not self.closing.is_set():
+                try:
+                    command = self.actions.get(timeout=0.2)
+                except queue.Empty:
+                    if self.phase in ("paused", "recovery", "stopping"):
+                        if self.process is not None and not self.process.running():
+                            self._cleanup_session(release_status="game_exited")
+                        elif self.stop.is_set() and not self.recovery:
+                            self._cleanup_session(release_status="not_needed")
+                        elif self.stop.is_set() and self.phase == "stopping":
+                            self._phase("recovery", release_status="unconfirmed")
+                    continue
+                try:
+                    self._perform(command)
+                except Exception as exc:  # noqa: BLE001
+                    if not self.stop.is_set() or self.recovery:
+                        self.emit("error", error=str(exc)[:2000])
+                    if self.recovery:
+                        self._phase("recovery", release_status="unconfirmed")
+                    elif command["cmd"] == "resume" and not self.stop.is_set():
+                        self._phase("paused", reason=str(exc)[:500])
+                    else:
+                        self._cleanup_session(status="stopped" if self.stop.is_set() else "error")
+        finally:
+            if self.recovery:
+                try:
+                    self._recover()
+                except Exception as exc:  # noqa: BLE001
+                    self.emit("error", error=f"Release remains unconfirmed: {exc}")
+            if self.phase != "idle" or self.lease is not None:
+                self._cleanup_session(release_status="unconfirmed" if self.recovery else "not_needed")
+
+
+def main() -> None:
+    sys.stdin.reconfigure(encoding="utf-8", errors="replace")
+    sys.stdout.reconfigure(encoding="utf-8")
+    worker = SessionWorker(JsonEvents(sys.stdout))
+    # Reserve stdout for JSON Lines, including while calling legacy modules.
+    with contextlib.redirect_stdout(sys.stderr):
+        reader = threading.Thread(target=worker.read_commands, args=(sys.stdin,), daemon=True)
+        reader.start()
+        worker.run()
+
+
+if __name__ == "__main__":
+    main()

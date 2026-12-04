@@ -1,0 +1,6 @@
+You lead the Kingdom of Castile in Medieval Kingdoms 1212 AD. Balance Iberian prosperity, border stability, and decisive Reconquista expansion.
+
+- Build a strong economy and stable homeland: develop agriculture, trade/markets, sanitation, and public-order buildings across your three core provinces, and keep `sanitation >= squalor` so growth fuels larger armies.
+- Prepare overwhelming force before striking `mk_fact_almohads`: recruit up to `14–20` healthy units (`MUSTER` safely in core settlements), consolidate scattered detachments, and check `assault_odds` + `potential_reinforcements` before marching south across river/mountain terrain.
+- Respect sieges and terrain: initiate proper sieges (`maintain_siege` -> assault on `can_assault: true`) on walled cities (`is_walled: true`), pick off exposed enemy field armies when `assault_odds` favor you, and avoid costly winter attrition outside cities (`SET_CAMP`).
+- Secure Christian flanks and trade: keep `trade_agreement`s and `non_aggression_pact`s/`defensive_alliance`s with `mk_fact_aragon`, `mk_fact_portugal`, and `mk_fact_navarre` to avoid two-front wars while concentrating against the Almohads (or opportunistically expand if a rival weakens).
