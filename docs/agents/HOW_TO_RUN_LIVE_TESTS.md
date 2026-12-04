@@ -273,7 +273,7 @@ Waiting on a long run: start it with `run_in_background`, then wait for `pending
 | `campaign_data/directed_movement_live/run_live.py` | Targeted 1–3 turn runner (`llm` / `manual` / `probe` modes) | Movement, staging, engine-behaviour probes and A/B of a single flag |
 | `campaign_data/stress30_v2/run_stress30_v2.py` | 5-turn + 6th-turn autosave checkpoint runner | Reference for SHA-256 backup verification & focus-free autosave checkpoints |
 | `campaign_data/legend40_20261128_*/run_legend40.py` | Specialized historical 40-turn runner | Historical reference only — contains Sicily Lua byte-patching & parked-DLL logic; **do not blindly import or copy** |
-| `campaign_data/launcher/app.py` | Desktop GUI for human play | Normal human gameplay with Smart AI (no automated End Turn loop) |
+| `campaign_data/launcher/app.py` | Desktop GUI for human play | Normal human gameplay with ATTILA LLM AI (no automated End Turn loop) |
 
 ---
 

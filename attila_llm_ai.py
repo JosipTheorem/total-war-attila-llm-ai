@@ -1,4 +1,4 @@
-"""Main launcher executable and sub-command dispatcher for ATTILA Smart AI."""
+"""Main launcher executable and sub-command dispatcher for ATTILA LLM AI."""
 
 from __future__ import annotations
 

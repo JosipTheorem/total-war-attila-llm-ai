@@ -39,31 +39,16 @@ PLAYER_FACTION_KEY: str = "mk_fact_england"
 # Optional protection for campaign test observers.
 PEACEFUL_OBSERVER_FACTION: str | None = None
 
-# Personality prompt filename inside `ai_agent/faction_ai/prompts/` (or an absolute path)
-PROMPT_NAME: str = "scotland.txt"
-UNIVERSAL_PROMPT_NAME: str = "universal_strategist.txt"
+# Personality prompt filename inside the prompts folder (or an absolute path)
+PROMPT_NAME: str = "archetype_legend_of_total_war.txt"
+UNIVERSAL_PROMPT_NAME: str = "archetype_legend_of_total_war.txt"
 # Append the official in-game faction selection description (from active .pack startpos.esf + .loc)
 INCLUDE_FACTION_LORE: bool = True
 
 # Additional factions are opt-in. Use --also-watch mk_fact_wales with the watcher.
 FACTION_PROMPTS: dict[str, str] = {
-    "mk_fact_wales": "wales.txt",
-    "mk_fact_venice": "venice_competitive.txt",
-    "mk_fact_milan": "milan_diplomat_siege.txt",
     "mk_fact_austria": "austria_alpine_survivor.txt",
-    "mk_fact_latinempire": "latinempire_crusader_pragmatist.txt",
-    "mk_fact_nicaea": "nicaea_imperial_restorer.txt",
-    "mk_fact_bulgaria": "bulgaria_balkan_warlord.txt",
-    "mk_fact_castile": "iberia_castile.txt",
-    "mk_fact_aragon": "iberia_aragon.txt",
-    "mk_fact_almohads": "iberia_almohads.txt",
-    "att_fact_western_roman_empire": "wre_imperial_survivor.txt",
-    "att_fact_eastern_roman_empire": "ere_eastern_hegemon.txt",
-    "att_fact_sassanid_empire": "sassanids_eastern_hegemon.txt",
-    "att_fact_visigothi": "visigoths_horde_conqueror.txt",
-    "rom_fact_woodland_realm": "lotr_woodland_realm.txt",
     "rom_fact_erebor": "lotr_erebor.txt",
-    "rom_fact_lothlorien": "lotr_lothlorien.txt",
 }
 
 

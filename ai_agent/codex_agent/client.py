@@ -444,7 +444,7 @@ class CodexAppServerSession:
                     "jsonrpc": "2.0",
                     "id": init_id,
                     "method": "initialize",
-                    "params": {"clientInfo": {"name": "total_war_smart_ai", "version": "1.0"}},
+                    "params": {"clientInfo": {"name": "total_war_attila_llm_ai", "version": "1.0"}},
                 }
             )
             self._wait_rpc_result(init_id, min(15.0, self.timeout))

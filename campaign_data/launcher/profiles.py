@@ -52,18 +52,13 @@ MAX_FACTIONS = 100
 MAX_SAVE_BACKUPS = 5
 RANDOM_PROMPT_POOL = (
     "archetype_legend_of_total_war.txt",
-    "archetype_pragmatic_expansionist.txt",
     "archetype_trickster_schemer.txt",
-    "archetype_trickster_tycoon.txt",
-    "universal_strategist.txt",
 )
 PROTECTED_PROMPTS = frozenset({
-    "universal_strategist.txt",
     "archetype_legend_of_total_war.txt",
-    "archetype_pragmatic_expansionist.txt",
     "archetype_trickster_schemer.txt",
-    "archetype_trickster_tycoon.txt",
     config.PROMPT_NAME,
+    config.UNIVERSAL_PROMPT_NAME,
     *config.FACTION_PROMPTS.values(),
 })
 _KEY = re.compile(r"[A-Za-z0-9_-]{1,96}")

@@ -102,7 +102,7 @@ def find_attila_hwnd() -> int:
             buf = ctypes.create_unicode_buffer(256)
             user32.GetWindowTextW(hwnd, buf, 256)
             title = buf.value.strip()
-            if title == "ATTILA Smart AI":
+            if title in ("ATTILA LLM AI", "ATTILA Smart AI"):
                 return True
             pid = wintypes.DWORD()
             user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))

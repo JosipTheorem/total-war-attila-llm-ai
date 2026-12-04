@@ -1,4 +1,4 @@
-"""Desktop launcher and companion for Total War: ATTILA Smart AI."""
+"""Desktop launcher and companion for Total War: ATTILA LLM AI."""
 
 from __future__ import annotations
 
@@ -221,12 +221,14 @@ PROFILE_LABELS = {
     "mk1212": "MK 1212 AD",
     "france-vs-england": "France vs England (1v1)",
     "vanilla-attila": "Vanilla ATTILA",
+    "vanilla-wre-codex": "Vanilla ATTILA · WRE (Codex)",
     "custom": "Custom (Any Mod)",
 }
 PRESET_HINTS = {
     "mk1212": "MK 1212 AD preset · 5 European courts watched automatically.",
-    "france-vs-england": "1v1 preset · You play France, Smart AI commands England.",
+    "france-vs-england": "1v1 preset · You play France, LLM AI commands England.",
     "vanilla-attila": "Vanilla Attila preset · Remove your own faction if playing WRE/ERE.",
+    "vanilla-wre-codex": "Vanilla Attila preset · Western Roman Empire only on Codex LLM.",
     "custom": "Works with ANY mod (LOTR, Ancient Empires, etc.): open game -> Scan Running Game -> Attach.",
 }
 # Built at runtime from the models each CLI reports (ai_agent/model_catalog.py); never hand-listed.
@@ -247,11 +249,9 @@ def rebuild_ai_levels(catalog: dict[str, Any]) -> None:
                 AI_LEVELS[f"{name} ({agent} · thinking: {effort or 'default'})"] = (agent, name, effort)
 PERSONALITIES = {
     "archetype_legend_of_total_war.txt": "Legend of Total War",
-    "archetype_pragmatic_expansionist.txt": "Pragmatic Expansionist",
     "archetype_trickster_schemer.txt": "Cunning Trickster",
-    "archetype_trickster_tycoon.txt": "Wealth-Hungry Conqueror",
-    "universal_strategist.txt": "Universal Strategist",
-    "scotland.txt": "Scotland",
+    "austria_alpine_survivor.txt": "Austria Alpine Survivor",
+    "lotr_erebor.txt": "Erebor",
 }
 BRIDGE_CHECKS = {"Reader and writer campaign scripts", "Writer DLL"}
 BG, PANEL, INSET, EDGE = "#181e25", "#222a33", "#191f27", "#36424e"
@@ -325,6 +325,23 @@ def _profile_template(name: str) -> dict[str, Any]:
         return {
             **profiles.builtin_profile("custom"), "name": name, "player": None, "allow_vanilla": True,
             "watched": ["att_fact_western_roman_empire", "att_fact_eastern_roman_empire"], "factions": {},
+        }
+    if name == "vanilla-wre-codex":
+        return {
+            **profiles.builtin_profile("custom"),
+            "name": name,
+            "player": None,
+            "allow_vanilla": True,
+            "watched": ["att_fact_western_roman_empire"],
+            "ai": {"agent": "codex", "model": None, "thinking": "low"},
+            "factions": {
+                "att_fact_western_roman_empire": {
+                    "agent": "codex",
+                    "model": None,
+                    "thinking": "low",
+                    "prompt": config.UNIVERSAL_PROMPT_NAME,
+                },
+            },
         }
     return profiles.load_profile(name)
 
@@ -467,7 +484,7 @@ class Launcher:
         self.prompt_dirty_var = tk.StringVar(value="")
 
         _theme(root)
-        self.root.title("ATTILA Smart AI")
+        self.root.title("ATTILA LLM AI")
         self.root.geometry("1120x800")
         self.root.minsize(940, 720)
         self.root.protocol("WM_DELETE_WINDOW", self._close)
@@ -632,7 +649,7 @@ class Launcher:
         top = ttk.Frame(shell)
         top.pack(fill="x", pady=(0, 7))
         top.columnconfigure(0, weight=1)
-        ttk.Label(top, text="ATTILA Smart AI", style="Title.TLabel").grid(row=0, column=0, sticky="w")
+        ttk.Label(top, text="ATTILA LLM AI", style="Title.TLabel").grid(row=0, column=0, sticky="w")
         ttk.Button(top, text="Settings / Advanced…", command=self._open_settings).grid(
             row=0, column=2, sticky="e", padx=(12, 0),
         )
@@ -743,7 +760,7 @@ class Launcher:
 
         factions = self._section(
             2,
-            "Pick which factions use Smart AI",
+            "Pick which factions use LLM AI",
             "Double-click any faction to pick its prompt, preview/edit prompt text, or change its AI model.",
         )
         ttk.Label(factions, textvariable=self.choice_status, style="Hint.TLabel").pack(side="bottom", anchor="w")
@@ -815,7 +832,7 @@ class Launcher:
 
         actions = self._section(
             3,
-            "Start Smart AI",
+            "Start ATTILA LLM AI",
             "Play (Launch Attila) starts a closed game with your selected Save. Attach connects to an already-open campaign (works with any mod).",
         )
         action_row = ttk.Frame(actions, style="CardInner.TFrame")
@@ -1136,7 +1153,7 @@ class Launcher:
         if not self.prompt_selected_file:
             return
         if self.phase != "idle":
-            messagebox.showinfo("Session active", "Stop Smart AI before deleting prompt files.", parent=self.root)
+            messagebox.showinfo("Session active", "Stop ATTILA LLM AI before deleting prompt files.", parent=self.root)
             return
         fn = self.prompt_selected_file
         if fn in profiles.PROTECTED_PROMPTS:
@@ -1541,7 +1558,7 @@ class Launcher:
         self.profile_picker.configure(values=list(labels.values()))
 
     def _load(self, name: str) -> None:
-        if name in ("france-vs-england", "vanilla-attila") and not profiles.profile_path(name).is_file():
+        if name in ("france-vs-england", "vanilla-attila", "vanilla-wre-codex") and not profiles.profile_path(name).is_file():
             raw = _profile_template(name)
         else:
             raw = profiles.load_profile(name)
@@ -2509,22 +2526,22 @@ class Launcher:
         if event == "session":
             phase = record.get("phase")
             if phase == "idle" and record.get("status") == "error":
-                return "Session ended", "Smart AI stopped after a problem."
+                return "Session ended", "LLM AI stopped after a problem."
             if phase == "idle" and record.get("release_status"):
-                return "Session ended", "Smart AI detached from the campaign."
+                return "Session ended", "LLM AI detached from the campaign."
             return {
-                "watching": ("Smart AI connected", "Your watched courts are ready."),
-                "paused": ("Smart AI paused", "Resume when you want Smart AI to take turns again."),
+                "watching": ("LLM AI connected", "Your watched courts are ready."),
+                "paused": ("LLM AI paused", "Resume when you want LLM AI to take turns again."),
                 "recovery": ("Controls need recovery", "Use Recover Controls to release game controls."),
             }.get(phase, ("", ""))
         if event == "error":
             err_text = str(record.get("error") or "Unknown error").strip()
-            return title or "Smart AI needs attention", err_text[:500]
+            return title or "LLM AI needs attention", err_text[:500]
         return {
             "save_backed_up": ("Save backed up", "A backup was made before launching Attila."),
             "install_complete": ("Bridge installed", "The launcher is checking your setup again."),
             "uninstall_complete": ("Bridge removed", "Bridge scripts and DLL were removed cleanly."),
-            "recovered": ("Controls restored", "Smart AI released the controls it held."),
+            "recovered": ("Controls restored", "LLM AI released the controls it held."),
             "worker_exit": ("Companion disconnected", "Check Attila before starting another session."),
         }.get(event, ("", ""))
 
@@ -2703,7 +2720,7 @@ class Launcher:
                     return
                 if name == "uninstall" and not messagebox.askokcancel(
                     "Uninstall bridge",
-                    f"Remove the Smart AI bridge scripts and state_writer.dll from\n"
+                    f"Remove the LLM AI bridge scripts and state_writer.dll from\n"
                     f"{resolved.game_root}?\n(TWASE is kept so other mods keep working. Attila must be closed.)",
                     parent=self.advanced or self.root,
                 ):
@@ -2842,7 +2859,7 @@ class Launcher:
         if awaiting:
             hint = f"Awaiting {name}’s reply…"
         elif self.phase == "paused":
-            hint = "Resume Smart AI to send a message."
+            hint = "Resume LLM AI to send a message."
         elif key in self.active_courts:
             hint = "Write to this court about trade, treaties or the war."
         else:
@@ -3007,7 +3024,7 @@ class Launcher:
             self._reset_chat()
         if self.phase == "recovery":
             self.session_error = True
-            self.status.set("Smart AI could not confirm that all game controls were released.")
+            self.status.set("LLM AI could not confirm that all game controls were released.")
         elif self.phase == "paused" and record.get("reason"):
             reason_text = str(record["reason"]).strip()
             reason_low = reason_text.lower()
@@ -3018,7 +3035,7 @@ class Launcher:
         elif record.get("status") == "error" and previous != "checking":
             self.session_error = True
         elif self.phase == "idle" and record.get("release_status") and not self.session_error:
-            self.status.set("Smart AI disconnected.")
+            self.status.set("LLM AI disconnected.")
         if self.phase == "idle":
             self.setup_request = None
             self.check_profile = None
@@ -3146,7 +3163,7 @@ class Launcher:
             elif was_sending:
                 self.status.set("Your message could not be sent. Try again.")
             else:
-                self.status.set(f"Smart AI issue: {err_msg[:140]}")
+                self.status.set(f"LLM AI issue: {err_msg[:140]}")
                 self.session_error = self.phase in ("starting", "watching", "pausing", "paused", "recovery")
             self._set_buttons()
         elif event == "recovered":

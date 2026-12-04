@@ -1,4 +1,4 @@
-# Total War: ATTILA Smart AI
+# Total War: ATTILA LLM AI
 
 Let local LLMs (`agy`, `codex`, `claude`) take over rival factions in **Total War: ATTILA** — and negotiate with their rulers in-game using **`F9`**.
 
@@ -16,7 +16,7 @@ Let local LLMs (`agy`, `codex`, `claude`) take over rival factions in **Total Wa
 ## Quick Start
 
 1. **Download & Unzip** the release (or run from source via `python -m campaign_data.launcher.app`).
-2. **Launch:** Double-click **`ATTILA Smart AI.exe`** (no Python installation needed in the release build).
+2. **Launch:** Double-click **`ATTILA LLM AI.exe`** (no Python installation needed in the release build).
 3. **Install Bridge:** With Attila closed, click **Fix / Install Bridge** once (auto-installs bundled **TWASE** + campaign bridge scripts).
 4. **Play:** Pick **1–5 rival factions** and click **Play (Launch Attila)** or **Attach to Running Game**.
 

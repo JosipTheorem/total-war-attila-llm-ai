@@ -1,4 +1,4 @@
-"""Build standalone Windows release (`ATTILA Smart AI.exe`) and all-in-one `.zip`."""
+"""Build standalone Windows release (`ATTILA LLM AI.exe`) and all-in-one `.zip`."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ import sys
 import zipfile
 
 REPO_ROOT = Path(__file__).resolve().parent
-APP_NAME = "ATTILA Smart AI"
+APP_NAME = "ATTILA LLM AI"
 
 HIDDEN_IMPORTS = (
     "campaign_data.launcher.app",
@@ -175,11 +175,11 @@ def main(argv: list[str] | None = None) -> int:
 
     for src, dst in data_pairs:
         cmd.extend(["--add-data", f"{src};{dst}"])
-    cmd.append(str(REPO_ROOT / "attila_smart_ai.py"))
+    cmd.append(str(REPO_ROOT / "attila_llm_ai.py"))
 
     subprocess.run(cmd, cwd=REPO_ROOT, check=True)
 
-    # Copy top-level readable docs next to ATTILA Smart AI.exe for players.
+    # Copy top-level readable docs next to ATTILA LLM AI.exe for players.
     shutil.copy2(REPO_ROOT / "README.md", app_out_dir / "README.md")
     shutil.copy2(REPO_ROOT / "THIRD_PARTY_NOTICES.txt", app_out_dir / "THIRD_PARTY_NOTICES.txt")
     docs_out = app_out_dir / "docs" / "humans"
@@ -188,7 +188,7 @@ def main(argv: list[str] | None = None) -> int:
     shutil.copytree(REPO_ROOT / "docs" / "humans", docs_out)
 
     release_dir.mkdir(parents=True, exist_ok=True)
-    zip_name = f"ATTILA_Smart_AI_v{args.version}.zip"
+    zip_name = f"ATTILA_LLM_AI_v{args.version}.zip"
     zip_path = release_dir / zip_name
     if zip_path.exists():
         zip_path.unlink()

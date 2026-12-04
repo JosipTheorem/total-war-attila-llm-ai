@@ -7,7 +7,7 @@ from pathlib import Path
 import shutil
 import sys
 
-APP_NAME = "ATTILA Smart AI"
+APP_NAME = "ATTILA LLM AI"
 DEFAULT_BUNDLE_ROOT = Path(__file__).resolve().parent
 
 
@@ -27,7 +27,7 @@ def bundle_root() -> Path:
 
 
 def data_root() -> Path:
-    """Return writable data root (repo root in dev; %LOCALAPPDATA%\\ATTILA Smart AI when frozen)."""
+    """Return writable data root (repo root in dev; %LOCALAPPDATA%\\ATTILA LLM AI when frozen)."""
     override = os.environ.get("ATTILA_AI_DATA_DIR", "").strip()
     if override:
         return Path(override).expanduser().resolve()

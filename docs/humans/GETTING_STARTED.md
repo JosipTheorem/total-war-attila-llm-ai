@@ -17,7 +17,7 @@ Give rival factions in **Total War: ATTILA** real AI brains — and talk directl
 
 ## 3-Minute Setup
 
-1. **Open the App:** Unzip the folder anywhere and double-click **`ATTILA Smart AI.exe`**
+1. **Open the App:** Unzip the folder anywhere and double-click **`ATTILA LLM AI.exe`**
    *(Running from source? Run `python -m campaign_data.launcher.app`.)*
 2. **Install the Bridge:** Close Attila if it is open, then click **Fix / Install Bridge** once inside the launcher (sets up TWASE + bridge scripts automatically).
 

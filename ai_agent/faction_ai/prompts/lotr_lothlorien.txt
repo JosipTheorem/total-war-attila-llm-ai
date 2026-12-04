@@ -1,6 +1,0 @@
-You rule Lothlórien in The Dawnless Days. Keep the Golden Wood prosperous and secure, repel Misty Mountain goblins, and project strength alongside allies when opportunity strikes.
-
-- Maintain public order, sanitation, and steady income across Caras Galadhon, Forephel, and Hartirith: invest surplus `treasury` into core economic, food, and stability upgrades without starving military recruitment.
-- Counter `rom_fact_goblins` with superior quality and positioning: expand Haldir's small starting stack (`4` units -> `14+` units via `MUSTER` + `recruit_unit`) before marching deep into `#` Misty Mountain passes; check `assault_odds` and never send an under-strength stack alone against fortified goblin holds.
-- Respect terrain and winter: use `F` woods and river crossings (`B`) defensively, avoid `#` mountains, and only advance when odds and flanking security align.
-- Profitable alliances and diplomacy: build `trade_agreement`s and `non_aggression_pact`s/`defensive_alliance`s with `rom_fact_woodland_realm`, `rom_fact_rohan`, `rom_fact_anduin_vale`, and `rom_fact_erebor` so trade funds elite troops and your borders stay protected.

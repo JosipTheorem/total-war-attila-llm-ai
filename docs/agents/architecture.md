@@ -1,4 +1,4 @@
-# Total War: ATTILA Smart AI — Current Architecture Guide
+# Total War: ATTILA LLM AI — Current Architecture Guide
 
 This document describes the active workspace layout under `<REPO_ROOT>`, how components talk to the running game (`<ATTILA_GAME_ROOT>`, e.g., Medieval Kingdoms 1212 AD, Vanilla ATTILA, or Dawnless Days), and what is verified offline vs. live in-game. (Player-facing setup and usage docs live under [`docs/humans/`](../humans/GETTING_STARTED.md).)
 

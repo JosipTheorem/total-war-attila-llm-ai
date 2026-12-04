@@ -649,7 +649,7 @@ class LauncherPresentationTests(unittest.TestCase):
 
             # Core & built-in faction prompts cannot be deleted, uppercase .TXT normalizes, and traversal/empty text are rejected
             self.assertEqual(profiles.sanitize_prompt_filename("MyPrompt.TXT"), "MyPrompt.txt")
-            for protected_fn in ("universal_strategist.txt", config.PROMPT_NAME):
+            for protected_fn in (config.UNIVERSAL_PROMPT_NAME, config.PROMPT_NAME):
                 profiles.save_prompt(protected_fn, "Protected prompt", prompt_dir=pdir)
                 with self.assertRaisesRegex(ValueError, "cannot be deleted"):
                     profiles.delete_prompt(protected_fn, prompt_dir=pdir)
@@ -1028,11 +1028,11 @@ class PackagingAndPathsTests(unittest.TestCase):
             with mock.patch.dict(os.environ, {"ATTILA_AI_DATA_DIR": str(data_dir)}):
                 prompts = app_paths.prompt_dir()
                 self.assertEqual(prompts, data_dir.resolve() / "prompts")
-                target = prompts / "universal_strategist.txt"
+                target = prompts / config.UNIVERSAL_PROMPT_NAME
                 self.assertTrue(target.is_file())
                 target.write_text("CUSTOM_USER_PROMPT", encoding="utf-8")
                 prompts_again = app_paths.prompt_dir()
-                self.assertEqual((prompts_again / "universal_strategist.txt").read_text(encoding="utf-8"), "CUSTOM_USER_PROMPT")
+                self.assertEqual((prompts_again / config.UNIVERSAL_PROMPT_NAME).read_text(encoding="utf-8"), "CUSTOM_USER_PROMPT")
                 self.assertEqual(app_paths.state_reader_dir(), data_dir.resolve() / "state_reader")
                 self.assertEqual(app_paths.state_writer_dir(), data_dir.resolve() / "state_writer")
                 self.assertEqual(app_paths.launcher_data_dir(), data_dir.resolve() / "launcher")
@@ -1042,10 +1042,18 @@ class PackagingAndPathsTests(unittest.TestCase):
 
         with mock.patch.object(sys, "frozen", True, create=True), \
              mock.patch.object(sys, "_MEIPASS", r"C:\bundle\_internal", create=True), \
-             mock.patch.object(sys, "executable", r"C:\bundle\ATTILA Smart AI.exe"):
+             mock.patch.object(sys, "executable", r"C:\bundle\ATTILA LLM AI.exe"):
             self.assertTrue(app_paths.is_frozen())
             self.assertEqual(app_paths.bundle_root(), Path(r"C:\bundle\_internal").resolve())
-            self.assertEqual(app_paths.worker_command(), [r"C:\bundle\ATTILA Smart AI.exe", "--worker"])
+            self.assertEqual(app_paths.worker_command(), [r"C:\bundle\ATTILA LLM AI.exe", "--worker"])
+
+    def test_vanilla_wre_codex_template_uses_only_wre_and_codex(self) -> None:
+        raw = app._profile_template("vanilla-wre-codex")
+        resolved = profiles.resolve_profile(raw)
+        self.assertTrue(resolved.allow_vanilla)
+        self.assertEqual([f.key for f in resolved.factions], ["att_fact_western_roman_empire"])
+        self.assertEqual(resolved.factions[0].ai.agent, "codex")
+        self.assertIsNone(resolved.player)
 
     def test_worker_uninstall_action_emits_uninstall_complete(self) -> None:
         events: list[tuple[str, dict[str, Any]]] = []
