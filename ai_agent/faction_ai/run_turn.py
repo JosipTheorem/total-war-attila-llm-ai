@@ -126,6 +126,7 @@ def refresh_live_state(
             spec += f"|focus={cleaned}"
     if full:
         spec += "|full=1"
+    reader_dir.mkdir(parents=True, exist_ok=True)
     req_path.write_text(spec, encoding="utf-8")
 
     markers = (f'"request_id": "{token}"', f'"request_id":"{token}"')

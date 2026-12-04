@@ -118,40 +118,48 @@ class ProfileTests(unittest.TestCase):
     def test_switchable_feature_toggles_and_defaults(self) -> None:
         self.assertFalse(config.IMPERIAL_COUNCIL_ENABLED)
         self.assertFalse(config.DEBUG_KEEP_BRIDGE_RESULTS)
-        self.assertTrue(config.SPECULATIVE_PREPLAN_ENABLED)
+        self.assertFalse(config.SPECULATIVE_PREPLAN_ENABLED)
         self.assertTrue(config.FAST_POLICY_DIPLOMACY_ENABLED)
+        self.assertTrue(config.AGY_GAME_AGENT)
         raw = profiles.builtin_profile("custom")
         resolved = profiles.resolve_profile(raw)
-        self.assertTrue(resolved.parallel_fanout)
+        self.assertFalse(resolved.parallel_fanout)
+        self.assertTrue(resolved.borderless_attila)
+        self.assertEqual(resolved.memory_limits, profiles.default_memory_limits())
         self.assertTrue(resolved.fast_policy_diplomacy)
         self.assertEqual(resolved.strategic_plan_interval, config.STRATEGIC_PLAN_INTERVAL)
         self.assertEqual(resolved.strategic_thinking, config.STRATEGIC_THINKING)
         self.assertTrue(resolved.strategic_plan_async)
         self.assertEqual(resolved.max_steps, config.MAX_TURN_STEPS)
-        self.assertTrue(resolved.agy_game_agent)
         self.assertFalse(resolved.debug_order_reasons)
         self.assertFalse(resolved.debug_keep_bridge_results)
         custom = profiles.resolve_profile({
             **raw,
             "imperial_mode": "hybrid",
-            "parallel_fanout": False,
+            "parallel_fanout": True,
             "fast_policy_diplomacy": False,
             "strategic_plan_interval": 7,
             "strategic_thinking": "low",
             "strategic_plan_async": False,
             "max_steps": 2,
-            "agy_game_agent": False,
+            "agy_game_agent": False,  # legacy key from older profiles is ignored
             "debug_order_reasons": True,
             "debug_keep_bridge_results": True,
+            "memory_limits": {"max_history": 20, "chat_history_turns": 4},
         })
         self.assertEqual(custom.imperial_mode, "hybrid")
-        self.assertFalse(custom.parallel_fanout)
+        self.assertTrue(custom.parallel_fanout)
+        self.assertEqual(custom.memory_limits["max_history"], 20)
+        self.assertEqual(custom.memory_limits["chat_history_turns"], 4)
+        self.assertEqual(custom.memory_limits["max_lessons"], config.MAX_LESSONS)
+        for bad in ({"max_history": 0}, {"max_lessons": 0}, {"max_history": "10"}, {"unknown": 3}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                profiles.resolve_profile({**raw, "memory_limits": bad})
         self.assertFalse(custom.fast_policy_diplomacy)
         self.assertEqual(custom.strategic_plan_interval, 7)
         self.assertEqual(custom.strategic_thinking, "low")
         self.assertFalse(custom.strategic_plan_async)
         self.assertEqual(custom.max_steps, 2)
-        self.assertFalse(custom.agy_game_agent)
         self.assertTrue(custom.debug_order_reasons)
         self.assertTrue(custom.debug_keep_bridge_results)
 
@@ -168,6 +176,7 @@ class WorkerTests(unittest.TestCase):
         self.worker.process = mock.Mock()
         self.worker.process.running.return_value = True
         self.worker.phase = "watching"
+        self.worker.state_file = self.folder / "state.json"
         self.faction = self.worker.profile.factions[0].key
 
     def read_line(self, **command) -> None:
@@ -304,6 +313,36 @@ class WorkerTests(unittest.TestCase):
         events = [json.loads(line) for line in self.output.getvalue().splitlines()]
         self.assertEqual([event["event"] for event in events], ["error", "chat_sent", "chat_history"])
         self.assertTrue(self.worker.stop.is_set())  # EOF requests cleanup.
+
+    def test_send_chat_rejected_for_faction_eliminated_mid_session(self) -> None:
+        raw = profiles.builtin_profile("custom")
+        self.worker.profile = profiles.resolve_profile({**raw, "watched": [self.faction, "mk_fact_wales"]})
+        others = [{"key": "mk_fact_wales", "is_human": False}]
+        self.worker.state_file.write_text(
+            json.dumps({"factions": [{"key": config.PLAYER_FACTION_KEY, "is_human": True}, *others]}),
+            encoding="utf-8",
+        )
+        self.read_line(cmd="chat_history", faction_key=self.faction)
+        with self.assertRaisesRegex(ValueError, "eliminated"):
+            self.read_line(cmd="send_chat", faction_key=self.faction, text="Are you there?")
+        events = [json.loads(line) for line in self.output.getvalue().splitlines()]
+        dead_events = [e for e in events if e["event"] == "courts_eliminated"]
+        self.assertEqual(len(dead_events), 1)  # reported once, not on every poll
+        self.assertEqual(dead_events[0]["factions"], [self.faction])
+        chat = self.worker.profile.folder(self.folder) / "chat"
+        self.assertEqual(diplomatic_chat.messages(chat, self.faction), [])
+        self.assertFalse(self.worker.stop.is_set())  # other LLM factions are still alive
+
+    def test_session_stops_when_all_llm_factions_are_eliminated(self) -> None:
+        self.worker.state_file.write_text(
+            json.dumps({"factions": [{"key": config.PLAYER_FACTION_KEY, "is_human": True}]}), encoding="utf-8",
+        )
+        self.read_line(cmd="chat_history", faction_key=self.faction)
+        events = [json.loads(line) for line in self.output.getvalue().splitlines()]
+        dead = next(e for e in events if e["event"] == "courts_eliminated")
+        self.assertTrue(dead["all_eliminated"])
+        self.assertTrue(self.worker.stop.is_set())
+        self.assertEqual(self.worker.phase, "stopping")
 
     def test_real_worker_pipes_parse_errors_and_shutdown_without_game(self) -> None:
         result = subprocess.run(
@@ -753,6 +792,13 @@ class LauncherPresentationTests(unittest.TestCase):
         world = profiles.select_ai_factions(state, 4, "random_world", rng=random.Random(3))
         self.assertEqual(len(world), 4)
         self.assertEqual(len(set(world)), 4)
+        # Factions with no regions and no armies are eliminated and must never be picked.
+        dead_state = {**state, "factions": [
+            *state["factions"],
+            {"key": "mk_fact_dead", "is_human": False, "regions": [], "forces": []},
+        ]}
+        everyone = profiles.select_ai_factions(dead_state, 50, "random_world", rng=random.Random(4))
+        self.assertNotIn("mk_fact_dead", everyone)
 
         prompts = profiles.pick_random_prompts(world, rng=random.Random(4))
         self.assertEqual(set(prompts.keys()), set(world))
@@ -893,6 +939,40 @@ class LauncherPresentationTests(unittest.TestCase):
                 ui._reset_chat()
                 self.assertEqual(ui.tabs.tab(ui.chat_tab, "text"), "Diplomacy Chat")
 
+                # A court eliminated mid-session is closed: no sending, marked as eliminated
+                ui.phase = "watching"
+                ui.active_courts = ["mk_fact_england"]
+                ui.court.set("mk_fact_england")
+                self.assertTrue(ui._court_open("mk_fact_england"))
+                ui._handle({"event": "courts_eliminated", "factions": ["mk_fact_england"]})
+                self.assertFalse(ui._court_open("mk_fact_england"))
+                self.assertIn("eliminated", ui.chat_hint.get())
+                ui.message.set("Hello?")
+                with mock.patch.object(ui, "_control_court") as control:
+                    ui._send_chat()
+                control.assert_not_called()
+                ui._reset_chat()
+                self.assertFalse(ui.dead_courts)
+                ui.phase = "idle"
+
+                # Gibberish search text is rejected instead of being added to the roster
+                watched_before = list(ui.raw["watched"])
+                ui.new_faction.set("dašsd")
+                ui._add_faction()
+                self.assertEqual(ui.raw["watched"], watched_before)
+                # After a live scan, a key that is not in the open campaign is rejected
+                self.assertTrue(ui.choices_live_scanned)
+                ui.new_faction.set("att_fact_not_here")
+                ui._add_faction()
+                self.assertNotIn("att_fact_not_here", ui.raw["watched"])
+                # Before a scan the cache may be from another campaign: a full faction key is accepted
+                ui.choices_live_scanned = False
+                ui.new_faction.set("att_fact_other_campaign")
+                ui._add_faction()
+                self.assertIn("att_fact_other_campaign", ui.raw["watched"])
+                ui.raw["watched"].remove("att_fact_other_campaign")
+                ui.choices_live_scanned = True
+
                 # Error event in feed displays actual error text instead of hiding it
                 title, body = ui._feed_copy({"event": "error", "error": "Missing 1-1212scripts.pack"})
                 self.assertIn("Missing 1-1212scripts.pack", body)
@@ -900,6 +980,27 @@ class LauncherPresentationTests(unittest.TestCase):
                 ui._open_settings()
                 root.update_idletasks()
                 self.assertIsNotNone(ui.advanced)
+                # Picking council asks for confirmation; declining restores the previous mode
+                ui.vars["imperial_mode"].set("auto")
+                ui._imperial_before = "auto"
+                ui.vars["imperial_mode"].set("council")
+                with mock.patch.object(app.messagebox, "askyesno", return_value=False) as ask:
+                    ui._confirm_council_choice()
+                ask.assert_called_once()
+                self.assertEqual(ui.vars["imperial_mode"].get(), "auto")
+                # Memory limits dialog stores only overrides in the profile
+                with mock.patch.object(app.tk.Toplevel, "grab_set"):
+                    ui._open_memory_limits()
+                mem_dialog = [w for w in ui.advanced.winfo_children() if isinstance(w, app.tk.Toplevel)][-1]
+                spin = [w for w in mem_dialog.winfo_children()[0].winfo_children() if isinstance(w, app.ttk.Spinbox)][0]
+                spin.set("20")
+                apply_btn = next(
+                    w for frame in mem_dialog.winfo_children()[0].winfo_children() if isinstance(frame, app.ttk.Frame)
+                    for w in frame.winfo_children() if isinstance(w, app.ttk.Button) and w.cget("text") == "Apply"
+                )
+                apply_btn.invoke()
+                self.assertEqual(ui._profile()["memory_limits"], {"max_history": 20})
+                self.assertEqual(profiles.resolve_profile(ui._profile()).memory_limits["max_history"], 20)
                 ui.advanced.destroy()
                 root.update_idletasks()
                 self.assertIsNone(ui.advanced)
@@ -1054,6 +1155,150 @@ class PackagingAndPathsTests(unittest.TestCase):
         self.assertEqual([f.key for f in resolved.factions], ["att_fact_western_roman_empire"])
         self.assertEqual(resolved.factions[0].ai.agent, "codex")
         self.assertIsNone(resolved.player)
+
+    def test_perform_uninstall_removes_everything_and_only_owned_twase(self) -> None:
+        import tkinter as tk
+        from campaign_data.launcher import uninstall_app
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            game = root / "game"
+            (game / "data" / "campaigns" / "main_attila").mkdir(parents=True)
+            (game / "empire.retail.dll").write_bytes(b"FAKE")
+            bundle = root / "bundle"
+            (bundle / "TWASE").mkdir(parents=True)
+            (bundle / "winmm.dll").write_bytes(b"TWASE")
+            (bundle / "TWASE" / "TWASE.dll").write_bytes(b"TWASE")
+            (bundle / "TWASE" / "config.ini").write_text("auto_load_mods = true\n", encoding="utf-8")
+            worker.install.install_twase(game, bundle_dir=bundle, check_running=False)
+
+            ipc_data = root / "appdata"
+            plan = worker.install.plan_install(game, check_running=False, with_state_reader=True)
+            worker.install.apply_install(plan, require_engine_sha=False, repo_root=ipc_data)
+
+            out = uninstall_app.perform_uninstall(game, data_dir=ipc_data, check_running=False)
+            self.assertEqual(len(out["removed_bridge"]), 3)
+            self.assertEqual(len(out["removed_twase"]), 2)
+            self.assertEqual(out["twase_kept"], [])
+            self.assertEqual(out["removed_appdata"], str(ipc_data))
+            self.assertFalse(ipc_data.exists())
+            self.assertFalse((game / "state_writer.dll").exists())
+            self.assertFalse((game / "winmm.dll").exists())
+            self.assertFalse((game / "TWASE").exists())
+
+        tk_root = tk.Tk()
+        tk_root.withdraw()
+        try:
+            ui = uninstall_app.UninstallApp(tk_root, headless=True)
+            self.assertFalse(ui.keep_var.get())
+        finally:
+            tk_root.destroy()
+
+    def test_perform_uninstall_keep_personal_and_profile_game_roots(self) -> None:
+        from campaign_data.launcher import uninstall_app
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            other_game = root / "other_game"
+            (other_game / "data" / "campaigns" / "main_attila").mkdir(parents=True)
+            (other_game / "empire.retail.dll").write_bytes(b"FAKE")
+            (other_game / "TWASE").mkdir()
+            (other_game / "winmm.dll").write_bytes(b"FOREIGN")
+            (other_game / "TWASE" / "TWASE.dll").write_bytes(b"FOREIGN")
+            data = root / "appdata"
+            plan = worker.install.plan_install(other_game, check_running=False, with_state_reader=True)
+            worker.install.apply_install(plan, require_engine_sha=False, repo_root=data)
+            (data / "launcher" / "profiles").mkdir(parents=True)
+            (data / "launcher" / "profiles" / "mine.json").write_text(
+                json.dumps({"game_root": str(other_game)}), encoding="utf-8"
+            )
+            (data / "launcher" / "sessions" / "mine").mkdir(parents=True)
+            (data / "launcher" / "model_cache.json").write_text("{}", encoding="utf-8")
+            (data / "prompts").mkdir()
+            (data / "prompts" / "custom.txt").write_text("x", encoding="utf-8")
+            (data / "cache").mkdir()
+
+            missing_game = root / "not_installed_here"
+            out = uninstall_app.perform_uninstall(
+                missing_game, keep_personal=True, data_dir=data, check_running=False
+            )
+            self.assertEqual(out["game_roots"], [str(other_game.resolve())])
+            self.assertEqual(len(out["removed_bridge"]), 3)
+            self.assertEqual(out["removed_twase"], [])
+            self.assertEqual(out["twase_kept"], [str(other_game.resolve())])
+            self.assertTrue((other_game / "winmm.dll").is_file())
+            self.assertTrue((data / "launcher" / "profiles" / "mine.json").is_file())
+            self.assertTrue((data / "launcher" / "sessions" / "mine").is_dir())
+            self.assertTrue((data / "prompts" / "custom.txt").is_file())
+            self.assertFalse((data / "launcher" / "model_cache.json").exists())
+            self.assertFalse((data / "cache").exists())
+            self.assertFalse((data / "state_reader").exists())
+            self.assertFalse((data / "state_writer").exists())
+
+    def test_perform_uninstall_refuses_without_attila_folder(self) -> None:
+        from campaign_data.launcher import uninstall_app
+
+        with tempfile.TemporaryDirectory() as td:
+            data = Path(td) / "appdata"
+            (data / "launcher").mkdir(parents=True)
+            with self.assertRaisesRegex(RuntimeError, "not found"):
+                uninstall_app.perform_uninstall(Path(td) / "nope", data_dir=data, check_running=False)
+            self.assertTrue(data.is_dir())  # nothing deleted
+
+    def test_deleted_prompt_references_are_removed_from_other_profiles(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            (base / "profiles").mkdir()
+            other = {"name": "other", "prompt": "gone.txt",
+                     "factions": {"mk_fact_a": {"prompt": "gone.txt"}, "mk_fact_b": {"prompt": "keep.txt"}}}
+            (base / "profiles" / "other.json").write_text(json.dumps(other), encoding="utf-8")
+            (base / "profiles" / "current.json").write_text(json.dumps(other), encoding="utf-8")
+            self.assertEqual(profiles.profiles_referencing_prompt("gone.txt", base, exclude="current"), ["other"])
+            self.assertEqual(profiles.remove_prompt_references("gone.txt", base, exclude="current"), ["other"])
+            cleaned = json.loads((base / "profiles" / "other.json").read_text(encoding="utf-8"))
+            self.assertNotIn("prompt", cleaned)
+            self.assertNotIn("prompt", cleaned["factions"]["mk_fact_a"])
+            self.assertEqual(cleaned["factions"]["mk_fact_b"]["prompt"], "keep.txt")
+            untouched = json.loads((base / "profiles" / "current.json").read_text(encoding="utf-8"))
+            self.assertEqual(untouched["prompt"], "gone.txt")
+
+    def test_data_dir_removal_never_touches_running_program_folder(self) -> None:
+        from campaign_data.launcher import uninstall_app
+
+        with tempfile.TemporaryDirectory() as td:
+            # Program extracted *as* the data folder: only data entries go, executables stay for post-exit cleanup.
+            shared = Path(td) / "shared"
+            (shared / "_internal").mkdir(parents=True)
+            (shared / "ATTILA LLM AI.exe").write_bytes(b"")
+            (shared / "launcher" / "profiles").mkdir(parents=True)
+            (shared / "cache").mkdir()
+            uninstall_app._remove_data_dir(shared, False, protect=shared)
+            self.assertTrue((shared / "ATTILA LLM AI.exe").is_file())
+            self.assertTrue((shared / "_internal").is_dir())
+            self.assertFalse((shared / "launcher").exists())
+            self.assertFalse((shared / "cache").exists())
+            # Program extracted *inside* the data folder: it is skipped, everything else removed.
+            data = Path(td) / "data"
+            app_dir = data / "ATTILA LLM AI"
+            (app_dir / "_internal").mkdir(parents=True)
+            (data / "prompts").mkdir()
+            kept = uninstall_app._remove_data_dir(data, False, protect=app_dir)
+            self.assertEqual(kept, [])
+            self.assertTrue(app_dir.is_dir())
+            self.assertFalse((data / "prompts").exists())
+
+    def test_install_dir_guard_requires_app_executables(self) -> None:
+        from campaign_data.launcher import uninstall_app
+
+        with tempfile.TemporaryDirectory() as td:
+            folder = Path(td) / "app"
+            folder.mkdir()
+            self.assertFalse(uninstall_app.is_app_install_dir(folder))
+            self.assertFalse(uninstall_app.schedule_install_dir_removal(folder))
+            (folder / "_internal").mkdir()
+            (folder / "ATTILA LLM AI.exe").write_bytes(b"")
+            (folder / "Uninstall.exe").write_bytes(b"")
+            self.assertTrue(uninstall_app.is_app_install_dir(folder))
 
     def test_worker_uninstall_action_emits_uninstall_complete(self) -> None:
         events: list[tuple[str, dict[str, Any]]] = []

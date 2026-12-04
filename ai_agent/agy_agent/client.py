@@ -6,9 +6,10 @@ slash-command / skill expansion off and terminal commands sandboxed, where the
 installed CLI lists those flags. agy 1.5.20 has no flag or `--settings` key to
 remove tools or replace its system prompt.
 
-Optional (config.AGY_GAME_AGENT, off by default): a custom `tw_game` agent file with
-`tools: []` and a short game prompt is written into the temp folder and selected with
-`--agent tw_game`. Optional (config.AGY_JSON_SCHEMA, off by default): `--json-schema`
+config.AGY_GAME_AGENT (on by default, no launcher toggle): a custom `tw_game` agent file
+with `tools: []` and a short game prompt is written into the temp folder and selected with
+`--agent tw_game` when `agy --help` lists `--agent` (older agy falls back to the plain call).
+This is agy's equivalent of the tool-less game mode the codex and claude wrappers always use. Optional (config.AGY_JSON_SCHEMA, off by default): `--json-schema`
 with a generic object schema, preferring agy's `structured_output` when it is non-empty.
 The last result's token usage is kept in `AgySession.last_usage` / `last_usage`.
 """

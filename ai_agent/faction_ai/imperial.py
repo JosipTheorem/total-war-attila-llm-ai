@@ -55,7 +55,6 @@ def resolve_imperial_mode(
     regions = (briefing.get("our_faction") or {}).get("regions") or []
     n_regions = len(regions)
     min_threshold = int(getattr(config, "IMPERIAL_REGION_THRESHOLD", 12))
-    council_threshold = max(min_threshold, int(getattr(config, "IMPERIAL_COUNCIL_THRESHOLD", 35)))
 
     if n_regions < min_threshold and explicit != "auto":
         return "full"
@@ -65,18 +64,10 @@ def resolve_imperial_mode(
         or str(config.IMPERIAL_MODE_BY_FACTION.get(faction_key, config.IMPERIAL_MODE) or "auto").strip().lower()
     )
     if raw_mode == "auto":
-        if n_regions >= council_threshold:
-            if council_on:
-                return "council"
-            if hybrid_on:
-                return "hybrid"
-            return "full"
-        if n_regions >= min_threshold:
-            if hybrid_on:
-                return "hybrid"
-            if council_on:
-                return "council"
-            return "full"
+        # Auto never escalates to council (Emperor + parallel governors burn many tokens per turn);
+        # council only runs when picked explicitly.
+        if n_regions >= min_threshold and hybrid_on:
+            return "hybrid"
         return "full"
 
     if raw_mode == "council":

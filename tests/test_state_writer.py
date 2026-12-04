@@ -3222,6 +3222,41 @@ class TestReleaseInstallAndUninstall(unittest.TestCase):
             self.assertIn("auto_load_mods = true", cfg)
             self.assertGreaterEqual(len(out["installed_files"]), 3)
 
+            self.assertTrue(sw_install.twase_installed_by_app(game))
+            rem = sw_install.uninstall_twase(game, dry_run=False, check_running=False, only_if_owned=True)
+            self.assertEqual(len(rem["removed"]), 2)
+            self.assertFalse((game / "winmm.dll").exists())
+            self.assertFalse((game / "TWASE").exists())
+
+    def test_uninstall_twase_keeps_foreign_winmm_when_only_twase_dir_was_ours(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            bundle = root / "bundle"
+            (bundle / "TWASE").mkdir(parents=True)
+            (bundle / "winmm.dll").write_bytes(b"TWASE_WINMM")
+            (bundle / "TWASE" / "TWASE.dll").write_bytes(b"TWASE")
+            (bundle / "TWASE" / "config.ini").write_text("auto_load_mods = true\n", encoding="utf-8")
+            game = root / "game"
+            game.mkdir()
+            (game / "winmm.dll").write_bytes(b"FOREIGN_ASI_LOADER")
+            sw_install.install_twase(game, bundle_dir=bundle, check_running=False)
+            self.assertEqual((game / "winmm.dll").read_bytes(), b"FOREIGN_ASI_LOADER")
+            rem = sw_install.uninstall_twase(game, dry_run=False, check_running=False, only_if_owned=True)
+            self.assertEqual(rem["removed"], [str(game / "TWASE")])
+            self.assertEqual((game / "winmm.dll").read_bytes(), b"FOREIGN_ASI_LOADER")
+
+    def test_uninstall_twase_only_if_owned_keeps_foreign_twase(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            game = Path(td)
+            (game / "TWASE").mkdir()
+            (game / "winmm.dll").write_bytes(b"TWASE")
+            (game / "TWASE" / "TWASE.dll").write_bytes(b"TWASE")
+            self.assertFalse(sw_install.twase_installed_by_app(game))
+            rem = sw_install.uninstall_twase(game, dry_run=False, check_running=False, only_if_owned=True)
+            self.assertEqual(rem["removed"], [])
+            self.assertTrue((game / "winmm.dll").is_file())
+            self.assertTrue((game / "TWASE" / "TWASE.dll").is_file())
+
 
 if __name__ == "__main__":
     unittest.main()

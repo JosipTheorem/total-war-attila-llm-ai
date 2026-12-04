@@ -114,6 +114,8 @@ def describe_event(record: dict[str, Any]) -> str:
         message = " · ".join(str(field) for field in fields if field)
     elif event == "campaign_memory_archived":
         message = f"Previous campaign memory and chat archived at {record['path']}"
+    elif event in ("pruned_dead_factions", "courts_eliminated"):
+        message = "Eliminated faction(s) · " + ", ".join(str(k) for k in record.get("factions") or [])
     elif event == "save_backed_up":
         message = f"Save backup · {record['path']}"
     elif event in ("hold_armed", "turn_held", "ready", "install_complete", "uninstall_complete"):
@@ -128,6 +130,115 @@ def command_line(command: dict[str, Any]) -> str:
     if len(line.encode("utf-8")) > MAX_LINE:
         raise ValueError("The launcher request is too large.")
     return line
+
+
+class Tooltip:
+    """Small hover tip for a widget (shown after a short delay, hidden on leave/click)."""
+
+    def __init__(self, widget: tk.Misc, text: str, *, delay_ms: int = 350, wrap: int = 340) -> None:
+        self.widget, self.text, self.delay_ms, self.wrap = widget, text, delay_ms, wrap
+        self.tip: tk.Toplevel | None = None
+        self.after_id: str | None = None
+        widget.bind("<Enter>", self._schedule, add="+")
+        widget.bind("<Leave>", self._hide, add="+")
+        widget.bind("<ButtonPress>", self._hide, add="+")
+
+    def _schedule(self, _event: Any = None) -> None:
+        self._cancel()
+        self.after_id = self.widget.after(self.delay_ms, self._show)
+
+    def _cancel(self) -> None:
+        if self.after_id is not None:
+            try:
+                self.widget.after_cancel(self.after_id)
+            except tk.TclError:
+                pass
+            self.after_id = None
+
+    def _show(self) -> None:
+        self.after_id = None
+        if self.tip is not None or not self.widget.winfo_exists():
+            return
+        x = self.widget.winfo_rootx() + 12
+        y = self.widget.winfo_rooty() + self.widget.winfo_height() + 4
+        tip = tk.Toplevel(self.widget)
+        tip.wm_overrideredirect(True)
+        tip.wm_geometry(f"+{x}+{y}")
+        tk.Label(
+            tip, text=self.text, justify="left", wraplength=self.wrap,
+            background="#2b333d", foreground="#f3ede0", relief="solid", borderwidth=1,
+            font=("Segoe UI", 9), padx=8, pady=5,
+        ).pack()
+        self.tip = tip
+
+    def _hide(self, _event: Any = None) -> None:
+        self._cancel()
+        if self.tip is not None:
+            try:
+                self.tip.destroy()
+            except tk.TclError:
+                pass
+            self.tip = None
+
+
+INFO_MARK = " ⓘ"
+
+# Hover help for Settings / Advanced (keyed by the profile/setting variable name).
+SETTING_HELP: dict[str, str] = {
+    "game_root": "Your Total War: ATTILA folder (where Attila.exe is). The bridge is installed here.",
+    "save_dir": "Folder with your Attila save games. Used to pick the save for 'Play (Launch Attila)'.",
+    "campaign_folder": "Campaign the bridge scripts are installed into. MK1212 and vanilla Grand Campaign use main_attila.",
+    "player": "Your (human) faction key. Leave blank and it is detected from the open campaign.",
+    "quick_pick": "Pick a provider + model + thinking level in one step from the models your CLIs reported.",
+    "agent": "Which AI app runs the factions: agy (Antigravity), codex or claude (Claude Code). Uses your existing login.",
+    "model": "Model used by factions that have no model of their own. 'CLI default' lets the app choose.",
+    "thinking": "How long the model thinks before answering. Low is fast and cheap; high is smarter but slower and uses more tokens.",
+    "prompt": "Personality used by factions that have no personality of their own.",
+    "emperor_preset": "Model for the periodic strategic review (a deeper big-picture plan). 'Off' disables it.",
+    "imperial_mode": (
+        "How a growing empire is handled.\n"
+        "auto (recommended): one AI controls everything; from 12 regions it switches to hybrid.\n"
+        "full: one AI always sees every region.\n"
+        "hybrid: the AI runs border/crisis provinces, Attila's own AI runs calm interior ones.\n"
+        "council: an Emperor plus several regional governors per turn. Uses MANY more tokens."
+    ),
+    "auto_battle": "When the AI attacks you: Off = you decide in Attila, autoresolve = fight automatically, retreat = always retreat.",
+    "auto_diplomacy": "When an AI faction sends you an offer popup: Off = you decide, accept or decline automatically.",
+    "turn_planning": (
+        "current (recommended): each faction plans its whole turn live when its turn starts.\n"
+        "building_shortlist: same, but the model only sees a short list of sensible buildings (fewer tokens).\n"
+        "split_turn: while one faction plays, the next one prepares a short draft; its own turn then finishes faster."
+    ),
+    "strategic_plan_interval": "How often each faction makes a deeper big-picture plan (goals, wars, alliances).",
+    "strategic_thinking": "Thinking level for that strategic plan. 'Match faction' uses the faction's own level.",
+    "max_steps": "How many times the AI may look at the result of its orders and re-plan within one turn. More = smarter reactions, more tokens.",
+    "overlay_hotkey": "Key that opens the Diplomatic Court overlay on top of Attila.",
+    "backup": "Keep up to 5 rolling copies of the selected save before launching.",
+    "interactive": "When a battle, dilemma or other popup appears for you, the AI waits until you resolve it.",
+    "allow_vanilla": (
+        "Safety check for 'Play (Launch Attila)': normally the launcher refuses to start if Attila's mod list "
+        "is empty (e.g. MK1212 got disabled). Turn on only to play vanilla Attila/DLC with no mods."
+    ),
+    "lock_native_diplomacy": "Stops Attila's built-in AI from sending treaties for LLM factions, so the LLM alone decides their diplomacy.",
+    "include_faction_lore": "Adds the faction's in-game description and ruler traits to the prompt so the AI stays in character.",
+    "directed_movement": "Lets the AI give armies multi-turn goals (march to a city, join another army, stage a siege).",
+    "parallel_fanout": (
+        "While earlier factions play, fully pre-plan the next faction's turn and re-plan when its turn starts. "
+        "Shorter waits, but the draft rarely matches the final state, so it mostly costs extra tokens."
+    ),
+    "fast_policy_diplomacy": "Free routine offers (trade, non-aggression, military access) are answered instantly by rules, without calling the AI.",
+    "strategic_plan_async": "Compute the strategic plan in the background while you play your turn, so it does not slow AI turns.",
+    "borderless_attila": "Switch Attila to borderless window mode when a session starts, so the F9 overlay can appear on top.",
+    "debug_order_reasons": "Ask the AI to explain every order (for debugging). Uses more tokens.",
+    "debug_keep_bridge_results": "Keep every bridge result file instead of cleaning old ones (for debugging).",
+    "memory_limits": "How much each faction remembers and how much chat goes into its prompt. Defaults are fine for most campaigns.",
+}
+
+COUNCIL_WARNING = (
+    "Council mode runs an Emperor plus several regional governors every turn.\n\n"
+    "It uses MANY more tokens (several model calls per faction turn) and is slower. "
+    "'auto' already switches big empires to hybrid.\n\nUse council anyway?"
+)
 
 
 class WorkerClient:
@@ -267,7 +378,7 @@ PHASE_LABELS = {
     "idle": ("Idle", "neutral"),
     "checking": ("Checking setup…", "busy"),
     "starting": ("Connecting to Attila…", "busy"),
-    "watching": ("Waiting for your turn", "good"),
+    "watching": ("Running · LLM factions active", "good"),
     "pausing": ("Pausing…", "busy"),
     "paused": ("Paused", "warning"),
     "stopping": ("Stopping…", "busy"),
@@ -427,6 +538,7 @@ class Launcher:
         self.histories: dict[str, list[dict[str, Any]]] = {}
         self.unread: dict[str, int] = {}
         self.awaiting_reply: set[str] = set()
+        self.dead_courts: set[str] = set()
         self.chat_sound_enabled = tk.BooleanVar(value=True)
         self.chat_messages: list[dict[str, Any]] | None = None
         self.pending_message: str | None = None
@@ -688,15 +800,19 @@ class Launcher:
     def _field(
         self, parent: ttk.Frame, row: int, col: int, label: str, var: tk.Variable,
         choices: tuple[str, ...] | None = None, *, editable: bool = False, card: bool = False,
+        info: str | None = None,
     ) -> ttk.Entry | ttk.Combobox:
         style = "Card.TLabel" if card else "TLabel"
-        ttk.Label(parent, text=label, style=style).grid(row=row, column=col, sticky="w", padx=(0, 8), pady=2)
+        label_widget = ttk.Label(parent, text=label + (INFO_MARK if info else ""), style=style)
+        label_widget.grid(row=row, column=col, sticky="w", padx=(0, 8), pady=2)
         if choices is None:
             widget = ttk.Entry(parent, textvariable=var, width=18)
         else:
             widget = ttk.Combobox(parent, textvariable=var, values=choices, width=18,
                                   state="normal" if editable else "readonly")
         widget.grid(row=row, column=col + 1, sticky="ew", pady=2, padx=(0, 8))
+        if info:
+            Tooltip(label_widget, info)
         return widget
 
     def _build_setup(self) -> None:
@@ -713,7 +829,7 @@ class Launcher:
             "backup", "interactive", "allow_vanilla", "lock_native_diplomacy",
             "include_faction_lore", "directed_movement",
             "parallel_fanout", "fast_policy_diplomacy",
-            "strategic_plan_async", "agy_game_agent",
+            "strategic_plan_async",
             "debug_order_reasons", "debug_keep_bridge_results",
             "borderless_attila",
         ):
@@ -722,7 +838,7 @@ class Launcher:
         campaign = self._section(
             1,
             "Choose profile & connection source",
-            "Launching Attila? Pick a Save game (uses your active mod list). Already in Attila on ANY mod? Ignore Save game and use Scan → Attach.",
+            "To launch Attila from here, pick a save (your current mod list is used). Attila already open on any mod? Skip the save: Scan Running Game, then Attach.",
         )
         fields = ttk.Frame(campaign, style="CardInner.TFrame")
         fields.pack(fill="x")
@@ -760,8 +876,8 @@ class Launcher:
 
         factions = self._section(
             2,
-            "Pick which factions use LLM AI",
-            "Double-click any faction to pick its prompt, preview/edit prompt text, or change its AI model.",
+            "Factions controlled by the LLM",
+            "Add the factions the LLM should play. Double-click one to change its personality or AI model.",
         )
         ttk.Label(factions, textvariable=self.choice_status, style="Hint.TLabel").pack(side="bottom", anchor="w")
         roster_actions = ttk.Frame(factions, style="CardInner.TFrame")
@@ -833,7 +949,7 @@ class Launcher:
         actions = self._section(
             3,
             "Start ATTILA LLM AI",
-            "Play (Launch Attila) starts a closed game with your selected Save. Attach connects to an already-open campaign (works with any mod).",
+            "Play (Launch Attila) opens Attila with the selected save. Attach connects to a campaign that is already open (any mod).",
         )
         action_row = ttk.Frame(actions, style="CardInner.TFrame")
         action_row.pack(fill="x")
@@ -1164,7 +1280,15 @@ class Launcher:
             if isinstance(fcfg, dict) and fcfg.get("prompt") == fn
         ]
         default_ref = self.vars["prompt"].get().strip() == fn
-        warn_extra = ""
+        current_id = self.profile_name.get().strip()
+        other_profiles = profiles.profiles_referencing_prompt(fn, exclude=current_id)
+        other_note = (
+            f"\n\nIt is also used by saved profile(s): {', '.join(other_profiles)}. "
+            "They will be switched to Default so they still open."
+            if other_profiles
+            else ""
+        )
+        warn_extra = other_note
         if referenced or default_ref:
             names = ", ".join(self._faction_name(k) for k in referenced)
             parts = []
@@ -1172,11 +1296,14 @@ class Launcher:
                 parts.append(f"assigned to {names}")
             if default_ref:
                 parts.append("set as this profile's default prompt")
-            warn_extra = "\n\nIt is currently " + " and ".join(parts) + ". Those slots will revert to Default."
+            warn_extra = "\n\nIt is currently " + " and ".join(parts) + ". Those slots will revert to Default." + other_note
         if not messagebox.askyesno("Delete prompt", f"Permanently delete '{fn}'?{warn_extra}", parent=self.root):
             return
         try:
             profiles.delete_prompt(fn)
+            # Include the current profile's saved file too: if the user switches away without
+            # saving, that file must still load.
+            profiles.remove_prompt_references(fn)
         except (OSError, ValueError) as exc:
             messagebox.showerror("Delete prompt", str(exc), parent=self.root)
             return
@@ -1375,29 +1502,31 @@ class Launcher:
         dialog, frame = self._dialog("Settings / Advanced", 780)
         self.advanced = dialog
         ttk.Label(frame, text="Settings / Advanced", style="Heading.TLabel").pack(anchor="w")
-        ttk.Label(frame, text="Configure game paths, default AI, strategic review model, and campaign rules.",
-                  style="Muted.TLabel").pack(anchor="w", pady=(2, 8))
+        ttk.Label(frame, text="Game folders, the default AI for your factions, and how the AI plays. "
+                  "Hover any ⓘ for a short explanation — the defaults are good for most campaigns.",
+                  style="Muted.TLabel", wraplength=740).pack(anchor="w", pady=(2, 8))
 
         paths = ttk.LabelFrame(frame, text="Game and saves", padding=(9, 5))
         paths.pack(fill="x")
         paths.columnconfigure(1, weight=1)
         paths.columnconfigure(3, weight=1)
-        for row, (key, label) in enumerate((("game_root", "Attila install"), ("save_dir", "Save directory"))):
-            field = self._field(paths, row, 0, label, self.vars[key])
+        for row, (key, label) in enumerate((("game_root", "Attila folder"), ("save_dir", "Saves folder"))):
+            field = self._field(paths, row, 0, label, self.vars[key], info=SETTING_HELP[key])
             field.grid_configure(columnspan=3)
             ttk.Button(paths, text="Browse…", command=lambda name=key: self._browse(name)).grid(
                 row=row, column=4, sticky="w",
             )
-        self._field(paths, 2, 0, "Campaign folder", self.vars["campaign_folder"])
-        self.human_picker = self._field(paths, 2, 2, "Player (blank detects)", self.vars["player"], (), editable=True)
+        self._field(paths, 2, 0, "Campaign folder", self.vars["campaign_folder"], info=SETTING_HELP["campaign_folder"])
+        self.human_picker = self._field(paths, 2, 2, "Your faction (blank = auto)", self.vars["player"], (), editable=True,
+                                        info=SETTING_HELP["player"])
         self.human_picker.grid_configure(columnspan=2)
         self._update_choices()
 
         columns = ttk.Frame(frame)
         columns.pack(fill="x", pady=8)
         columns.columnconfigure((0, 1), weight=1, uniform="settings")
-        defaults = ttk.LabelFrame(columns, text="Default AI", padding=(9, 5))
-        rules = ttk.LabelFrame(columns, text="Campaign rules", padding=(9, 5))
+        defaults = ttk.LabelFrame(columns, text="Default AI for factions", padding=(9, 5))
+        rules = ttk.LabelFrame(columns, text="How the AI plays", padding=(9, 5))
         defaults.grid(row=0, column=0, sticky="nsew", padx=(0, 5))
         rules.grid(row=0, column=1, sticky="nsew", padx=(5, 0))
         defaults.columnconfigure(1, weight=1)
@@ -1410,7 +1539,8 @@ class Launcher:
         default_preset_var = tk.StringVar(
             value=next((lbl for lbl, vals in AI_LEVELS.items() if vals == cur_default_triple), "Custom")
         )
-        preset_combo = self._field(defaults, 0, 0, "Model + thinking", default_preset_var, ("Custom", *AI_LEVELS))
+        preset_combo = self._field(defaults, 0, 0, "Quick pick", default_preset_var, ("Custom", *AI_LEVELS),
+                                   info=SETTING_HELP["quick_pick"])
 
         def apply_default_preset(_event: Any = None) -> None:
             picked = default_preset_var.get()
@@ -1422,10 +1552,11 @@ class Launcher:
                 self._refresh_roster(self._selected_faction())
 
         preset_combo.bind("<<ComboboxSelected>>", apply_default_preset)
-        provider = self._field(defaults, 1, 0, "Provider", self.vars["agent"], profiles.AGENTS)
+        provider = self._field(defaults, 1, 0, "AI app", self.vars["agent"], profiles.AGENTS, info=SETTING_HELP["agent"])
         provider.bind("<<ComboboxSelected>>", lambda _: (default_preset_var.set("Custom"), self._change_provider()))
-        model_box = self._field(defaults, 2, 0, "Model name", self.vars["model"], (), editable=True)
-        thinking_box = self._field(defaults, 3, 0, "Thinking effort", self.vars["thinking"], (CLI_DEFAULT,))
+        model_box = self._field(defaults, 2, 0, "Model", self.vars["model"], (), editable=True, info=SETTING_HELP["model"])
+        thinking_box = self._field(defaults, 3, 0, "Thinking", self.vars["thinking"], (CLI_DEFAULT,),
+                                   info=SETTING_HELP["thinking"])
         self._bind_model_pickers(self.vars["agent"], self.vars["model"], self.vars["thinking"], model_box, thinking_box)
 
         def preset_values(*_: Any) -> None:
@@ -1434,12 +1565,13 @@ class Launcher:
         self._model_picker_refreshers.append(preset_values)
         options = self._prompt_options(self.vars["prompt"].get())
         personality = tk.StringVar(value=self._prompt_label(options, self.vars["prompt"].get()))
-        prompts = self._field(defaults, 4, 0, "Default Prompt", personality, tuple(options))
+        prompts = self._field(defaults, 4, 0, "Personality", personality, tuple(options), info=SETTING_HELP["prompt"])
         prompts.bind("<<ComboboxSelected>>", lambda _: self.vars["prompt"].set(options[personality.get()]))
         emp_choices = ["Profile default", "Off", *AI_LEVELS]
         if self.custom_emperor_label and self.custom_emperor_label not in emp_choices:
             emp_choices.append(self.custom_emperor_label)
-        emperor_combo = self._field(defaults, 5, 0, "Strategic Review AI", self.vars["emperor_preset"], tuple(emp_choices))
+        emperor_combo = self._field(defaults, 5, 0, "Strategy model", self.vars["emperor_preset"], tuple(emp_choices),
+                                    info=SETTING_HELP["emperor_preset"])
 
         def emperor_values(*_: Any) -> None:
             extra = [self.custom_emperor_label] if self.custom_emperor_label and self.custom_emperor_label not in AI_LEVELS else []
@@ -1457,35 +1589,40 @@ class Launcher:
         )
 
         rule_fields = (
-            ("imperial_mode", "Imperial mode", profiles.MODES),
-            ("auto_battle", "Auto battle", ("Off", "autoresolve", "retreat")),
-            ("auto_diplomacy", "Auto diplomacy", ("Off", "accept", "decline")),
+            ("imperial_mode", "Large empires", profiles.MODES),
+            ("auto_battle", "Battles vs you", ("Off", "autoresolve", "retreat")),
+            ("auto_diplomacy", "Offers to you", ("Off", "accept", "decline")),
             ("turn_planning", "Turn planning", config.TURN_PLANNING_MODES),
-            ("strategic_plan_interval", "Strategic review", ("Off", "Every 3 turns", "Every 5 turns", "Every 7 turns")),
-            ("strategic_thinking", "Strategic thinking", ("Match faction", "low", "medium", "high")),
-            ("max_steps", "Max steps / turn", ("1", "2", "3", "4", "5")),
+            ("strategic_plan_interval", "Strategic plan", ("Off", "Every 3 turns", "Every 5 turns", "Every 7 turns")),
+            ("strategic_thinking", "Strategy thinking", ("Match faction", "low", "medium", "high")),
+            ("max_steps", "Re-plans per turn", ("1", "2", "3", "4", "5")),
             ("overlay_hotkey", "Overlay hotkey", overlay_mod.OVERLAY_HOTKEYS),
         )
         for row, (key, label, choices) in enumerate(rule_fields):
-            self._field(rules, row, 0, label, self.vars[key], choices)
+            widget = self._field(rules, row, 0, label, self.vars[key], choices, info=SETTING_HELP[key])
+            if key == "imperial_mode":
+                self._imperial_before = self.vars[key].get()
+                widget.bind("<<ComboboxSelected>>", self._confirm_council_choice)
         flags = ttk.Frame(rules)
         flags.grid(row=len(rule_fields), columnspan=2, sticky="w", pady=(4, 0))
         for index, (key, label) in enumerate((
-            ("backup", "Back up selected save"), ("interactive", "Wait on popups"),
-            ("allow_vanilla", "Allow empty mod list (Vanilla)"), ("lock_native_diplomacy", "Lock native diplomacy"),
-            ("include_faction_lore", "Include faction lore & ruler profile"),
-            ("directed_movement", "City and army movement goals"),
-            ("parallel_fanout", "Speculative pre-plan & warm replan"),
-            ("fast_policy_diplomacy", "Instant [policy] diplomacy (<1ms)"),
-            ("strategic_plan_async", "Background strategic review"),
-            ("agy_game_agent", "AGY lightweight game agent"),
-            ("borderless_attila", "Auto borderless fullscreen (Attila)"),
-            ("debug_order_reasons", "Debug: include order reasons"),
-            ("debug_keep_bridge_results", "Debug: keep bridge receipts"),
+            ("backup", "Back up the save first"), ("interactive", "Wait for my popups"),
+            ("allow_vanilla", "Allow launch with no mods"), ("lock_native_diplomacy", "LLM decides diplomacy"),
+            ("include_faction_lore", "Faction lore & ruler in prompt"),
+            ("directed_movement", "Multi-turn army goals"),
+            ("parallel_fanout", "Pre-plan while others play"),
+            ("fast_policy_diplomacy", "Auto-answer simple offers"),
+            ("strategic_plan_async", "Plan strategy during my turn"),
+            ("borderless_attila", "Borderless Attila (for overlay)"),
+            ("debug_order_reasons", "Debug: explain every order"),
+            ("debug_keep_bridge_results", "Debug: keep bridge result files"),
         )):
-            ttk.Checkbutton(flags, text=label, variable=self.vars[key]).grid(
-                row=index // 2, column=index % 2, sticky="w", padx=(0, 10),
-            )
+            check = ttk.Checkbutton(flags, text=label + INFO_MARK, variable=self.vars[key])
+            check.grid(row=index // 2, column=index % 2, sticky="w", padx=(0, 10))
+            Tooltip(check, SETTING_HELP[key])
+        memory_btn = ttk.Button(rules, text="Memory & chat limits…" + INFO_MARK, command=self._open_memory_limits)
+        memory_btn.grid(row=len(rule_fields) + 1, columnspan=2, sticky="w", pady=(6, 0))
+        Tooltip(memory_btn, SETTING_HELP["memory_limits"])
 
         tools = ttk.LabelFrame(frame, text="Bridge and preflight details", padding=(9, 5))
         tools.pack(fill="both", expand=True)
@@ -1535,6 +1672,72 @@ class Launcher:
 
         dialog.bind("<Destroy>", finish)
         self._set_buttons()
+        dialog.focus_set()
+
+    def _confirm_council_choice(self, _event: Any = None) -> None:
+        var = self.vars["imperial_mode"]
+        picked = var.get()
+        if picked == "council" and getattr(self, "_imperial_before", "") != "council":
+            if not messagebox.askyesno("Council mode uses many tokens", COUNCIL_WARNING,
+                                       icon="warning", parent=self.advanced or self.root):
+                var.set(getattr(self, "_imperial_before", "auto") or "auto")
+                return
+        self._imperial_before = var.get()
+
+    def _open_memory_limits(self) -> None:
+        parent = self.advanced or self.root
+        dialog = tk.Toplevel(parent)
+        dialog.title("Memory & chat limits")
+        dialog.configure(background=BG)
+        dialog.transient(parent)
+        dialog.resizable(False, False)
+        frame = ttk.Frame(dialog, padding=14)
+        frame.pack(fill="both", expand=True)
+        ttk.Label(frame, text="Memory & chat limits", style="Heading.TLabel").grid(row=0, columnspan=3, sticky="w")
+        ttk.Label(
+            frame, text="Higher = the AI remembers more, but every prompt gets longer (more tokens).",
+            style="Muted.TLabel", wraplength=380,
+        ).grid(row=1, columnspan=3, sticky="w", pady=(2, 8))
+        defaults = profiles.default_memory_limits()
+        current = {**defaults, **(self.raw.get("memory_limits") or {})}
+        spin_vars: dict[str, tk.StringVar] = {}
+        for row, (key, (_attr, low, high, label, tip)) in enumerate(profiles.MEMORY_LIMITS.items(), start=2):
+            lbl = ttk.Label(frame, text=label + INFO_MARK)
+            lbl.grid(row=row, column=0, sticky="w", padx=(0, 10), pady=2)
+            Tooltip(lbl, tip)
+            var = tk.StringVar(value=str(current[key]))
+            spin_vars[key] = var
+            ttk.Spinbox(frame, from_=low, to=high, textvariable=var, width=6).grid(row=row, column=1, sticky="w")
+            ttk.Label(frame, text=f"default {defaults[key]}", style="Muted.TLabel").grid(row=row, column=2, sticky="w", padx=(8, 0))
+
+        def apply() -> None:
+            chosen: dict[str, int] = {}
+            for key, var in spin_vars.items():
+                _attr, low, high, label, _tip = profiles.MEMORY_LIMITS[key]
+                text = var.get().strip()
+                if not text.isdigit() or not low <= int(text) <= high:
+                    messagebox.showerror("Memory & chat limits", f"{label} must be between {low} and {high}.", parent=dialog)
+                    return
+                chosen[key] = int(text)
+            overrides = {k: v for k, v in chosen.items() if v != defaults[k]}
+            if overrides:
+                self.raw["memory_limits"] = overrides
+            else:
+                self.raw.pop("memory_limits", None)
+            dialog.destroy()
+            self._mark_profile_dirty()
+            self._set_status("Memory limits updated — save the profile to keep them.")
+
+        def reset() -> None:
+            for key, var in spin_vars.items():
+                var.set(str(defaults[key]))
+
+        buttons = ttk.Frame(frame)
+        buttons.grid(row=len(spin_vars) + 2, columnspan=3, sticky="ew", pady=(10, 0))
+        ttk.Button(buttons, text="Reset to defaults", command=reset).pack(side="left")
+        ttk.Button(buttons, text="Cancel", command=dialog.destroy).pack(side="right")
+        ttk.Button(buttons, text="Apply", style="Primary.TButton", command=apply).pack(side="right", padx=(0, 6))
+        dialog.grab_set()
         dialog.focus_set()
 
     def _sync_settings(self) -> None:
@@ -1700,9 +1903,12 @@ class Launcher:
         if not messagebox.askyesno("Delete profile", f"Delete saved profile '{pid}'?", parent=parent or self.root):
             return
         try:
-            profiles.delete_profile(pid)
+            deleted = profiles.delete_profile(pid)
         except (OSError, ValueError) as exc:
             messagebox.showerror("Delete profile", str(exc), parent=parent or self.root)
+            return
+        if not deleted:
+            self._set_status(f"'{pid}' is a built-in template with no saved file — nothing to delete.", tone="warn")
             return
         self._profile_names()
         self.saved_snapshot = ""
@@ -1997,7 +2203,26 @@ class Launcher:
 
     def _add_faction(self) -> None:
         value = self.new_faction.get().strip()
+        if not value:
+            self._set_status("Choose a faction to add.", tone="error")
+            return
         key = self._resolve_faction_input(value)
+        known_keys = set(self.faction_labels.values())
+        if key not in known_keys:
+            # Unknown text (typos, gibberish) must never land in the roster. Only a live scan is
+            # authoritative: the cached snapshot may come from a different campaign/mod, so before
+            # a scan we still accept something shaped like a real faction key.
+            strict = self.choices_live_scanned
+            if strict or "_fact_" not in key:
+                if known_keys and len(self._apply_faction_filter(value)) > 1:
+                    msg = f"'{value}' matches several factions — pick one from the list."
+                elif strict:
+                    msg = f"No faction matches '{value}' in the open campaign."
+                else:
+                    msg = (f"No faction matches '{value}'. Type a full faction key (e.g. mk_fact_venice) "
+                           "or click 'Scan Running Game' to load the campaign's factions.")
+                self._set_status(msg, tone="error")
+                return
         try:
             profiles.resolve_profile({**self._profile(), "watched": [*self.raw["watched"], key]})
         except (OSError, ValueError, TypeError) as exc:
@@ -2373,6 +2598,7 @@ class Launcher:
         self.court_picker = ttk.Treeview(courts, show="", selectmode="browse", columns=("court",), height=12)
         self.court_picker.column("court", width=205, minwidth=174, stretch=True)
         self.court_picker.tag_configure("unread", foreground=GOLD, font=("Segoe UI", 10, "bold"))
+        self.court_picker.tag_configure("dead", foreground="#7d8790")
         scroll = ttk.Scrollbar(courts, orient="vertical", command=self.court_picker.yview)
         self.court_picker.configure(yscrollcommand=scroll.set)
         self.court_picker.pack(side="left", fill="both", expand=True)
@@ -2444,7 +2670,7 @@ class Launcher:
 
     def _render_pills(self) -> None:
         keys = self.active_courts or self.raw.get("watched", [])
-        state = (bool(self.active_courts), self.turn_faction,
+        state = (bool(self.active_courts), self.turn_faction, tuple(sorted(self.dead_courts)),
                  *(self._faction_label(key) for key in keys))
         if self.pill_state == state:
             return
@@ -2454,8 +2680,8 @@ class Launcher:
         if not keys:
             ttk.Label(self.pills, text="No courts selected", style="Hint.TLabel").pack(side="left")
         for key in keys:
-            tone = "busy" if key == self.turn_faction else "good" if key in self.active_courts else "neutral"
-            ttk.Label(self.pills, text=self._faction_name(key), style=f"{tone}.Badge.TLabel").pack(
+            tone = "busy" if key == self.turn_faction else "good" if self._court_open(key) else "neutral"
+            ttk.Label(self.pills, text=self._court_label(key), style=f"{tone}.Badge.TLabel").pack(
                 side="left", padx=(0, 5),
             )
 
@@ -2669,7 +2895,7 @@ class Launcher:
         for name, button in self.buttons.items():
             enabled = states[name] and not self.closing
             if name == "send":
-                enabled = enabled and self.court.get() in self.active_courts and self.pending_message is None
+                enabled = enabled and self._court_open(self.court.get()) and self.pending_message is None
                 self.chat_entry.state(["!disabled"] if enabled else ["disabled"])
             button.state(["!disabled"] if enabled else ["disabled"])
         for button in self.setup_buttons:
@@ -2810,11 +3036,11 @@ class Launcher:
         if not hasattr(self, "overlay") or self.closing:
             return
         keys = self.active_courts or self.raw.get("watched", [])
-        courts = [(k, self._faction_name(k), self.unread.get(k, 0)) for k in keys]
+        courts = [(k, self._court_label(k), self.unread.get(k, 0)) for k in keys]
         key = self.court.get()
         can_send = (
             self.phase == "watching"
-            and key in self.active_courts
+            and self._court_open(key)
             and self.pending_message is None
         )
         self.overlay.sync(
@@ -2830,6 +3056,14 @@ class Launcher:
         if self._chat_visible():
             self._read_court()
 
+    def _court_open(self, key: str) -> bool:
+        """Return True when `key` is a live court in the running session that can receive messages."""
+        return key in self.active_courts and key not in self.dead_courts
+
+    def _court_label(self, key: str) -> str:
+        name = self._faction_name(key)
+        return f"{name} († eliminated)" if key in self.dead_courts else name
+
     def _render_courts(self) -> None:
         keys = self.active_courts or self.raw.get("watched", [])
         existing = self.court_picker.get_children()
@@ -2839,9 +3073,9 @@ class Launcher:
                 self.court_picker.insert("", "end", iid=key)
         for key in keys:
             count = self.unread.get(key, 0)
-            label = self._faction_name(key)
-            self.court_picker.item(key, values=(f"{label} ({count})" if count else label,),
-                                   tags=("unread",) if count else ())
+            label = self._court_label(key)
+            tags = ("dead",) if key in self.dead_courts else ("unread",) if count else ()
+            self.court_picker.item(key, values=(f"{label} ({count})" if count else label,), tags=tags)
         key = self.court.get()
         if key not in keys:
             key = keys[0] if keys else ""
@@ -2856,7 +3090,9 @@ class Launcher:
         name = self._faction_name(key) if key else ""
         self.court_title.set(f"{name} court" if key else "Diplomacy Chat")
         awaiting = key in self.awaiting_reply and self.phase != "paused"
-        if awaiting:
+        if key in self.dead_courts:
+            hint = f"{name} has been eliminated — this court can no longer receive messages."
+        elif awaiting:
             hint = f"Awaiting {name}’s reply…"
         elif self.phase == "paused":
             hint = "Resume LLM AI to send a message."
@@ -2927,7 +3163,7 @@ class Launcher:
         return True
 
     def _send_chat(self) -> None:
-        if self.phase != "watching" or self.court.get() not in self.active_courts or self.pending_message is not None:
+        if self.phase != "watching" or not self._court_open(self.court.get()) or self.pending_message is not None:
             return
         text = self.message.get().strip()
         if not text or len(text) > MAX_CHAT_TEXT:
@@ -3005,6 +3241,7 @@ class Launcher:
         self.histories.clear()
         self.unread.clear()
         self.awaiting_reply.clear()
+        self.dead_courts.clear()
         self.pending_message = None
         self.chat_poll_index = 0
         self._update_chat_tab_badge()
@@ -3018,6 +3255,8 @@ class Launcher:
             self.popup_waiting = False
         if "faction_keys" in record:
             self.active_courts = record["faction_keys"]
+            # The worker re-prunes dead factions and resets its dead-court set on every (re)start.
+            self.dead_courts.clear()
             if previous == "starting" and not self.session_error:
                 self.status.set("")
         elif self.phase == "idle" and previous not in ("idle", "checking"):
@@ -3133,6 +3372,30 @@ class Launcher:
             if "attila_running" in record:
                 self._refresh_env_indicators(attila_running=bool(record["attila_running"]))
             self._render_checks()
+        elif event == "pruned_dead_factions":
+            dead = [k for k in record.get("factions") or [] if isinstance(k, str)]
+            if dead:
+                self._set_status(
+                    "Skipped eliminated faction(s) for this session: "
+                    + ", ".join(self._faction_name(k) for k in dead) + ".",
+                    tone="warn",
+                )
+        elif event == "courts_eliminated":
+            dead = [k for k in record.get("factions") or [] if isinstance(k, str)]
+            self.dead_courts.update(dead)
+            self.awaiting_reply.difference_update(dead)
+            if record.get("all_eliminated"):
+                self._set_status("All LLM factions have been eliminated — stopping ATTILA LLM AI.", tone="warn")
+            elif dead:
+                self._set_status(
+                    "Eliminated: " + ", ".join(self._faction_name(k) for k in dead)
+                    + " — their diplomacy courts are now closed.",
+                    tone="warn",
+                )
+            self._render_courts()
+            self._render_chat()
+            self._render_pills()
+            self._set_buttons()
         elif event == "chat_history":
             self._receive_history(record.get("faction_key"), record["messages"])
         elif event == "chat_sent":
@@ -3161,7 +3424,7 @@ class Launcher:
             elif self.phase == "starting" and any(not check["ok"] for check in self.checks):
                 self.status.set(f"Cannot start: {err_msg[:140]}")
             elif was_sending:
-                self.status.set("Your message could not be sent. Try again.")
+                self.status.set(f"Your message could not be sent: {err_msg[:140]}")
             else:
                 self.status.set(f"LLM AI issue: {err_msg[:140]}")
                 self.session_error = self.phase in ("starting", "watching", "pausing", "paused", "recovery")

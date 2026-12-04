@@ -24,6 +24,7 @@ if args.focus.strip():
     spec += f"|focus={args.focus.strip()}"
 if args.full:
     spec += "|full=1"
+DIR.mkdir(parents=True, exist_ok=True)
 REQ.write_text(spec, encoding="utf-8")
 
 markers = (f'"request_id": "{token}"', f'"request_id":"{token}"')

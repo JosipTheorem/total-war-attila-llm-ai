@@ -2137,6 +2137,10 @@ class TestNavalAndForceManagement(unittest.TestCase):
             m = mem.apply_memory_update(m, {"turn_note": f"step {t}"}, turn=t)
         self.assertEqual(len(m["recent_history"]), 10)
         self.assertEqual(m["recent_history"][0], "Turn 10: step 10")
+        # The launcher's per-profile memory limits override config at runtime (late-bound default)
+        with mock.patch.object(cfg, "MAX_HISTORY", 3):
+            m3 = mem.apply_memory_update(m, {"turn_note": "step 20"}, turn=20)
+        self.assertEqual(len(m3["recent_history"]), 3)
 
         # Prompt omits "reason" by default and includes it when debug_reasons=True
         p_compact = pl.build_turn_prompt("Be bold.", m, brief, debug_reasons=False)
@@ -5426,12 +5430,14 @@ class UniversalCompatibilityTests(unittest.TestCase):
              mock.patch.object(cfg, "IMPERIAL_HYBRID_ENABLED", True), \
              mock.patch.object(cfg, "IMPERIAL_COUNCIL_ENABLED", True), \
              mock.patch.object(cfg, "IMPERIAL_REGION_THRESHOLD", 12), \
-             mock.patch.object(cfg, "IMPERIAL_COUNCIL_THRESHOLD", 35), \
              mock.patch.object(cfg, "IMPERIAL_MODE_BY_FACTION", {}):
             # Auto progression by empire size
             self.assertEqual(imp.resolve_imperial_mode("emp", b10), "full")
             self.assertEqual(imp.resolve_imperial_mode("emp", b20), "hybrid")
-            self.assertEqual(imp.resolve_imperial_mode("emp", b40), "council")
+            # Auto never escalates to council (token-heavy); only an explicit pick runs it
+            self.assertEqual(imp.resolve_imperial_mode("emp", b40), "hybrid")
+            self.assertEqual(imp.resolve_imperial_mode("emp", b68), "hybrid")
+            self.assertEqual(imp.resolve_imperial_mode("emp", b40, override_mode="council"), "council")
             # Explicit CLI/function override bypasses config defaults
             self.assertEqual(imp.resolve_imperial_mode("emp", b40, override_mode="full"), "full")
             self.assertEqual(imp.resolve_imperial_mode("emp", b10, override_mode="hybrid"), "hybrid")

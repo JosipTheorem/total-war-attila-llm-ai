@@ -167,9 +167,10 @@ def _is_unconfirmed_transit(fact: Any) -> bool:
 def _merge_combat_history(
     existing: list[Any],
     updates: list[Any],
-    max_entries: int = config.MAX_COMBAT_HISTORY,
+    max_entries: int | None = None,
 ) -> list[dict[str, Any]]:
     """Append combat updates while coalescing repeated unconfirmed transit entries and counting stalled retries."""
+    max_entries = config.MAX_COMBAT_HISTORY if max_entries is None else max_entries
     merged = [dict(x) for x in existing if isinstance(x, dict)]
     for raw in updates:
         if not isinstance(raw, dict):
@@ -527,9 +528,10 @@ def reconcile_pending_human_deals(
     briefing: dict[str, Any],
     *,
     popup_cleared: bool = False,
-    max_milestones: int = config.MAX_MILESTONES,
+    max_milestones: int | None = None,
 ) -> list[dict[str, Any]]:
     """Resolve pending human-targeted deals by comparing against current active treaties & offers (#24)."""
+    max_milestones = config.MAX_MILESTONES if max_milestones is None else max_milestones
     pending = list(memory.get("pending_human_deals") or [])
     if not pending:
         return []
@@ -629,9 +631,10 @@ def record_turn_observations(
     briefing: dict[str, Any],
     *,
     turn: int,
-    max_milestones: int = config.MAX_MILESTONES,
+    max_milestones: int | None = None,
 ) -> dict[str, Any]:
     """Compare previous saved snapshot against current briefing to update milestones."""
+    max_milestones = config.MAX_MILESTONES if max_milestones is None else max_milestones
     updated = copy.deepcopy(memory)
     updated["milestones"] = list(updated.get("milestones") or [])
     updated["declined_deals"] = dict(updated.get("declined_deals") or {})
@@ -736,9 +739,10 @@ def append_diplomatic_note(
     *,
     turn: int,
     counterpart: str | None = None,
-    max_notes: int = config.MAX_DIPLOMACY_NOTES,
+    max_notes: int | None = None,
 ) -> None:
     """Append a bounded turn-stamped diplomatic takeaway or commitment to memory."""
+    max_notes = config.MAX_DIPLOMACY_NOTES if max_notes is None else max_notes
     text = str(note or "").strip()
     if not text:
         return
@@ -769,12 +773,16 @@ def apply_memory_update(
     combat_updates: list[dict[str, Any]] | None = None,
     snapshot: dict[str, Any] | None = None,
     save_checkpoint: bool = True,
-    max_history: int = config.MAX_HISTORY,
-    max_milestones: int = config.MAX_MILESTONES,
-    max_lessons: int = config.MAX_LESSONS,
-    max_diplomacy_notes: int = config.MAX_DIPLOMACY_NOTES,
+    max_history: int | None = None,
+    max_milestones: int | None = None,
+    max_lessons: int | None = None,
+    max_diplomacy_notes: int | None = None,
 ) -> dict[str, Any]:
     """Return an updated copy of memory without letting history grow unbounded."""
+    max_history = config.MAX_HISTORY if max_history is None else max_history
+    max_milestones = config.MAX_MILESTONES if max_milestones is None else max_milestones
+    max_lessons = config.MAX_LESSONS if max_lessons is None else max_lessons
+    max_diplomacy_notes = config.MAX_DIPLOMACY_NOTES if max_diplomacy_notes is None else max_diplomacy_notes
     locked = dict(memory.get("locked_slots") or {})
     if new_locked_slots:
         locked.update(new_locked_slots)

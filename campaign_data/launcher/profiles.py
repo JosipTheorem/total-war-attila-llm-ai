@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 import json
 import math
 from pathlib import Path
@@ -68,6 +68,47 @@ _VANILLA_WORD_RE = re.compile(r"(?<![a-z0-9])(?:wre|ere)(?![a-z0-9])")
 _MODS_CACHE: dict[Path, tuple[tuple[int, int] | None, dict[str, Any]]] = {}
 
 
+# Faction memory / prompt-context limits a profile may override:
+# key -> (config attribute, minimum, maximum, label, tooltip). Defaults come from config.py.
+# Minimum is 1: memory.py trims with lst[-n:], and lst[-0:] would keep everything (no cap).
+MEMORY_LIMITS: dict[str, tuple[str, int, int, str, str]] = {
+    "max_history": ("MAX_HISTORY", 1, 30, "Turn history",
+                    "How many recent turns of one-line summaries each faction remembers."),
+    "max_milestones": ("MAX_MILESTONES", 3, 40, "Milestones",
+                       "Key events kept long-term (captured cities, wars, peace, eliminations)."),
+    "max_lessons": ("MAX_LESSONS", 1, 20, "Lessons",
+                    "Short lessons the AI wrote for itself after failures."),
+    "max_diplomacy_notes": ("MAX_DIPLOMACY_NOTES", 1, 20, "Diplomacy notes",
+                            "Remembered promises and takeaways from diplomacy."),
+    "max_combat_history": ("MAX_COMBAT_HISTORY", 1, 20, "Combat history",
+                           "Recent battles and army moves the AI remembers."),
+    "max_court_rounds": ("MAX_COURT_ROUNDS", 1, 12, "Court chat rounds",
+                         "Max back-and-forth replies per diplomacy chat conversation."),
+    "chat_history_turns": ("CHAT_HISTORY_TURNS", 1, 6, "Chat turns in prompt",
+                           "How many turns of chat with you are included in each AI prompt."),
+}
+
+
+def default_memory_limits() -> dict[str, int]:
+    return {key: int(getattr(config, attr)) for key, (attr, *_rest) in MEMORY_LIMITS.items()}
+
+
+def _memory_limits(raw: Any) -> dict[str, int]:
+    limits = default_memory_limits()
+    if raw is None:
+        return limits
+    raw = _object(raw, "Memory limits")
+    for key, value in raw.items():
+        spec = MEMORY_LIMITS.get(key)
+        if spec is None:
+            raise ValueError(f"Unknown memory limit: {key!r}.")
+        _attr, low, high, label, _tip = spec
+        if type(value) is not int or not low <= value <= high:
+            raise ValueError(f"{label} must be a whole number between {low} and {high}.")
+        limits[key] = value
+    return limits
+
+
 @dataclass(frozen=True)
 class Faction:
     key: str
@@ -96,17 +137,17 @@ class Profile:
     include_faction_lore: bool = True
     turn_planning: str = "current"
     directed_movement: bool = config.DIRECTED_MOVEMENT_ENABLED
-    parallel_fanout: bool = True
+    parallel_fanout: bool = config.SPECULATIVE_PREPLAN_ENABLED
     fast_policy_diplomacy: bool = True
     strategic_plan_interval: int = config.STRATEGIC_PLAN_INTERVAL
     strategic_thinking: str | None = config.STRATEGIC_THINKING
     strategic_plan_async: bool = config.STRATEGIC_PLAN_ASYNC
     max_steps: int = config.MAX_TURN_STEPS
-    agy_game_agent: bool = config.AGY_GAME_AGENT
     debug_order_reasons: bool = config.DEBUG_ORDER_REASONS
     debug_keep_bridge_results: bool = config.DEBUG_KEEP_BRIDGE_RESULTS
     overlay_hotkey: str = "F9"
-    borderless_attila: bool = False
+    borderless_attila: bool = True
+    memory_limits: dict[str, int] = field(default_factory=default_memory_limits)
 
     def folder(self, base: Path = DATA_DIR) -> Path:
         return base / "sessions" / self.name
@@ -190,11 +231,10 @@ def builtin_profile(preset: str = "mk1212") -> dict[str, Any]:
         "strategic_thinking": config.STRATEGIC_THINKING,
         "strategic_plan_async": config.STRATEGIC_PLAN_ASYNC,
         "max_steps": config.MAX_TURN_STEPS,
-        "agy_game_agent": config.AGY_GAME_AGENT,
         "debug_order_reasons": config.DEBUG_ORDER_REASONS,
         "debug_keep_bridge_results": config.DEBUG_KEEP_BRIDGE_RESULTS,
         "overlay_hotkey": "F9",
-        "borderless_attila": False,
+        "borderless_attila": True,
     }
 
 
@@ -281,11 +321,11 @@ def resolve_profile(raw: dict[str, Any]) -> Profile:
         strat_thinking_raw,
         _bool(values.get("strategic_plan_async", config.STRATEGIC_PLAN_ASYNC), "Async strategic review"),
         max_steps_raw,
-        _bool(values.get("agy_game_agent", config.AGY_GAME_AGENT), "AGY game agent"),
         _bool(values.get("debug_order_reasons", config.DEBUG_ORDER_REASONS), "Debug order reasons"),
         _bool(values.get("debug_keep_bridge_results", config.DEBUG_KEEP_BRIDGE_RESULTS), "Debug keep bridge results"),
         _choice(values.get("overlay_hotkey", "F9"), "overlay hotkey", OVERLAY_HOTKEYS),
-        _bool(values.get("borderless_attila", False), "Auto borderless fullscreen"),
+        _bool(values.get("borderless_attila", True), "Auto borderless fullscreen"),
+        _memory_limits(values.get("memory_limits")),
     )
 
 
@@ -403,6 +443,10 @@ def select_ai_factions(
         if fac.get("is_human") is True or fac.get("is_dead") is True or key == player_key or key in excluded:
             continue
         if _KEY.fullmatch(key) is None or "rebel" in key.lower():
+            continue
+        # Same elimination rule as faction_choices(): no regions and no armies means the faction is gone.
+        regs, forces = fac.get("regions"), fac.get("forces")
+        if isinstance(regs, list) and isinstance(forces, list) and not regs and not forces:
             continue
         pts = _faction_points(fac, region_coords)
         if player_pts and pts:
@@ -639,6 +683,55 @@ def delete_prompt(filename: str, prompt_dir: Path = PROMPT_DIR) -> bool:
         return False
     target.unlink()
     return True
+
+
+def _strip_prompt_refs(raw: dict[str, Any], filename: str) -> bool:
+    """Remove `filename` as default/per-faction prompt from a raw profile dict. Returns True if changed."""
+    changed = False
+    if raw.get("prompt") == filename:
+        raw.pop("prompt")
+        changed = True
+    factions = raw.get("factions")
+    if isinstance(factions, dict):
+        for entry in factions.values():
+            if isinstance(entry, dict) and entry.get("prompt") == filename:
+                entry.pop("prompt")
+                changed = True
+    return changed
+
+
+def profiles_referencing_prompt(filename: str, base: Path = DATA_DIR, *, exclude: str | None = None) -> list[str]:
+    """Return saved profile IDs whose default or per-faction prompt is `filename`."""
+    names: list[str] = []
+    for path in sorted((base / "profiles").glob("*.json")):
+        if path.stem == exclude:
+            continue
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(raw, dict) and _strip_prompt_refs(raw, filename):
+            names.append(path.stem)
+    return names
+
+
+def remove_prompt_references(filename: str, base: Path = DATA_DIR, *, exclude: str | None = None) -> list[str]:
+    """Reset saved profiles that use a deleted prompt back to Default, so they stay loadable."""
+    updated: list[str] = []
+    for path in sorted((base / "profiles").glob("*.json")):
+        if path.stem == exclude:
+            continue
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(raw, dict) or not _strip_prompt_refs(raw, filename):
+            continue
+        staged = path.with_name(path.name + ".tmp")
+        staged.write_text(json.dumps(raw, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        staged.replace(path)
+        updated.append(path.stem)
+    return updated
 
 
 def describe_active_mods(game_root: Path) -> dict[str, Any]:

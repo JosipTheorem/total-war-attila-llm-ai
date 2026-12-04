@@ -286,6 +286,9 @@ class SessionWorker:
         self.process: GameProcess | None = None
         self.lease: contextlib.ExitStack | None = None
         self.recovery: dict[str, Any] = {}
+        self.state_file: Path = profiles.STATE_FILE
+        self.dead_courts: set[str] = set()
+        self._live_cache: tuple[float, frozenset[str] | None] | None = None
 
     def _phase(self, name: str, **fields: Any) -> None:
         with self.lock:
@@ -359,6 +362,44 @@ class SessionWorker:
             except (OSError, ValueError) as exc:
                 self.emit("error", error=str(exc)[:1500])
 
+    def _live_faction_keys(self) -> frozenset[str] | None:
+        """Return living faction keys from the latest state_reader dump (cached by mtime), or None if unknown."""
+        try:
+            mtime = self.state_file.stat().st_mtime
+        except OSError:
+            return None
+        if self._live_cache is not None and self._live_cache[0] == mtime:
+            return self._live_cache[1]
+        try:
+            state = json.loads(self.state_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        live: frozenset[str] | None = None
+        if isinstance(state, dict) and state.get("factions"):
+            live = frozenset(item["key"] for item in profiles.faction_choices(state))
+        self._live_cache = (mtime, live)
+        return live
+
+    def _refresh_dead_courts(self, profile: profiles.Profile) -> None:
+        """Detect watched factions eliminated mid-session and tell the launcher to close their courts."""
+        live = self._live_faction_keys()
+        if not live:
+            return
+        newly_dead = sorted(
+            faction.key for faction in profile.factions
+            if faction.key not in live and faction.key not in self.dead_courts
+        )
+        if newly_dead:
+            self.dead_courts.update(newly_dead)
+            all_dead = all(faction.key in self.dead_courts for faction in profile.factions)
+            self.emit("courts_eliminated", factions=newly_dead, all_eliminated=all_dead)
+            # The watcher waits for FactionTurnStart holds that a dead faction never triggers,
+            # so with no living LLM faction left it would wait forever: stop cleanly instead.
+            # Paused sessions stop too: run() cleans up a stopped paused session on its next idle tick.
+            if all_dead and self.phase in ("watching", "paused") and not self.stop.is_set():
+                self.stop.set()
+                self._phase("stopping", reason="All LLM factions have been eliminated.")
+
     def _chat(self, command: dict[str, Any], *, send: bool) -> None:
         profile, player = self.profile, self.player
         if profile is None or player is None:
@@ -367,7 +408,10 @@ class SessionWorker:
         if recipient not in {faction.key for faction in profile.factions}:
             raise ValueError("Choose a watched faction.")
         folder = profile.folder(self.data_dir) / "chat"
+        self._refresh_dead_courts(profile)
         if send:
+            if recipient in self.dead_courts:
+                raise ValueError("This faction has been eliminated; its court can no longer receive messages.")
             if self.phase != "watching" or self.stop.is_set() or self.pause.is_set():
                 raise ValueError("Resume the session to send a message.")
             message = command.get("text")
@@ -659,7 +703,7 @@ class SessionWorker:
             "strategic_plan_interval": profile.strategic_plan_interval,
             "strategic_thinking": profile.strategic_thinking,
             "strategic_plan_async": profile.strategic_plan_async,
-            "max_steps": profile.max_steps, "agy_game_agent": profile.agy_game_agent,
+            "max_steps": profile.max_steps, "memory_limits": profile.memory_limits,
             "debug_order_reasons": profile.debug_order_reasons,
             "debug_keep_bridge_results": profile.debug_keep_bridge_results,
             "interactive": profile.interactive, "lock_native_diplomacy": profile.lock_native_diplomacy,
@@ -667,6 +711,8 @@ class SessionWorker:
             "factions": [{"key": faction.key, "personality": faction.prompt.name, **asdict(faction.ai)}
                          for faction in profile.factions],
         })
+        self.dead_courts.clear()
+        self._live_cache = None
         self._phase("watching", player=self.player, faction_keys=[faction.key for faction in profile.factions])
         cfg_overrides = {
             "SPECULATIVE_PREPLAN_ENABLED": profile.parallel_fanout,
@@ -674,10 +720,11 @@ class SessionWorker:
             "STRATEGIC_PLAN_INTERVAL": profile.strategic_plan_interval,
             "STRATEGIC_THINKING": profile.strategic_thinking,
             "STRATEGIC_PLAN_ASYNC": profile.strategic_plan_async,
-            "AGY_GAME_AGENT": profile.agy_game_agent,
             "DEBUG_ORDER_REASONS": profile.debug_order_reasons,
             "DEBUG_KEEP_BRIDGE_RESULTS": profile.debug_keep_bridge_results,
         }
+        for key, value in profile.memory_limits.items():
+            cfg_overrides[profiles.MEMORY_LIMITS[key][0]] = value
         prev_cfg = {k: getattr(config, k) for k in cfg_overrides}
         for k, v in cfg_overrides.items():
             setattr(config, k, v)

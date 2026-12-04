@@ -30,6 +30,9 @@ EXPECTED_ENGINE_SHA256 = (
 )
 OWNERSHIP_MARKER = "Total War: ATTILA universal state_writer TWASE mod"
 READER_OWNERSHIP_MARKER = "Universal, read-only Total War: ATTILA full campaign state dumper"
+# Written into <game>/TWASE/ only when this app installed TWASE itself, so uninstall never removes
+# a TWASE copy that the player (or another mod) installed.
+TWASE_OWNED_MARKER_NAME = "installed_by_attila_llm_ai.txt"
 
 LUA_SOURCE = STATE_WRITER_ROOT / "scripting.lua"
 READER_LUA_SOURCE = BUNDLE_ROOT / "state_reader" / "scripting.lua"
@@ -336,9 +339,11 @@ def install_twase(
 
     installed: list[str] = []
     dst_winmm = game_root / "winmm.dll"
+    copied_winmm = False
     if not dst_winmm.exists():
         shutil.copy2(src_root / "winmm.dll", dst_winmm)
         installed.append(str(dst_winmm))
+        copied_winmm = True
 
     twase_dir = game_root / "TWASE"
     twase_dir.mkdir(parents=True, exist_ok=True)
@@ -346,6 +351,15 @@ def install_twase(
     if not dst_dll.exists():
         shutil.copy2(src_root / "TWASE" / "TWASE.dll", dst_dll)
         installed.append(str(dst_dll))
+        marker = twase_dir / TWASE_OWNED_MARKER_NAME
+        # The marker lists what this app copied: a pre-existing winmm.dll (e.g. an ASI loader) is never ours.
+        owned = ["TWASE/"] + (["winmm.dll"] if copied_winmm else [])
+        marker.write_text(
+            "TWASE was installed by ATTILA LLM AI; its uninstaller removes the files listed below.\n"
+            + "".join(f"owned: {name}\n" for name in owned),
+            encoding="utf-8",
+        )
+        installed.append(str(marker))
 
     dst_cfg = twase_dir / "config.ini"
     if not dst_cfg.exists():
@@ -401,6 +415,9 @@ def apply_install(
 
     installed: list[str] = []
     skipped_unchanged: list[str] = []
+    data_base = app_paths.data_root() if repo_root is None else repo_root
+    (data_base / "state_reader").mkdir(parents=True, exist_ok=True)
+    (data_base / "state_writer" / "results").mkdir(parents=True, exist_ok=True)
     for item in plan["planned_copies"]:  # type: ignore[index]
         kind = item["kind"]
         if lua_only and kind not in ("lua_mod", "reader_lua_mod"):
@@ -488,6 +505,54 @@ def uninstall(
     }
 
 
+def twase_installed_by_app(game_root: Path) -> bool:
+    """Return True when <game>/TWASE carries the marker written by install_twase()."""
+    return (game_root / "TWASE" / TWASE_OWNED_MARKER_NAME).is_file()
+
+
+def uninstall_twase(
+    game_root: Path,
+    dry_run: bool = True,
+    check_running: bool = True,
+    *,
+    only_if_owned: bool = False,
+) -> dict[str, object]:
+    """Remove TWASE files (winmm.dll + TWASE/) when TWASE is verified inside game_root.
+
+    With only_if_owned=True nothing is touched unless this app installed TWASE (marker file present).
+    """
+    twase_dir = game_root / "TWASE"
+    twase_dll = twase_dir / "TWASE.dll"
+    winmm_dll = game_root / "winmm.dll"
+    targets: list[Path] = []
+    if not only_if_owned or twase_installed_by_app(game_root):
+        winmm_owned = True
+        if only_if_owned:
+            marker_text = (twase_dir / TWASE_OWNED_MARKER_NAME).read_text(encoding="utf-8", errors="ignore")
+            winmm_owned = "owned: winmm.dll" in marker_text
+        if twase_dll.is_file() and winmm_dll.is_file() and winmm_owned:
+            targets.append(winmm_dll)
+        if twase_dir.is_dir() and twase_dll.is_file():
+            targets.append(twase_dir)
+
+    removed: list[str] = []
+    if not dry_run and targets:
+        if check_running and is_attila_running():
+            raise RuntimeError("Attila.exe is running; close Attila before removing TWASE.")
+        if winmm_dll in targets and winmm_dll.is_file():
+            winmm_dll.unlink()
+            removed.append(str(winmm_dll))
+        if twase_dir in targets and twase_dir.is_dir():
+            shutil.rmtree(twase_dir)
+            removed.append(str(twase_dir))
+
+    return {
+        "mode": "dry_run_uninstall_twase" if dry_run else "uninstalled_twase",
+        "targets": [str(t) for t in targets],
+        "removed": removed,
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--game-root", type=Path, default=DEFAULT_GAME_ROOT)
@@ -500,15 +565,19 @@ def main() -> int:
     parser.add_argument("--create-campaigns", action="store_true", help="Allow creating mods/ folders for mod-pack campaigns passed via --campaigns")
     parser.add_argument("--with-state-reader", action="store_true", help="Also sync additive state_reader/scripting.lua alongside state_writer")
     parser.add_argument("--allow-sha-mismatch", action="store_true", help="Allow install even if empire.retail.dll SHA differs")
+    parser.add_argument("--with-twase", action="store_true", help="With --uninstall, also remove TWASE (winmm.dll and TWASE/)")
     args = parser.parse_args()
 
     if args.uninstall:
+        dry = not args.install or args.dry_run
         out = uninstall(
             args.game_root,
             args.campaigns,
-            dry_run=(not args.install or args.dry_run),
+            dry_run=dry,
             discover_logs=args.discover_logs,
         )
+        if args.with_twase:
+            out["twase"] = uninstall_twase(args.game_root, dry_run=dry)
         print(json.dumps(out, indent=2))
         return 0
 

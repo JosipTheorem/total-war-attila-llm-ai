@@ -133,34 +133,13 @@ def main(argv: list[str] | None = None) -> int:
     print(f"[build] Python: {py}")
     print(f"[build] TWASE bundled: {has_twase} ({twase_src})")
 
-    cmd = [
-        str(py),
-        "-m",
-        "PyInstaller",
-        "--noconfirm",
-        "--clean",
-        "--windowed",
-        "--onedir",
-        "--name",
-        APP_NAME,
-        "--distpath",
-        str(dist_dir),
-        "--workpath",
-        str(build_dir / "pyinstaller_work"),
-        "--specpath",
-        str(build_dir),
+    pathex = [
+        str(REPO_ROOT),
+        str(REPO_ROOT / "state_writer"),
+        str(REPO_ROOT / "state_writer" / "native"),
+        str(REPO_ROOT / "game_controler" / "start_game_continue"),
+        str(REPO_ROOT / "game_controler" / "end_turn"),
     ]
-    for path in (
-        REPO_ROOT,
-        REPO_ROOT / "state_writer",
-        REPO_ROOT / "state_writer" / "native",
-        REPO_ROOT / "game_controler" / "start_game_continue",
-        REPO_ROOT / "game_controler" / "end_turn",
-    ):
-        cmd.extend(["--paths", str(path)])
-    for mod in HIDDEN_IMPORTS:
-        cmd.extend(["--hidden-import", mod])
-
     data_pairs = [
         (REPO_ROOT / "state_writer" / "scripting.lua", "state_writer"),
         (REPO_ROOT / "state_reader" / "scripting.lua", "state_reader"),
@@ -173,10 +152,114 @@ def main(argv: list[str] | None = None) -> int:
     if has_twase:
         data_pairs.append((twase_stage, "third_party/twase"))
 
-    for src, dst in data_pairs:
-        cmd.extend(["--add-data", f"{src};{dst}"])
-    cmd.append(str(REPO_ROOT / "attila_llm_ai.py"))
+    datas_py = [(str(src), dst) for src, dst in data_pairs]
+    uninst_hidden = [
+        "app_paths",
+        "campaign_data.launcher.uninstall_app",
+        "game_controler.start_game_continue.launch_continue",
+        "state_writer.install",
+        "install",
+        "write",
+        "build",
+        "tkinter",
+        "tkinter.ttk",
+        "tkinter.filedialog",
+        "tkinter.messagebox",
+        "winreg",
+    ]
 
+    build_dir.mkdir(parents=True, exist_ok=True)
+    spec_path = build_dir / "ATTILA_LLM_AI.spec"
+    spec_text = f"""# -*- mode: python ; coding: utf-8 -*-
+pathex = {pathex!r}
+
+a_main = Analysis(
+    [{str(REPO_ROOT / 'attila_llm_ai.py')!r}],
+    pathex=pathex,
+    binaries=[],
+    datas={datas_py!r},
+    hiddenimports={list(HIDDEN_IMPORTS)!r},
+    hookspath=[],
+    hooksconfig={{}},
+    runtime_hooks=[],
+    excludes=[],
+    noarchive=False,
+)
+
+a_uninst = Analysis(
+    [{str(REPO_ROOT / 'uninstall_entry.py')!r}],
+    pathex=pathex,
+    binaries=[],
+    datas=[],
+    hiddenimports={uninst_hidden!r},
+    hookspath=[],
+    hooksconfig={{}},
+    runtime_hooks=[],
+    excludes=[],
+    noarchive=False,
+)
+
+MERGE(
+    (a_main, "attila_llm_ai", {APP_NAME!r}),
+    (a_uninst, "uninstall_entry", "Uninstall"),
+)
+
+pyz_main = PYZ(a_main.pure)
+exe_main = EXE(
+    pyz_main,
+    a_main.scripts,
+    [],
+    exclude_binaries=True,
+    name={APP_NAME!r},
+    debug=False,
+    bootloader_ignore_signals=False,
+    strip=False,
+    upx=False,
+    console=False,
+    disable_windowed_traceback=False,
+)
+
+pyz_uninst = PYZ(a_uninst.pure)
+exe_uninst = EXE(
+    pyz_uninst,
+    a_uninst.scripts,
+    [],
+    exclude_binaries=True,
+    name="Uninstall",
+    debug=False,
+    bootloader_ignore_signals=False,
+    strip=False,
+    upx=False,
+    console=False,
+    disable_windowed_traceback=False,
+)
+
+coll = COLLECT(
+    exe_main,
+    a_main.binaries,
+    a_main.datas,
+    exe_uninst,
+    a_uninst.binaries,
+    a_uninst.datas,
+    strip=False,
+    upx=False,
+    name={APP_NAME!r},
+)
+"""
+    spec_path.write_text(spec_text, encoding="utf-8")
+
+    cmd = [
+        str(py),
+        "-m",
+        "PyInstaller",
+        "--noconfirm",
+        "--clean",
+        "--distpath",
+        str(dist_dir),
+        "--workpath",
+        str(build_dir / "pyinstaller_work"),
+        str(spec_path),
+    ]
     subprocess.run(cmd, cwd=REPO_ROOT, check=True)
 
     # Copy top-level readable docs next to ATTILA LLM AI.exe for players.

@@ -107,7 +107,8 @@ SETTLEMENT_SUPPORT_RADIUS: float = 7.62
 # Re-run the native trade-eligibility probe at most this often while trade inputs are unchanged.
 TRADE_PROBE_INTERVAL_TURNS: int = 5
 # Speculative Step-1 pre-planning & warm replan while earlier factions take their turns.
-SPECULATIVE_PREPLAN_ENABLED: bool = True
+# Off by default: the speculative draft rarely matches the final turn state, so it mostly adds tokens.
+SPECULATIVE_PREPLAN_ENABLED: bool = False
 # Instant (<1ms) policy fast-path for free routine trade/NAP/access offers without waking the LLM.
 FAST_POLICY_DIPLOMACY_ENABLED: bool = True
 # Named multi-turn land movement goals (enter_settlement, rally_with, stage_near_settlement).
@@ -145,17 +146,16 @@ DEBUG_KEEP_BRIDGE_RESULTS: bool = False
 
 # Mega-empire scaling (easy toggles + automatic scaling as empires expand):
 #   IMPERIAL_SCALING_ENABLED = False  -> turn off both Hybrid and Council (always single-agent "full")
-#   IMPERIAL_MODE = "auto"            -> scale smoothly with empire size:
+#   IMPERIAL_MODE = "auto"            -> scale with empire size, never council:
 #       < IMPERIAL_REGION_THRESHOLD   -> "full"    (1 agent sees every region)
 #       >= IMPERIAL_REGION_THRESHOLD  -> "hybrid"  (1 agent manages crisis/border cities; native AI handles calm interior)
-#       >= IMPERIAL_COUNCIL_THRESHOLD -> "council" (Emperor + dynamically scaled parallel Regional Governors)
-#   You can also pin IMPERIAL_MODE to "hybrid", "council", or "full", or toggle either subsystem below.
+#   "council" (Emperor + parallel Regional Governors) runs only when picked explicitly: it costs
+#   several model calls per turn and burns far more tokens.
 IMPERIAL_SCALING_ENABLED: bool = True
 IMPERIAL_MODE: str = "auto"  # "auto" | "hybrid" | "council" | "full"
 IMPERIAL_HYBRID_ENABLED: bool = True
 IMPERIAL_COUNCIL_ENABLED: bool = False  # Hybrid is default for mega-empires; set True or pick "council" to enable.
 IMPERIAL_REGION_THRESHOLD: int = 12
-IMPERIAL_COUNCIL_THRESHOLD: int = 42
 # Dynamic scaling knobs: Governors scale as ceil(regions / IMPERIAL_REGIONS_PER_GOVERNOR) + war/army pressure.
 IMPERIAL_REGIONS_PER_GOVERNOR: int = 14
 IMPERIAL_MIN_THEATERS: int = 2

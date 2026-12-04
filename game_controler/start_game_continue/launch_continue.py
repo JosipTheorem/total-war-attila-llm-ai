@@ -395,6 +395,7 @@ def read_campaign_state(
         spec += "|full=1"
     if check_cancel is not None:
         check_cancel()
+    state_reader_dir.mkdir(parents=True, exist_ok=True)
     req_path.write_text(spec, encoding="utf-8")
 
     markers = (f'"request_id": "{token}"', f'"request_id":"{token}"')

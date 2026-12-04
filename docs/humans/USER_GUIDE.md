@@ -19,23 +19,28 @@ Talk to AI rulers without alt-tabbing out of the game:
 
 - Press **`F9`** anytime during a campaign to pop open the **Diplomatic Court** overlay on top of Attila.
 - Press **`F9`**, **`Escape`**, or **`×`** to close it and jump straight back into Attila.
-- **Not showing over the game?** Run Attila in windowed/borderless mode — click **Borderless Attila** in the **Diplomacy Chat** tab (or turn on **Auto borderless fullscreen** in Settings).
+- **Not showing over the game?** Run Attila in windowed/borderless mode — click **Borderless Attila** in the **Diplomacy Chat** tab (**Borderless Attila (for overlay)** in Settings does this automatically and is on by default).
 - **Change hotkey:** Open **Settings / Advanced… → Overlay hotkey** (`F9`, `F10`, `F11`, `Ctrl+Shift+D`, `Ctrl+Shift+C`, `Alt+C`, or `Off`).
 
 ---
 
 ## Key Settings (*Settings / Advanced…*)
 
-| Setting | What It Does | Recommended |
+Hover any **ⓘ** in Settings for a one-line explanation. The defaults are good for most campaigns.
+
+| Setting | What It Does | Default |
 |---|---|---|
-| **Default AI (Model & Thinking)** | Picks speed vs. smartness. Fast models + `low` thinking keep turns quick. | `low` for turns |
-| **Strategic review** | Runs a deeper `high`-thinking big-picture plan every few turns in the background while *you* play. | `Every 3 turns` + Background ON |
-| **Imperial mode** | Automatically scales huge empires (`hybrid` focuses AI on borders/wars while Attila handles peaceful interior provinces). | `auto` |
-| **Speculative pre-plan & warm replan** | Pre-thinks AI turns while earlier factions move so you wait less. | `ON` |
-| **Instant [policy] diplomacy** | Auto-handles simple free trade / non-aggression offers in `< 1 ms` without calling an AI model. | `ON` |
-| **Lock native diplomacy** | Stops Attila's built-in AI from sending random treaties behind your LLM rival's back. | `ON` |
-| **Allow empty mod list (Vanilla)** | Turn ON when launching Vanilla Attila or DLCs with no mods enabled. | Only for Vanilla |
-| **Back up selected save** | Automatically saves up to 5 rolling backups before launching. | `ON` |
+| **Default AI for factions** (AI app, Model, Thinking) | Speed vs. smartness. Fast models + `low` thinking keep turns quick. | `agy` · `gemini-3.8-flash-low` · `low` |
+| **Strategic plan** + **Plan strategy during my turn** | A deeper big-picture plan every few turns, computed while *you* play. | `Every 3 turns` · ON |
+| **Large empires** | `auto`: one AI runs everything, from 12 regions it switches to `hybrid` (AI runs border/crisis provinces, Attila the calm interior). `council` runs an Emperor + governors and uses **many** more tokens — only when picked explicitly. | `auto` |
+| **Turn planning** | `current`: each faction plans live on its own turn. `building_shortlist`: fewer building options in the prompt. `split_turn`: the next faction prepares a short draft while another plays. | `current` |
+| **Pre-plan while others play** | Fully pre-plans the next faction's turn. Shorter waits, but usually extra tokens. | OFF |
+| **Auto-answer simple offers** | Free trade / non-aggression / access offers answered by rules, without calling the AI. | ON |
+| **LLM decides diplomacy** | Stops Attila's built-in AI from sending treaties for LLM factions. | ON |
+| **Allow launch with no mods** | Safety check for *Play*: turn ON only for Vanilla Attila / DLC with no mods. | OFF |
+| **Back up the save first** | Up to 5 rolling backups before launching. | ON |
+| **Borderless Attila (for overlay)** | Lets the `F9` overlay appear over the game. | ON |
+| **Memory & chat limits…** | How much each faction remembers (turn history, milestones, lessons, notes, battles) and how much chat goes into prompts. Higher = more tokens. | 10 · 15 · 8 · 8 · 8 · 8 rounds · 2 turns |
 
 > [!NOTE]
 > **Save & Reload Safe:** If you reload an earlier turn's save, each AI faction's memory automatically rewinds to match that turn.
@@ -44,6 +49,13 @@ Talk to AI rulers without alt-tabbing out of the game:
 
 ## Uninstall
 
-1. Close *Total War: ATTILA*.
-2. Open **Settings / Advanced…** and click **Uninstall Bridge** (removes the mod bridge scripts and `state_writer.dll`).
-   *(From source, you can also run `python state_writer/install.py --uninstall --install --discover-logs`. TWASE is kept in case other mods use it — delete `winmm.dll` and `TWASE\` from your Attila folder to remove TWASE too.)*
+1. Close *Total War: ATTILA* and *ATTILA LLM AI*.
+2. Double-click **`Uninstall.exe`** in your `ATTILA LLM AI` folder and click **Uninstall**, then **Finish**.
+   It removes everything ATTILA LLM AI added:
+   - the bridge scripts (`data\campaigns\<campaign>\mods\state_writer` / `state_reader`) and `state_writer.dll` from every Attila folder your profiles point to,
+   - TWASE (`winmm.dll` + `TWASE\`) **only if ATTILA LLM AI installed it** — a TWASE you installed yourself for other mods is left alone,
+   - all app data in `%LOCALAPPDATA%\ATTILA LLM AI`,
+   - the `ATTILA LLM AI` program folder itself (deleted a few seconds after you click **Finish**).
+
+   Tick **Keep my faction profiles, custom prompts and AI campaign memory** if you plan to reinstall later. Your Attila saves are never touched.
+   *(Settings / Advanced… → Uninstall Bridge inside the app only removes the bridge files from Attila.)*

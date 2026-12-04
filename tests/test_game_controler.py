@@ -807,6 +807,23 @@ class TestEndTurn(unittest.TestCase):
             self.assertEqual(len(writes), 1)
             self.assertTrue(writes[0]["skip_before"])
 
+    def test_read_campaign_state_creates_missing_state_reader_dir(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            missing_reader_dir = Path(td) / "fresh_appdata" / "state_reader"
+
+            def fake_sleep(_s: float) -> None:
+                req = (missing_reader_dir / "request.txt").read_text(encoding="utf-8")
+                (missing_reader_dir / "state.json").write_text(
+                    json.dumps({"request_id": req, "turn": 1, "is_player_turn": True, "factions": []}),
+                    encoding="utf-8",
+                )
+
+            with mock.patch.object(lc.time, "sleep", side_effect=fake_sleep):
+                state = lc.read_campaign_state(state_reader_dir=missing_reader_dir, timeout_s=2.0)
+
+            self.assertTrue(missing_reader_dir.is_dir())
+            self.assertEqual(state["turn"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

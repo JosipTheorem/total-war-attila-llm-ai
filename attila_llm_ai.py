@@ -30,6 +30,11 @@ def main(argv: list[str] | None = None) -> None:
 
         raise SystemExit(chat_main())
 
+    if "--uninstall" in args:
+        from campaign_data.launcher.uninstall_app import main as uninstall_main
+
+        raise SystemExit(uninstall_main([a for a in args if a != "--uninstall"]))
+
     from campaign_data.launcher.app import main as gui_main
 
     gui_main()
