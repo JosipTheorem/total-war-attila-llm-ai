@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-# Which official local AI app/CLI to use: "agy", "codex" or "claude" (Claude Code)
+# Which AI app runs the factions: "agy", "codex", "claude" (Claude Code) or "ollama" (local models)
 AGENT: str = "agy"
 
 # Model name passed to the CLI (e.g. "gemini-3.8-flash-low", "gpt-5.4-mini", or None for CLI default)
@@ -52,8 +52,22 @@ FACTION_PROMPTS: dict[str, str] = {
 }
 
 
-# Every supported official CLI provider.
-AGENTS: tuple[str, ...] = ("agy", "codex", "claude")
+# Every supported provider: three official CLIs plus a local Ollama server.
+AGENTS: tuple[str, ...] = ("agy", "codex", "claude", "ollama")
+
+# Ollama (local models, free, no login). See ai_agent/ollama_agent/client.py.
+# None = the OLLAMA_HOST environment variable, else http://127.0.0.1:11434.
+OLLAMA_HOST: str | None = None
+# Ollama loads models with only 4096 tokens of context by default and silently cuts longer prompts.
+# Turn prompts measured up to 17.6k tokens (MK1212 Ayyubids, 4 Dec 2026). Every call uses this one
+# context size per model (capped by the model's own limit): changing it would reload the model.
+# More context = more VRAM; 32768 ran fine for qwen3.5:9b on a 12 GB RTX 5070 (6.6 GB loaded).
+# The launcher's "Ollama context" setting overrides this per profile.
+OLLAMA_NUM_CTX: int = 32768
+# How long Ollama keeps the model loaded after a call, so the next faction turn starts instantly.
+OLLAMA_KEEP_ALIVE: str = "30m"
+# Local models are slower than cloud CLIs and the first call also loads the model: minimum timeout.
+OLLAMA_MIN_TIMEOUT_S: float = 300.0
 
 # agy (Antigravity) token savers, off by default.
 # AGY_GAME_AGENT: run agy as a custom "tw_game" agent (written into the run's empty temp
@@ -171,8 +185,14 @@ IMPERIAL_COUNCIL_EMPEROR_AI: dict[str, "AISettings"] = {}
 def ai_for_faction(faction_key: str, defaults: AISettings) -> AISettings:
     settings = FACTION_AI.get(faction_key, defaults)
     if settings.agent not in AGENTS:
-        raise ValueError(f"Invalid AI agent {settings.agent!r} for {faction_key}. Choose 'agy', 'codex' or 'claude'.")
+        raise ValueError(f"Invalid AI agent {settings.agent!r} for {faction_key}. Choose one of {', '.join(AGENTS)}.")
     return settings
+
+
+def provider_timeout(agent: str | None, timeout: float) -> float:
+    """Timeout a provider really uses: Ollama raises it to OLLAMA_MIN_TIMEOUT_S (callers waiting on
+    a future must use the same value, or they give up while the local model is still answering)."""
+    return max(float(timeout), float(OLLAMA_MIN_TIMEOUT_S)) if agent == "ollama" else float(timeout)
 
 
 def cli_ai_defaults(agent: str | None, model: str | None, thinking: str | None) -> AISettings:

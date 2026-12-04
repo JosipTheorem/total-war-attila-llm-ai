@@ -2451,7 +2451,10 @@ def watch_turns(
                             spec_out = None
                             try:
                                 with timing.measure("speculative_model_wait"):
-                                    spec_out = spec_fut.result(timeout=max(5.0, float(timeout)))
+                                    spec_agent = getattr(ai_settings.get(faction_key), "agent", None)
+                                    spec_out = spec_fut.result(
+                                        timeout=max(5.0, config.provider_timeout(spec_agent, timeout))
+                                    )
                                 spec_sess = spec_out.get("session")
                                 live_mem = load_memory(mem_path, faction_key)
                                 live_prev = live_mem.get("_prev_snapshot") if isinstance(live_mem.get("_prev_snapshot"), dict) else {}

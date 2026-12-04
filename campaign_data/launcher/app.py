@@ -21,6 +21,7 @@ except ImportError:  # pragma: no cover - non-Windows
 
 import app_paths
 from ai_agent import model_catalog
+from ai_agent.ollama_agent import client as ollama_client
 from ai_agent.faction_ai import config
 from ai_agent.faction_ai.faction_lore import get_faction_description
 from game_controler.start_game_continue.launch_continue import is_attila_running
@@ -114,6 +115,8 @@ def describe_event(record: dict[str, Any]) -> str:
         message = " · ".join(str(field) for field in fields if field)
     elif event == "campaign_memory_archived":
         message = f"Previous campaign memory and chat archived at {record['path']}"
+    elif event == "local_models_unloaded":
+        message = "Freed GPU memory · unloaded " + ", ".join(str(m) for m in record.get("models") or [])
     elif event in ("pruned_dead_factions", "courts_eliminated"):
         message = "Eliminated faction(s) · " + ", ".join(str(k) for k in record.get("factions") or [])
     elif event == "save_backed_up":
@@ -190,10 +193,25 @@ SETTING_HELP: dict[str, str] = {
     "campaign_folder": "Campaign the bridge scripts are installed into. MK1212 and vanilla Grand Campaign use main_attila.",
     "player": "Your (human) faction key. Leave blank and it is detected from the open campaign.",
     "quick_pick": "Pick a provider + model + thinking level in one step from the models your CLIs reported.",
-    "agent": "Which AI app runs the factions: agy (Antigravity), codex or claude (Claude Code). Uses your existing login.",
-    "model": "Model used by factions that have no model of their own. 'CLI default' lets the app choose.",
-    "thinking": "How long the model thinks before answering. Low is fast and cheap; high is smarter but slower and uses more tokens.",
+    "agent": (
+        "Which AI runs the factions: agy (Antigravity), codex or claude (Claude Code) use your existing login; "
+        "ollama runs free local models on your own PC (the Ollama app must be running)."
+    ),
+    "model": (
+        "Model used by factions that have no model of their own. 'CLI default' lets the app choose. "
+        "Ollama: pick one of your installed models (bigger = smarter but slower)."
+    ),
+    "thinking": (
+        "How long the model thinks before answering. Low is fast and cheap; high is smarter but slower and uses more tokens. "
+        "Ollama: none = no thinking (fastest); CLI default = the model's own default (can think for a long time)."
+    ),
     "prompt": "Personality used by factions that have no personality of their own.",
+    "ollama_num_ctx": (
+        "Ollama only: how many tokens the local model can read at once (always the same size, so the model "
+        "is not reloaded between turns). 32K (recommended) fits every measured turn prompt (up to ~18K tokens "
+        "for big empires, plus room for the reply). 16K only fits small factions. 64K/128K need much more "
+        "VRAM — Attila shares your GPU. If a prompt does not fit, the turn reports it instead of cutting it."
+    ),
     "emperor_preset": "Model for the periodic strategic review (a deeper big-picture plan). 'Off' disables it.",
     "imperial_mode": (
         "How a growing empire is handled.\n"
@@ -652,7 +670,7 @@ class Launcher:
             if info.get("ok"):
                 parts.append(f"{agent}: {count}")
             elif count:
-                parts.append(f"{agent}: {count} (cached, CLI check failed)")
+                parts.append(f"{agent}: {count} (cached, check failed)")
             else:
                 parts.append(f"{agent}: unavailable")
         return "Models · " + " · ".join(parts)
@@ -666,7 +684,7 @@ class Launcher:
         if self._models_refreshing:
             return
         self._models_refreshing = True
-        self.model_status.set("Models · checking codex, agy and claude…")
+        self.model_status.set("Models · checking " + ", ".join(profiles.AGENTS) + "…")
 
         def work() -> None:
             fresh = model_catalog.discover_all()
@@ -725,7 +743,9 @@ class Launcher:
 
         def refresh(*_: Any) -> None:
             names = [m["model"] for m in model_catalog.models_for(self.model_catalog, agent()) if m.get("model")]
-            model_widget.configure(values=(CLI_DEFAULT, *names), state="readonly" if names else "normal")
+            # Ollama has no default model: only installed models are offered.
+            choices = tuple(names) if agent() == "ollama" else (CLI_DEFAULT, *names)
+            model_widget.configure(values=choices, state="readonly" if names else "normal")
             efforts = model_catalog.efforts_for(self.model_catalog, agent(), current_model())
             thinking_widget.configure(values=(*thinking_extra, *efforts))
 
@@ -737,9 +757,24 @@ class Launcher:
             elif current_model() and efforts and thinking.get() not in (*thinking_extra, *efforts):
                 thinking.set(thinking_extra[0] if thinking_extra else efforts[0])
 
+        last_provider = [provider.get()]
+
         def on_provider(*_: Any) -> None:
             try:
                 refresh()
+                switched = provider.get() != last_provider[0]
+                last_provider[0] = provider.get()
+                installed = [m["model"] for m in model_catalog.models_for(self.model_catalog, "ollama")]
+                known = {ollama_client.normalize_model_name(n) for n in installed}
+                current = current_model()
+                if (switched and provider.get() == "ollama" and installed
+                        and (current is None or ollama_client.normalize_model_name(current) not in known)):
+                    # A model name from another provider (e.g. "sonnet") is never valid for Ollama.
+                    model.set(installed[0])
+                    on_model()
+                    if thinking.get() in thinking_extra and "none" in model_catalog.efforts_for(
+                            self.model_catalog, "ollama", installed[0]):
+                        thinking.set("none")
             except tk.TclError:
                 pass
 
@@ -822,7 +857,7 @@ class Launcher:
             "game_root", "save_dir", "save_name", "campaign_folder", "player", "agent",
             "model", "thinking", "imperial_mode", "auto_battle", "auto_diplomacy", "prompt",
             "emperor_preset", "turn_planning", "strategic_plan_interval", "strategic_thinking", "max_steps",
-            "overlay_hotkey",
+            "overlay_hotkey", "ollama_num_ctx",
         ):
             self.vars[name] = tk.StringVar()
         for name in (
@@ -1565,12 +1600,14 @@ class Launcher:
         self._model_picker_refreshers.append(preset_values)
         options = self._prompt_options(self.vars["prompt"].get())
         personality = tk.StringVar(value=self._prompt_label(options, self.vars["prompt"].get()))
-        prompts = self._field(defaults, 4, 0, "Personality", personality, tuple(options), info=SETTING_HELP["prompt"])
+        prompts = self._field(defaults, 5, 0, "Personality", personality, tuple(options), info=SETTING_HELP["prompt"])
         prompts.bind("<<ComboboxSelected>>", lambda _: self.vars["prompt"].set(options[personality.get()]))
         emp_choices = ["Profile default", "Off", *AI_LEVELS]
         if self.custom_emperor_label and self.custom_emperor_label not in emp_choices:
             emp_choices.append(self.custom_emperor_label)
-        emperor_combo = self._field(defaults, 5, 0, "Strategy model", self.vars["emperor_preset"], tuple(emp_choices),
+        self._field(defaults, 4, 0, "Ollama context", self.vars["ollama_num_ctx"],
+                    tuple(profiles.OLLAMA_CONTEXT_CHOICES), info=SETTING_HELP["ollama_num_ctx"])
+        emperor_combo = self._field(defaults, 6, 0, "Strategy model", self.vars["emperor_preset"], tuple(emp_choices),
                                     info=SETTING_HELP["emperor_preset"])
 
         def emperor_values(*_: Any) -> None:
@@ -1579,13 +1616,13 @@ class Launcher:
 
         self._model_picker_refreshers.append(emperor_values)
         model_bar = ttk.Frame(defaults)
-        model_bar.grid(row=6, columnspan=2, sticky="ew", pady=(4, 0))
+        model_bar.grid(row=7, columnspan=2, sticky="ew", pady=(4, 0))
         ttk.Button(model_bar, text="Refresh models", command=self._refresh_models).pack(side="left")
         ttk.Button(model_bar, text="Why missing?",
                    command=lambda: messagebox.showinfo("Model discovery", self._model_errors() or "Every CLI answered.",
                                                        parent=self.advanced)).pack(side="left", padx=(6, 0))
         ttk.Label(defaults, textvariable=self.model_status, style="Muted.TLabel", wraplength=330).grid(
-            row=7, columnspan=2, sticky="w", pady=(2, 0),
+            row=8, columnspan=2, sticky="w", pady=(2, 0),
         )
 
         rule_fields = (
@@ -1833,6 +1870,9 @@ class Launcher:
                 var.set("Match faction" if not st else str(st))
             elif key == "max_steps":
                 var.set(str(self.raw.get(key, config.MAX_TURN_STEPS)))
+            elif key == "ollama_num_ctx":
+                size = self.raw.get(key, config.OLLAMA_NUM_CTX)
+                var.set(next((lbl for lbl, n in profiles.OLLAMA_CONTEXT_CHOICES.items() if n == size), str(size)))
             else:
                 value = self.raw.get(key)
                 var.set(value if value is not None else ("Off" if key.startswith("auto_") else ""))
@@ -1867,6 +1907,10 @@ class Launcher:
         values["strategic_thinking"] = None if st_raw in ("", "Match faction") else st_raw
         ms_raw = str(values.get("max_steps") or "").strip()
         values["max_steps"] = int(ms_raw) if ms_raw.isdigit() else config.MAX_TURN_STEPS
+        ctx_raw = str(values.get("ollama_num_ctx") or "").strip()
+        values["ollama_num_ctx"] = profiles.OLLAMA_CONTEXT_CHOICES.get(
+            ctx_raw, int(ctx_raw) if ctx_raw.isdigit() else config.OLLAMA_NUM_CTX
+        )
         out = {**self.raw, **values, "name": self.profile_name.get().strip(), "ai": ai}
         if emp_choice == "Profile default":
             out.pop("emperor_ai", None)
@@ -1972,9 +2016,18 @@ class Launcher:
             elif key == "game_root":
                 self._refresh_env_indicators()
 
+    def _first_model(self, agent: str) -> str | None:
+        names = [m["model"] for m in model_catalog.models_for(self.model_catalog, agent) if m.get("model")]
+        return names[0] if names else None
+
     def _change_provider(self) -> None:
-        self.vars["model"].set("")
-        self.vars["thinking"].set(CLI_DEFAULT)
+        agent = self.vars["agent"].get()
+        # Ollama has no "CLI default" model: preselect the first installed one.
+        first = self._first_model(agent) if agent == "ollama" else None
+        self.vars["model"].set(first or "")
+        # Ollama thinking models think for a long time by default; "none" measured ~10 s per turn (9B, RTX 5070).
+        efforts = model_catalog.efforts_for(self.model_catalog, agent, first) if first else []
+        self.vars["thinking"].set("none" if "none" in efforts else CLI_DEFAULT)
         self._refresh_roster(self._selected_faction())
 
     def _on_save_selected(self) -> None:

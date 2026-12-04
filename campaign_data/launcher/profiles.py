@@ -89,6 +89,10 @@ MEMORY_LIMITS: dict[str, tuple[str, int, int, str, str]] = {
 }
 
 
+# Launcher choices for the one Ollama context size (tokens). Label -> num_ctx.
+OLLAMA_CONTEXT_CHOICES: dict[str, int] = {"8K": 8192, "16K": 16384, "32K": 32768, "64K": 65536, "128K": 131072}
+
+
 def default_memory_limits() -> dict[str, int]:
     return {key: int(getattr(config, attr)) for key, (attr, *_rest) in MEMORY_LIMITS.items()}
 
@@ -107,6 +111,13 @@ def _memory_limits(raw: Any) -> dict[str, int]:
             raise ValueError(f"{label} must be a whole number between {low} and {high}.")
         limits[key] = value
     return limits
+
+
+def _ollama_num_ctx(value: Any) -> int:
+    if type(value) is not int or value not in OLLAMA_CONTEXT_CHOICES.values():
+        allowed = ", ".join(str(v) for v in OLLAMA_CONTEXT_CHOICES.values())
+        raise ValueError(f"Ollama context must be one of {allowed} tokens.")
+    return value
 
 
 @dataclass(frozen=True)
@@ -148,6 +159,7 @@ class Profile:
     overlay_hotkey: str = "F9"
     borderless_attila: bool = True
     memory_limits: dict[str, int] = field(default_factory=default_memory_limits)
+    ollama_num_ctx: int = config.OLLAMA_NUM_CTX
 
     def folder(self, base: Path = DATA_DIR) -> Path:
         return base / "sessions" / self.name
@@ -235,6 +247,7 @@ def builtin_profile(preset: str = "mk1212") -> dict[str, Any]:
         "debug_keep_bridge_results": config.DEBUG_KEEP_BRIDGE_RESULTS,
         "overlay_hotkey": "F9",
         "borderless_attila": True,
+        "ollama_num_ctx": config.OLLAMA_NUM_CTX,
     }
 
 
@@ -326,6 +339,7 @@ def resolve_profile(raw: dict[str, Any]) -> Profile:
         _choice(values.get("overlay_hotkey", "F9"), "overlay hotkey", OVERLAY_HOTKEYS),
         _bool(values.get("borderless_attila", True), "Auto borderless fullscreen"),
         _memory_limits(values.get("memory_limits")),
+        _ollama_num_ctx(values.get("ollama_num_ctx", config.OLLAMA_NUM_CTX)),
     )
 
 

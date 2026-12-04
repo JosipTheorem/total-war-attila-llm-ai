@@ -1,6 +1,6 @@
 # Total War: ATTILA LLM AI
 
-Let local LLMs (`agy`, `codex`, `claude`) take over rival factions in **Total War: ATTILA** — and negotiate with their rulers in-game using **`F9`**.
+Let LLMs (`agy`, `codex`, `claude`, or free local models via `ollama`) take over rival factions in **Total War: ATTILA** — and negotiate with their rulers in-game using **`F9`**.
 
 ---
 
@@ -9,7 +9,7 @@ Let local LLMs (`agy`, `codex`, `claude`) take over rival factions in **Total Wa
 - **Real Campaign AI:** Plans army movements, sieges, recruitment, construction, and diplomacy based on live map state, memory, and personality prompts.
 - **In-Game Diplomacy Overlay (`F9`):** Chat directly with AI-controlled rulers while playing — without alt-tabbing out of Attila.
 - **Works With Mods & Vanilla:** Includes an MK 1212 AD preset plus **Attach to Running Game** for Vanilla ATTILA, DLCs, Dawnless Days (LotR), and custom mods.
-- **No Separate API Keys:** Uses your existing local **Antigravity (`agy`)**, **Codex (`codex`)**, or **Claude Code (`claude`)** login, running on pure Python 3.11+ stdlib + Tkinter.
+- **No Separate API Keys:** Uses your existing local **Antigravity (`agy`)**, **Codex (`codex`)**, or **Claude Code (`claude`)** login — or free models running on your own PC through **Ollama** — on pure Python 3.11+ stdlib + Tkinter.
 
 ---
 

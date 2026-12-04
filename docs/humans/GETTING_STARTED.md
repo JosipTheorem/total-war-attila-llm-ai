@@ -10,6 +10,7 @@ Give rival factions in **Total War: ATTILA** real AI brains — and talk directl
 2. **One AI app already signed in on your PC:**
    - **Antigravity (`agy`)**, **Codex (`codex`)**, or **Claude Code (`claude`)**
    *(Uses your existing subscription — no API keys or Python install needed with the `.exe` release.)*
+   - **or Ollama** with a downloaded model (free, runs on your own GPU — see the FAQ)
 
 *(TWASE `rfuzzo/TWASE` is bundled in the release and installed automatically when you click **Install Bridge**. If running from Python source without the release zip, install Python 3.11+ and extract `rfuzzo/TWASE` into your Attila folder with `auto_load_mods = true`.)*
 

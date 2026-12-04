@@ -1,4 +1,4 @@
-"""Discover which models and thinking levels each installed AI CLI really offers.
+"""Discover which models and thinking levels each installed AI provider really offers.
 
 Nothing here is a hand-maintained model list. Each provider is asked directly:
 
@@ -8,6 +8,9 @@ Nothing here is a hand-maintained model list. Each provider is asked directly:
            `--help` names plus Claude Code's always-available aliases (sonnet, opus,
            haiku), which resolve to the newest model of that family. Thinking levels
            come from `claude --help` (`--effort`).
+* ollama - the running Ollama app's `/api/tags` (installed models) and `/api/show`
+           (capabilities). Embedding-only models are skipped; thinking levels are offered
+           only for models with the "thinking" capability.
 
 None of these discovery steps sends a prompt or uses model quota.
 Results are cached in JSON so the launcher opens instantly and still works offline.
@@ -26,8 +29,11 @@ from typing import Any, Callable
 from ai_agent.agy_agent import client as agy_client
 from ai_agent.claude_agent import client as claude_client
 from ai_agent.codex_agent import client as codex_client
+from ai_agent.ollama_agent import client as ollama_client
 
-AGENTS = ("agy", "codex", "claude")
+AGENTS = ("agy", "codex", "claude", "ollama")
+# Ollama's `think` field: false, or a level (verified with qwen3.5 on Ollama 0.35.1).
+OLLAMA_THINKING_LEVELS = ("none", "low", "medium", "high")
 # Only used to recognise effort words when reading `--help` text, never as the offered list.
 _EFFORT_WORDS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 _EFFORT_SUFFIX = re.compile(r"-(minimal|low|medium|high|xhigh|max)$")
@@ -173,6 +179,19 @@ def discover_claude(timeout: float = 30.0) -> list[dict[str, Any]]:
     return [_model(a, efforts=efforts, label=f"{a} (newest {a})") for a in aliases]
 
 
+# ----------------------------------------------------------------------------- ollama
+def discover_ollama(timeout: float = 30.0) -> list[dict[str, Any]]:  # noqa: ARG001 - HTTP calls have own timeouts
+    ollama_client.find_ollama()
+    models = [
+        _model(m["model"], efforts=list(OLLAMA_THINKING_LEVELS) if m.get("thinking") else [],
+               label=m.get("label"))
+        for m in ollama_client.list_models()
+    ]
+    if not models:
+        raise RuntimeError("Ollama is running but has no chat models installed. Run `ollama pull <model>` first.")
+    return models
+
+
 # ----------------------------------------------------------------------------- shared
 def _run(cmd: list[str], timeout: float) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
@@ -185,6 +204,7 @@ DISCOVERERS: dict[str, Callable[[float], list[dict[str, Any]]]] = {
     "agy": discover_agy,
     "codex": discover_codex,
     "claude": discover_claude,
+    "ollama": discover_ollama,
 }
 
 

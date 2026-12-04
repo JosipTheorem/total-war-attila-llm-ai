@@ -13,7 +13,7 @@
 
 - `state_reader/` & `state_writer/` (Lua + x86 `state_writer.dll`): file-IPC bridge. Never re-enable `routed_in_battle()` or `body_guard_casulties()` in `state_reader/scripting.lua` (post-battle `0xc0000005` crashes). After editing Lua or rebuilding `state_writer.dll`, re-sync via `python state_writer/install.py --install --with-state-reader` (add `--lua-only` if Attila is open and only `.lua` changed).
 - `game_controler/` (`start_game_continue/`, `end_turn/`): Steam root auto-detection (`detect_game_root()`), Continue launch, safe End Turn & popup handlers.
-- `ai_agent/` (`faction_ai/`, `agy_agent/`, `codex_agent/`, `claude_agent/`): Turn planning (`config.py`, `run_turn.py`, `watch_turns.py`), prompts, and memory. Note ATTILA's `action_points_remaining_percent()` is inverted (`0` = ready/full, `100` = exhausted/spent).
+- `ai_agent/` (`faction_ai/`, `agy_agent/`, `codex_agent/`, `claude_agent/`, `ollama_agent/` = local Ollama HTTP API): Turn planning (`config.py`, `run_turn.py`, `watch_turns.py`), prompts, and memory. Note ATTILA's `action_points_remaining_percent()` is inverted (`0` = ready/full, `100` = exhausted/spent).
 - `campaign_data/launcher/`: Desktop GUI (`app.py`, `profiles.py`, `worker.py`) and in-game `F9` overlay (`overlay.py`).
 - `docs/humans/` (short player guides) vs. `docs/agents/` (architecture, live testing guides, experiment log).
 

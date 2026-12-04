@@ -25,6 +25,8 @@ HIDDEN_IMPORTS = (
     "ai_agent.codex_agent.client",
     "ai_agent.claude_agent",
     "ai_agent.claude_agent.client",
+    "ai_agent.ollama_agent",
+    "ai_agent.ollama_agent.client",
     "ai_agent.faction_ai",
     "ai_agent.faction_ai.config",
     "ai_agent.faction_ai.briefing",

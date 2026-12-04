@@ -1,7 +1,15 @@
 # FAQ & Quick Fixes
 
 ### Do I need to pay for API keys?
-**No.** The mod uses your existing **Antigravity (`agy`)**, **Codex (`codex`)**, or **Claude Code (`claude`)** login on your PC.
+**No.** The mod uses your existing **Antigravity (`agy`)**, **Codex (`codex`)**, or **Claude Code (`claude`)** login on your PC — or completely free local models through **Ollama**.
+
+### How do I use local models (Ollama)?
+1. Install **Ollama** from ollama.com, start it, and download a model, e.g. `ollama pull qwen3.5:9b`.
+2. In **Settings / Advanced…** set **AI app** to `ollama` (click **Refresh models** if your models are not listed) and pick a model.
+3. **Thinking `none`** is fastest (≈10 s per faction turn with a 9B model on an RTX 5070); `low`/`high` think first and can take minutes per turn.
+- Bigger models play better but need more VRAM; models must fit your GPU to be reasonably fast.
+- The Ollama app must be running while you play. **Check Preflight** tells you if it is not, or if a model is missing.
+- **Ollama context** in Settings sets how much the model can read (32K recommended). The model stays loaded for the whole session so turns start instantly, and is freed from GPU memory when you stop.
 
 ### Why is TWASE needed?
 TWASE (`rfuzzo/TWASE`) lets Attila load custom AI bridge scripts cleanly alongside any workshop mod without touching your game or mod `.pack` files. Make sure `TWASE\config.ini` has `auto_load_mods = true`.

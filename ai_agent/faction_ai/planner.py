@@ -1,4 +1,4 @@
-"""Turn planner: builds the prompt from personality + memory + briefing and calls codex or agy."""
+"""Turn planner: builds the prompt from personality + memory + briefing and calls the faction's AI provider."""
 
 from __future__ import annotations
 
@@ -12,6 +12,8 @@ from ai_agent.codex_agent import client as codex_client
 from ai_agent.codex_agent.client import CodexSession, send_message as send_codex_message
 from ai_agent.claude_agent import client as claude_client
 from ai_agent.claude_agent.client import ClaudeSession, send_message as send_claude_message
+from ai_agent.ollama_agent import client as ollama_client
+from ai_agent.ollama_agent.client import OllamaSession, send_message as send_ollama_message
 
 from . import config
 from .briefing import attitude_tier, format_attitude_tag
@@ -22,6 +24,8 @@ _COMPACT_JSON = {"separators": (",", ":"), "ensure_ascii": False}
 _ORIG_SEND_AGY = send_agy_message
 _ORIG_SEND_CODEX = send_codex_message
 _ORIG_SEND_CLAUDE = send_claude_message
+_ORIG_SEND_OLLAMA = send_ollama_message
+_SUPPORTED_AGENTS = ("agy", "codex", "claude", "ollama")
 
 _ROLE_SHORT = {
     "cavalry": "cav",
@@ -984,8 +988,15 @@ def _invoke_agent_text(
             thinking=thinking,
             timeout=timeout,
         )
+    elif agent == "ollama":
+        raw_reply = send_ollama_message(
+            prompt,
+            model=model,
+            thinking=thinking,
+            timeout=timeout,
+        )
     else:
-        raise ValueError(f"Unsupported agent {agent!r}; expected 'codex', 'agy' or 'claude'")
+        raise ValueError(f"Unsupported agent {agent!r}; expected one of {', '.join(_SUPPORTED_AGENTS)}")
 
     if not isinstance(raw_reply, str):
         raise RuntimeError(f"Unexpected non-text reply from {agent}: {raw_reply!r}")
@@ -1045,8 +1056,16 @@ class TurnSession:
                 timeout=timeout,
             )
             self.session_kind = "claude_session"
-        elif agent not in ("agy", "codex", "claude"):
-            raise ValueError(f"Unsupported agent {agent!r}; expected 'codex', 'agy' or 'claude'")
+        elif reuse_context and agent == "ollama" and send_ollama_message is _ORIG_SEND_OLLAMA:
+            cls = getattr(ollama_client, "OllamaSession", OllamaSession)
+            self._native = cls(
+                model=model,
+                thinking=thinking,
+                timeout=timeout,
+            )
+            self.session_kind = "ollama_session"
+        elif agent not in _SUPPORTED_AGENTS:
+            raise ValueError(f"Unsupported agent {agent!r}; expected one of {', '.join(_SUPPORTED_AGENTS)}")
 
     @property
     def uses_native_session(self) -> bool:
@@ -1058,7 +1077,7 @@ class TurnSession:
 
     @property
     def last_usage(self) -> dict[str, Any] | None:
-        """Token usage of the latest native-session reply, when the client reports it (agy)."""
+        """Token usage of the latest native-session reply, when the client reports it (agy, ollama)."""
         usage = getattr(self._native, "last_usage", None) if self._native is not None else None
         return dict(usage) if isinstance(usage, dict) and usage else None
 

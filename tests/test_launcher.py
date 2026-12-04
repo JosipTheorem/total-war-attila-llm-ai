@@ -1001,6 +1001,20 @@ class LauncherPresentationTests(unittest.TestCase):
                 apply_btn.invoke()
                 self.assertEqual(ui._profile()["memory_limits"], {"max_history": 20})
                 self.assertEqual(profiles.resolve_profile(ui._profile()).memory_limits["max_history"], 20)
+                # Switching to Ollama preselects an installed model (no "CLI default") and thinking "none"
+                ui.model_catalog = {"providers": {"ollama": {"ok": True, "models": [
+                    {"model": "qwen3.5:9b", "efforts": ["none", "low", "medium", "high"]}]}}}
+                app.rebuild_ai_levels(ui.model_catalog)
+                ui.vars["agent"].set("ollama")
+                ui._change_provider()
+                self.assertEqual(ui.vars["model"].get(), "qwen3.5:9b")
+                self.assertEqual(ui.vars["thinking"].get(), "none")
+                # Ollama context label <-> tokens round-trip through the profile
+                self.assertEqual(ui.vars["ollama_num_ctx"].get(), "32K")
+                ui.vars["ollama_num_ctx"].set("64K")
+                self.assertEqual(ui._profile()["ollama_num_ctx"], 65536)
+                self.assertIn("qwen3.5:9b (ollama · thinking: none)", app.AI_LEVELS)
+                self.assertEqual(profiles.resolve_profile(ui._profile()).factions[-1].ai.agent, "ollama")
                 ui.advanced.destroy()
                 root.update_idletasks()
                 self.assertIsNone(ui.advanced)
@@ -1030,6 +1044,68 @@ class LauncherPresentationTests(unittest.TestCase):
             self.assertFalse(by_label["Selected save"]["ok"])
             self.assertIn("Writer DLL", by_label)
             self.assertIn("Reader and writer campaign scripts", by_label)
+
+    def test_preflight_checks_ollama_server_and_installed_models(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            raw = {
+                **profiles.builtin_profile("custom"),
+                "game_root": str(root), "save_dir": str(root), "allow_vanilla": True,
+                "ai": {"agent": "ollama", "model": "qwen3.5:9b", "thinking": "low"},
+                "watched": ["mk_fact_scotland", "mk_fact_wales"],
+                "factions": {"mk_fact_wales": {"agent": "ollama", "model": "missing:1b"}},
+            }
+            prof = profiles.resolve_profile(raw)
+            self.assertEqual({f.ai.agent for f in prof.factions}, {"ollama"})
+            with mock.patch.object(worker, "find_ollama", return_value="http://127.0.0.1:11434 (Ollama 0.35.1)"), \
+                 mock.patch.object(worker, "ollama_models", return_value=[{"model": "qwen3.5:9b"}]):
+                _, checks = worker.preflight(prof, starting=False)
+            by_label = {c["label"]: c for c in checks}
+            self.assertTrue(by_label["Ollama server"]["ok"])
+            self.assertTrue(by_label["Ollama model qwen3.5:9b"]["ok"])
+            self.assertFalse(by_label["Ollama model missing:1b"]["ok"])
+            self.assertIn("ollama pull missing:1b", by_label["Ollama model missing:1b"]["detail"])
+            self.assertNotIn("ollama CLI", by_label)
+            with mock.patch.object(worker, "find_ollama", side_effect=RuntimeError("Start the Ollama app")):
+                _, checks = worker.preflight(prof, starting=False)
+            by_label = {c["label"]: c for c in checks}
+            self.assertFalse(by_label["Ollama server"]["ok"])
+            # Any unexpected setup error (e.g. a bad OLLAMA_HOST port) is a failed check, not a crash
+            with mock.patch.object(worker, "find_ollama", side_effect=ValueError("Port could not be cast")):
+                _, checks = worker.preflight(prof, starting=False)
+            self.assertFalse({c["label"]: c for c in checks}["Ollama server"]["ok"])
+            # Untagged names match Ollama's ":latest" tag
+            untagged = profiles.resolve_profile({**raw, "ai": {"agent": "ollama", "model": "llama3"}, "factions": {}})
+            with mock.patch.object(worker, "find_ollama", return_value="ok"), \
+                 mock.patch.object(worker, "ollama_models", return_value=[{"model": "llama3:latest"}]):
+                _, checks = worker.preflight(untagged, starting=False)
+            self.assertTrue({c["label"]: c for c in checks}["Ollama model llama3"]["ok"])
+        self.assertEqual(config.provider_timeout("ollama", 60), config.OLLAMA_MIN_TIMEOUT_S)
+        # Ollama context is a per-profile choice from a fixed list
+        self.assertEqual(profiles.resolve_profile(profiles.builtin_profile("custom")).ollama_num_ctx,
+                         config.OLLAMA_NUM_CTX)
+        self.assertEqual(profiles.resolve_profile({**raw, "ollama_num_ctx": 65536}).ollama_num_ctx, 65536)
+        for bad in (12000, "32768", 0):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                profiles.resolve_profile({**raw, "ollama_num_ctx": bad})
+
+    def test_worker_unloads_local_models_when_session_ends(self) -> None:
+        emitted: list[tuple[str, dict[str, Any]]] = []
+        w = worker.SessionWorker(lambda event, **fields: emitted.append((event, fields)))  # type: ignore[arg-type]
+        prof = profiles.resolve_profile({
+            **profiles.builtin_profile("custom"),
+            "ai": {"agent": "ollama", "model": "qwen3.5:9b", "thinking": "none"},
+            "watched": ["mk_fact_scotland", "mk_fact_wales"],
+            "factions": {"mk_fact_wales": {"agent": "codex", "model": None}},
+        })
+        # Only a real session end frees VRAM (pause/turns keep the model loaded); it runs via _cleanup_session.
+        w.profile = prof
+        with mock.patch.object(worker, "unload_ollama_model", return_value=True) as unload:
+            w._cleanup_session(status="stopped")
+        unload.assert_called_once_with("qwen3.5:9b")
+        self.assertIn(("local_models_unloaded", {"models": ["qwen3.5:9b"]}), emitted)
+        self.assertIsNone(w.profile)
+        self.assertEqual(config.provider_timeout("codex", 60), 60.0)
 
     def test_resume_prunes_dead_factions_and_pause_displays_real_error_reason(self) -> None:
         with tempfile.TemporaryDirectory() as temp:

@@ -22,6 +22,8 @@ from uuid import uuid4
 from ai_agent.agy_agent.client import find_agy
 from ai_agent.codex_agent.client import find_codex
 from ai_agent.claude_agent.client import find_claude
+from ai_agent.ollama_agent.client import find_ollama, list_models as ollama_models, normalize_model_name
+from ai_agent.ollama_agent.client import unload_model as unload_ollama_model
 from ai_agent.faction_ai import config, diplomatic_chat, watch_turns as watcher
 from state_writer import install
 from . import profiles
@@ -174,13 +176,38 @@ def preflight(profile: profiles.Profile, *, starting: bool) -> tuple[dict[str, A
     if profile.emperor_ai is not None and profile.imperial_mode in ("auto", "council"):
         agents.append(profile.emperor_ai.agent)
     for agent in dict.fromkeys(agents):
+        if agent == "ollama":
+            continue
         try:
             program = {"agy": find_agy, "claude": find_claude}.get(agent, find_codex)()
         except (OSError, RuntimeError) as exc:
             add(f"{agent} CLI", False, str(exc))
         else:
             add(f"{agent} CLI", True, str(program))
+    ollama_ais = [faction.ai for faction in profile.factions if faction.ai.agent == "ollama"]
+    if (profile.emperor_ai is not None and profile.emperor_ai.agent == "ollama"
+            and profile.imperial_mode in ("auto", "council")):
+        ollama_ais.append(profile.emperor_ai)
+    if ollama_ais:
+        _check_ollama(add, ollama_ais)
     return env, checks
+
+
+def _check_ollama(add: Any, ais: list[config.AISettings]) -> None:
+    """Ollama server reachable and every chosen local model installed (no prompt is sent)."""
+    try:
+        server = find_ollama()
+        installed = {normalize_model_name(m["model"]) for m in ollama_models()}
+    except Exception as exc:  # noqa: BLE001 - a broken Ollama setup is a failed check, never a crash
+        add("Ollama server", False, str(exc))
+        return
+    add("Ollama server", True, server)
+    for model in dict.fromkeys(ai.model for ai in ais):
+        if not model:
+            add("Ollama model", False, "Choose an Ollama model (Ollama has no default model).")
+        else:
+            ok = normalize_model_name(model) in installed
+            add(f"Ollama model {model}", ok, "installed" if ok else f"not installed — run `ollama pull {model}`")
 
 
 def _bounded_turn(report: dict[str, Any]) -> dict[str, Any]:
@@ -450,6 +477,8 @@ class SessionWorker:
         return state
 
     def _cleanup_session(self, **fields: Any) -> None:
+        if self.profile is not None:
+            self._unload_local_models(self.profile)
         if self.process is not None:
             self.process.close()
             self.process = None
@@ -725,6 +754,7 @@ class SessionWorker:
         }
         for key, value in profile.memory_limits.items():
             cfg_overrides[profiles.MEMORY_LIMITS[key][0]] = value
+        cfg_overrides["OLLAMA_NUM_CTX"] = profile.ollama_num_ctx
         prev_cfg = {k: getattr(config, k) for k in cfg_overrides}
         for k, v in cfg_overrides.items():
             setattr(config, k, v)
@@ -757,6 +787,21 @@ class SessionWorker:
             self._phase("paused", release_status=release, reason=result.get("reason"))
         else:
             self._cleanup_session(status=status, release_status=release, reason=result.get("reason"))
+
+    def _unload_local_models(self, profile: profiles.Profile) -> None:
+        """When the LLM session really ends, free Ollama models from VRAM (Attila shares the GPU).
+
+        Not called between turns or on pause: during a session the model stays loaded
+        (OLLAMA_KEEP_ALIVE) so every turn and resume starts without reloading it. The CLI providers
+        need nothing here because their sessions are processes that close with the watcher.
+        """
+        ais = [faction.ai for faction in profile.factions]
+        if profile.emperor_ai is not None:
+            ais.append(profile.emperor_ai)
+        models = [ai.model for ai in ais if ai.agent == "ollama" and ai.model]
+        unloaded = [model for model in dict.fromkeys(models) if unload_ollama_model(model)]
+        if unloaded:
+            self.emit("local_models_unloaded", models=unloaded)
 
     def _recover(self) -> None:
         if self.process is None:
