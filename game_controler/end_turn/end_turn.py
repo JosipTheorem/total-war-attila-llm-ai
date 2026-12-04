@@ -11,15 +11,17 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-STATE_READER_DIR = REPO_ROOT / "state_reader"
-STATE_WRITER_DIR = REPO_ROOT / "state_writer"
-START_GAME_DIR = Path(__file__).resolve().parents[1] / "start_game_continue"
+_HERE_REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(_HERE_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_HERE_REPO_ROOT))
+import app_paths  # noqa: E402
 
-if str(STATE_WRITER_DIR) not in sys.path:
-    sys.path.insert(0, str(STATE_WRITER_DIR))
-if str(START_GAME_DIR) not in sys.path:
-    sys.path.insert(0, str(START_GAME_DIR))
+app_paths.ensure_runtime_sys_paths()
+
+REPO_ROOT = app_paths.bundle_root()
+STATE_READER_DIR = app_paths.state_reader_dir()
+STATE_WRITER_DIR = app_paths.state_writer_dir()
+START_GAME_DIR = REPO_ROOT / "game_controler" / "start_game_continue"
 
 import write as sw_write  # noqa: E402
 from launch_continue import (  # noqa: E402

@@ -331,7 +331,7 @@ class SessionWorker:
                 self._queue(command)
                 self.pause.clear()
                 self._phase("starting")
-            elif name in ("check", "install", "scan", "start", "attach"):
+            elif name in ("check", "install", "uninstall", "scan", "start", "attach"):
                 if self.phase != "idle":
                     raise ValueError("Stop the current session before starting another setup action.")
                 self._queue(command)
@@ -433,17 +433,38 @@ class SessionWorker:
         with bridge_lock(self.data_dir):
             self._check_cancel()
             if name == "install":
+                if install.is_attila_running():
+                    raise RuntimeError("Exit Attila before installing the bridge.")
+                probe_env = install.inspect_environment(profile.game_root)
+                twase_installed: list[str] = []
+                if not probe_env["twase_present"] or probe_env["twase_auto_load_mods"] is not True:
+                    bundle = install.twase_bundle_dir()
+                    if bundle is not None:
+                        twase_res = install.install_twase(profile.game_root, bundle_dir=bundle)
+                        twase_installed = list(twase_res.get("installed_files") or [])
                 plan = install.plan_install(
                     profile.game_root, [profile.campaign_folder], discover_logs=True, with_state_reader=True,
                 )
                 env = plan["environment"]
-                if install.is_attila_running() or env["attila_running"]:
+                if env["attila_running"]:
                     raise RuntimeError("Exit Attila before installing the bridge.")
                 if not env["twase_present"] or env["twase_auto_load_mods"] is not True:
                     raise RuntimeError("TWASE with auto_load_mods=true is required for the bridge.")
                 self._check_cancel()
                 result = install.apply_install(plan)
-                self.emit("install_complete", files=result["installed_files"], unchanged=result["skipped_unchanged"])
+                self.emit(
+                    "install_complete",
+                    files=twase_installed + list(result["installed_files"]),
+                    unchanged=result["skipped_unchanged"],
+                )
+            elif name == "uninstall":
+                self._check_cancel()
+                result = install.uninstall(
+                    profile.game_root,
+                    dry_run=False,
+                    discover_logs=True,
+                )
+                self.emit("uninstall_complete", removed=result["removed"])
             env, checks = preflight(profile, starting=profile.save_name is not None)
             self.emit(
                 "preflight",

@@ -1019,5 +1019,71 @@ class LauncherPresentationTests(unittest.TestCase):
             root.destroy()
 
 
+class PackagingAndPathsTests(unittest.TestCase):
+    def test_app_paths_isolated_data_mode_seeds_prompts_without_overwriting_custom(self) -> None:
+        import app_paths
+
+        with tempfile.TemporaryDirectory() as td:
+            data_dir = Path(td) / "user_data"
+            with mock.patch.dict(os.environ, {"ATTILA_AI_DATA_DIR": str(data_dir)}):
+                prompts = app_paths.prompt_dir()
+                self.assertEqual(prompts, data_dir.resolve() / "prompts")
+                target = prompts / "universal_strategist.txt"
+                self.assertTrue(target.is_file())
+                target.write_text("CUSTOM_USER_PROMPT", encoding="utf-8")
+                prompts_again = app_paths.prompt_dir()
+                self.assertEqual((prompts_again / "universal_strategist.txt").read_text(encoding="utf-8"), "CUSTOM_USER_PROMPT")
+                self.assertEqual(app_paths.state_reader_dir(), data_dir.resolve() / "state_reader")
+                self.assertEqual(app_paths.state_writer_dir(), data_dir.resolve() / "state_writer")
+                self.assertEqual(app_paths.launcher_data_dir(), data_dir.resolve() / "launcher")
+
+    def test_app_paths_frozen_worker_and_bundle_root(self) -> None:
+        import app_paths
+
+        with mock.patch.object(sys, "frozen", True, create=True), \
+             mock.patch.object(sys, "_MEIPASS", r"C:\bundle\_internal", create=True), \
+             mock.patch.object(sys, "executable", r"C:\bundle\ATTILA Smart AI.exe"):
+            self.assertTrue(app_paths.is_frozen())
+            self.assertEqual(app_paths.bundle_root(), Path(r"C:\bundle\_internal").resolve())
+            self.assertEqual(app_paths.worker_command(), [r"C:\bundle\ATTILA Smart AI.exe", "--worker"])
+
+    def test_worker_uninstall_action_emits_uninstall_complete(self) -> None:
+        events: list[tuple[str, dict[str, Any]]] = []
+
+        class FakeEmit:
+            def __call__(self, event: str, **fields: Any) -> None:
+                events.append((event, fields))
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            game = root / "game"
+            (game / "data" / "campaigns" / "main_attila").mkdir(parents=True)
+            (game / "empire.retail.dll").write_bytes(b"FAKE")
+            (game / "winmm.dll").write_bytes(b"TWASE")
+            (game / "TWASE").mkdir()
+            (game / "TWASE" / "TWASE.dll").write_bytes(b"TWASE")
+            (game / "TWASE" / "config.ini").write_text("auto_load_mods = true\n", encoding="utf-8")
+            save_dir = root / "saves"
+            save_dir.mkdir()
+
+            plan = worker.install.plan_install(game, check_running=False, with_state_reader=True)
+            worker.install.apply_install(plan, require_engine_sha=False, repo_root=root / "ipc")
+
+            raw = profiles.builtin_profile("mk1212")
+            raw["game_root"] = str(game)
+            raw["save_dir"] = str(save_dir)
+            raw["watched"] = ["mk_fact_scotland"]
+            resolved = profiles.resolve_profile(raw)
+
+            session_worker = worker.SessionWorker(FakeEmit(), data_dir=root / "launcher")  # type: ignore[arg-type]
+            session_worker._setup_action("uninstall", resolved)
+
+            names = [ev for ev, _ in events]
+            self.assertIn("uninstall_complete", names)
+            self.assertIn("preflight", names)
+            removed = dict(events)["uninstall_complete"]["removed"]
+            self.assertEqual(len(removed), 3)
+
+
 if __name__ == "__main__":
     unittest.main()

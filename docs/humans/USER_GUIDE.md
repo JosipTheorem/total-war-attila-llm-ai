@@ -44,8 +44,6 @@ Talk to AI rulers without alt-tabbing out of the game:
 
 ## Uninstall
 
-Close Attila, then run:
-```powershell
-python state_writer/install.py --uninstall --install
-```
-*(To remove TWASE too, delete `winmm.dll` and the `TWASE\` folder from your Attila directory.)*
+1. Close *Total War: ATTILA*.
+2. Open **Settings / Advanced…** and click **Uninstall Bridge** (removes the mod bridge scripts and `state_writer.dll`).
+   *(From source, you can also run `python state_writer/install.py --uninstall --install --discover-logs`. TWASE is kept in case other mods use it — delete `winmm.dll` and `TWASE\` from your Attila folder to remove TWASE too.)*

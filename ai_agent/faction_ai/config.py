@@ -205,4 +205,6 @@ def default_prompt_path(faction_key: str | None = None) -> Path:
     p = Path(name)
     if p.is_absolute():
         return p
-    return Path(__file__).resolve().parent / "prompts" / p
+    import app_paths
+
+    return app_paths.prompt_dir() / p

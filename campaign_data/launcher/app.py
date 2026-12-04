@@ -19,6 +19,7 @@ try:
 except ImportError:  # pragma: no cover - non-Windows
     winsound = None  # type: ignore[assignment]
 
+import app_paths
 from ai_agent import model_catalog
 from ai_agent.faction_ai import config
 from ai_agent.faction_ai.faction_lore import get_faction_description
@@ -27,7 +28,7 @@ from . import overlay as overlay_mod
 from . import profiles
 from .worker import MAX_LINE, MAX_CHAT_TEXT
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
+REPO_ROOT = app_paths.data_root()
 CLI_DEFAULT = "CLI default"
 INHERIT = "Inherit"
 
@@ -115,7 +116,7 @@ def describe_event(record: dict[str, Any]) -> str:
         message = f"Previous campaign memory and chat archived at {record['path']}"
     elif event == "save_backed_up":
         message = f"Save backup · {record['path']}"
-    elif event in ("hold_armed", "turn_held", "ready", "install_complete"):
+    elif event in ("hold_armed", "turn_held", "ready", "install_complete", "uninstall_complete"):
         message = event.replace("_", " ").title()
     else:
         return ""
@@ -138,8 +139,9 @@ class WorkerClient:
     def _spawn(self) -> subprocess.Popen[str]:
         if self.process is not None and self.process.poll() is None:
             return self.process
+        REPO_ROOT.mkdir(parents=True, exist_ok=True)
         proc = subprocess.Popen(
-            [sys.executable, "-u", "-m", "campaign_data.launcher.worker"],
+            app_paths.worker_command(),
             cwd=REPO_ROOT,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             text=True, encoding="utf-8", errors="replace",
@@ -195,7 +197,7 @@ class WorkerClient:
     def send(self, command: dict[str, Any]) -> None:
         line = command_line(command)
         if self.process is None or self.process.poll() is not None:
-            if command["cmd"] not in ("check", "scan", "install", "start", "attach"):
+            if command["cmd"] not in ("check", "scan", "install", "uninstall", "start", "attach"):
                 raise OSError("The session worker is no longer running.")
             self._spawn()
         try:
@@ -230,7 +232,7 @@ PRESET_HINTS = {
 # Built at runtime from the models each CLI reports (ai_agent/model_catalog.py); never hand-listed.
 # label -> (agent, model, thinking). Mutated in place so existing references stay valid.
 AI_LEVELS: dict[str, tuple[str, str | None, str | None]] = {}
-MODEL_CACHE_FILE = Path(__file__).resolve().parent / "model_cache.json"
+MODEL_CACHE_FILE = app_paths.launcher_data_dir() / "model_cache.json"
 
 
 def rebuild_ai_levels(catalog: dict[str, Any]) -> None:
@@ -1472,7 +1474,7 @@ class Launcher:
         tools.pack(fill="both", expand=True)
         setup_bar = ttk.Frame(tools)
         setup_bar.pack(fill="x", pady=(0, 4))
-        for name, label in (("check", "Check Preflight"), ("install", "Install Bridge")):
+        for name, label in (("check", "Check Preflight"), ("install", "Install Bridge"), ("uninstall", "Uninstall Bridge")):
             button = ttk.Button(setup_bar, text=label, command=lambda cmd=name: self._setup_from_settings(cmd))
             button.pack(side="left", padx=(0, 5))
             self.setup_buttons.append(button)
@@ -2521,6 +2523,7 @@ class Launcher:
         return {
             "save_backed_up": ("Save backed up", "A backup was made before launching Attila."),
             "install_complete": ("Bridge installed", "The launcher is checking your setup again."),
+            "uninstall_complete": ("Bridge removed", "Bridge scripts and DLL were removed cleanly."),
             "recovered": ("Controls restored", "Smart AI released the controls it held."),
             "worker_exit": ("Companion disconnected", "Check Attila before starting another session."),
         }.get(event, ("", ""))
@@ -2591,7 +2594,7 @@ class Launcher:
             self._setup_action("check")
 
     def _render_checks(self) -> None:
-        checking = self.check_after is not None or self.setup_request in ("check", "install")
+        checking = self.check_after is not None or self.setup_request in ("check", "install", "uninstall")
         failed = [check for check in self.checks if not check["ok"]]
         current = bool(self.raw and self.checked_profile == self._check_signature())
         bridge_missing = bool(current and any(check["label"] in BRIDGE_CHECKS for check in failed))
@@ -2630,7 +2633,13 @@ class Launcher:
         else:
             self.enable_vanilla_btn.pack_forget()
         if self.advanced is not None and hasattr(self, "checklist") and self.checklist.winfo_exists():
-            self.settings_detail.set("Installing bridge…" if self.setup_request == "install" else label)
+            if self.setup_request == "install":
+                busy_label = "Installing bridge…"
+            elif self.setup_request == "uninstall":
+                busy_label = "Removing bridge…"
+            else:
+                busy_label = label
+            self.settings_detail.set(busy_label)
             details = [
                 f"{'✓' if check['ok'] else '✕'}  {check['label']}   {check['detail']}" for check in self.checks
             ] if current else []
@@ -2690,6 +2699,13 @@ class Launcher:
                     "Install bridge",
                     f"Install the project reader, writer and writer DLL for {resolved.campaign_folder} under\n"
                     f"{resolved.game_root}? Attila must be closed.", parent=self.advanced or self.root,
+                ):
+                    return
+                if name == "uninstall" and not messagebox.askokcancel(
+                    "Uninstall bridge",
+                    f"Remove the Smart AI bridge scripts and state_writer.dll from\n"
+                    f"{resolved.game_root}?\n(TWASE is kept so other mods keep working. Attila must be closed.)",
+                    parent=self.advanced or self.root,
                 ):
                     return
                 command = {"cmd": name, "profile": profile}
@@ -3119,7 +3135,7 @@ class Launcher:
             if self.setup_request == "scan":
                 self.choice_status.set("Open a campaign in Attila, then click 'Scan Running Game' again.")
                 self.status.set(f"Scan failed: {err_msg[:140]}")
-            elif self.setup_request in ("check", "install"):
+            elif self.setup_request in ("check", "install", "uninstall"):
                 if self.setup_request == "check" or self.checked_profile != self.check_profile:
                     self.checks = []
                 self.checked_profile = self.check_profile
@@ -3203,9 +3219,7 @@ class Launcher:
 def _prune_old_bridge_results() -> None:
     """Remove old per-command result files left by earlier sessions (runs in the background)."""
     try:
-        state_writer_dir = str(Path(__file__).resolve().parents[2] / "state_writer")
-        if state_writer_dir not in sys.path:
-            sys.path.insert(0, state_writer_dir)
+        app_paths.ensure_runtime_sys_paths()
         import write as sw_write
 
         sw_write.prune_stale_results()

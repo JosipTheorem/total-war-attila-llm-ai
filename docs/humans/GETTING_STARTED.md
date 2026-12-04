@@ -7,23 +7,19 @@ Give rival factions in **Total War: ATTILA** real AI brains — and talk directl
 ## What You Need
 
 1. **Windows 10 / 11** + **Steam copy of *Total War: ATTILA***
-2. **TWASE** ([download `rfuzzo/TWASE`](https://github.com/rfuzzo/TWASE)) — lets the game load this mod cleanly alongside other mods
-3. **Python 3.11+** (standard Windows installer)
-4. **One AI app already signed in on your PC:**
+2. **One AI app already signed in on your PC:**
    - **Antigravity (`agy`)**, **Codex (`codex`)**, or **Claude Code (`claude`)**
-   *(Uses your existing subscription — no API keys needed.)*
+   *(Uses your existing subscription — no API keys or Python install needed with the `.exe` release.)*
+
+*(TWASE `rfuzzo/TWASE` is bundled in the release and installed automatically when you click **Install Bridge**. If running from Python source without the release zip, install Python 3.11+ and extract `rfuzzo/TWASE` into your Attila folder with `auto_load_mods = true`.)*
 
 ---
 
 ## 3-Minute Setup
 
-1. **Install TWASE:** Extract `winmm.dll` and the `TWASE\` folder from TWASE into your *Total War: ATTILA* game folder (where `Attila.exe` is). Open `TWASE\config.ini` and make sure `auto_load_mods = true` is set.
-2. **Open the Launcher:** Run:
-   ```powershell
-   python -m campaign_data.launcher.app
-   ```
-   *(Or double-click `campaign_data/launcher/launch.pyw`.)*
-3. **Install the Bridge:** If prompted in the launcher, close Attila and click **Fix / Install Bridge** once.
+1. **Open the App:** Unzip the folder anywhere and double-click **`ATTILA Smart AI.exe`**
+   *(Running from source? Run `python -m campaign_data.launcher.app`.)*
+2. **Install the Bridge:** Close Attila if it is open, then click **Fix / Install Bridge** once inside the launcher (sets up TWASE + bridge scripts automatically).
 
 ---
 

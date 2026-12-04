@@ -13,6 +13,7 @@ import tempfile
 import time
 from typing import Any
 
+import app_paths
 from ai_agent.faction_ai import config
 from .overlay import OVERLAY_HOTKEYS
 from game_controler.start_game_continue.launch_continue import (
@@ -38,8 +39,8 @@ OPTION1_AI: dict[str, config.AISettings] = {
     "mk_fact_nicaea": config.AISettings("agy", "gemini-3.8-flash-low", "low"),
 }
 
-DATA_DIR = Path(__file__).resolve().parent
-PROMPT_DIR = Path(config.__file__).resolve().parent / "prompts"
+DATA_DIR = app_paths.launcher_data_dir()
+PROMPT_DIR = app_paths.prompt_dir()
 STATE_FILE = STATE_READER_DIR / "state.json"
 MODES = ("auto", "full", "hybrid", "council")
 AGENTS = config.AGENTS

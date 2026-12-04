@@ -46,7 +46,9 @@ BIT_IS_LANDBRIDGE = 0x0080
 BIT_EDGE_BARRIER = 0x1000
 BIT_CM6_NONZERO = 0x2000
 
-DEFAULT_CACHE_DIR = Path(__file__).resolve().parent / "cache"
+import app_paths
+
+DEFAULT_CACHE_DIR = app_paths.terrain_cache_dir()
 
 TERRAIN_LEGEND_TEXT = (
     "Legend: S/1..9=own army, E=enemy army, A=ally army, N=neutral army, "

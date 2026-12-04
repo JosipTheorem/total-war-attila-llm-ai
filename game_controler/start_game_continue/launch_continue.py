@@ -16,12 +16,16 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-STATE_READER_DIR = REPO_ROOT / "state_reader"
-STATE_WRITER_DIR = REPO_ROOT / "state_writer"
+_HERE_REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(_HERE_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_HERE_REPO_ROOT))
+import app_paths  # noqa: E402
 
-if str(STATE_WRITER_DIR) not in sys.path:
-    sys.path.insert(0, str(STATE_WRITER_DIR))
+app_paths.ensure_runtime_sys_paths()
+
+REPO_ROOT = app_paths.bundle_root()
+STATE_READER_DIR = app_paths.state_reader_dir()
+STATE_WRITER_DIR = app_paths.state_writer_dir()
 
 import write as sw_write  # noqa: E402
 

@@ -70,14 +70,16 @@ from .directed_movement import (
     GOAL_ORDERS, current_goals, next_goal_leg, outer_staging_retry, resolve_orders, support_staged, validated_goals,
 )
 
+import app_paths
+
 FACTION_AI_DIR = Path(__file__).resolve().parent
-REPO_ROOT = FACTION_AI_DIR.parents[1]
-DEFAULT_STATE_FILE = REPO_ROOT / "state_reader" / "state.json"
+REPO_ROOT = app_paths.bundle_root()
+DEFAULT_STATE_FILE = app_paths.state_reader_dir() / "state.json"
 DEFAULT_PROMPT_FILE = config.default_prompt_path()
 
 
 def default_memory_path(faction_key: str) -> Path:
-    return FACTION_AI_DIR / "memory" / f"{faction_key}.json"
+    return app_paths.faction_memory_dir() / f"{faction_key}.json"
 
 
 def _resolve_ai_override(
@@ -113,7 +115,7 @@ def refresh_live_state(
     full: bool = False,
 ) -> None:
     """Ask the running game to dump a fresh state_reader/state.json in-process (no subprocess spawn)."""
-    reader_dir = REPO_ROOT / "state_reader"
+    reader_dir = app_paths.state_reader_dir()
     req_path = reader_dir / "request.txt"
     state_path = reader_dir / "state.json"
     token = uuid.uuid4().hex

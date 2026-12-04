@@ -25,14 +25,13 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Callable
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-STATE_WRITER_DIR = REPO_ROOT / "state_writer"
+import app_paths
+
+app_paths.ensure_runtime_sys_paths()
+REPO_ROOT = app_paths.bundle_root()
+STATE_WRITER_DIR = app_paths.state_writer_dir()
 START_GAME_DIR = REPO_ROOT / "game_controler" / "start_game_continue"
 END_TURN_DIR = REPO_ROOT / "game_controler" / "end_turn"
-
-for _p in (STATE_WRITER_DIR, START_GAME_DIR, END_TURN_DIR):
-    if str(_p) not in sys.path:
-        sys.path.insert(0, str(_p))
 
 import end_turn as et_mod  # noqa: E402
 import launch_continue as lc_mod  # noqa: E402
@@ -1941,17 +1940,11 @@ def watch_turns(
         if chat_dir is not None:
             chat_dir.mkdir(parents=True, exist_ok=True)
             if chat_console:
-                console_cmd = [
-                    sys.executable,
-                    "-m",
-                    "ai_agent.faction_ai.diplomatic_chat",
-                    str(chat_dir),
-                    "--interactive",
-                    "--player",
+                console_cmd = app_paths.diplomatic_chat_command(
+                    chat_dir,
                     str(player_faction_key or config.PLAYER_FACTION_KEY),
-                ]
-                for key in profiles:
-                    console_cmd.extend(["--court", key])
+                    list(profiles),
+                )
                 chat_proc = subprocess.Popen(
                     console_cmd,
                     creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0),

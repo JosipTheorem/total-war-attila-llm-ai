@@ -4,7 +4,12 @@ import sys
 import time
 import uuid
 
-DIR = Path(__file__).resolve().parent
+_HERE_REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(_HERE_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_HERE_REPO_ROOT))
+import app_paths  # noqa: E402
+
+DIR = app_paths.state_reader_dir()
 REQ = DIR / "request.txt"
 STATE = DIR / "state.json"
 

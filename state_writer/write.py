@@ -6,15 +6,21 @@ import argparse
 import json
 import os
 import re
+import sys
 import threading
 import time
 import uuid
 from pathlib import Path
 from typing import Any
 
-STATE_WRITER_ROOT = Path(__file__).resolve().parent
-REPO_ROOT = STATE_WRITER_ROOT.parent
-DEFAULT_STATE_PATH = REPO_ROOT / "state_reader" / "state.json"
+_HERE_REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(_HERE_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_HERE_REPO_ROOT))
+import app_paths  # noqa: E402
+
+REPO_ROOT = app_paths.data_root()
+STATE_WRITER_ROOT = app_paths.state_writer_dir()
+DEFAULT_STATE_PATH = app_paths.state_reader_dir() / "state.json"
 DEFAULT_COMMAND_PATH = STATE_WRITER_ROOT / "command.json"
 DEFAULT_RESULT_PATH = STATE_WRITER_ROOT / "result.json"
 

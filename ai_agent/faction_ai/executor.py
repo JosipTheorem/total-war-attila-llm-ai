@@ -9,10 +9,11 @@ import time
 from pathlib import Path
 from typing import Any
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-STATE_WRITER_DIR = REPO_ROOT / "state_writer"
-if str(STATE_WRITER_DIR) not in sys.path:
-    sys.path.insert(0, str(STATE_WRITER_DIR))
+import app_paths
+
+app_paths.ensure_runtime_sys_paths()
+REPO_ROOT = app_paths.bundle_root()
+STATE_WRITER_DIR = app_paths.state_writer_dir()
 
 import write as sw_write  # noqa: E402
 from . import config

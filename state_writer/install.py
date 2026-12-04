@@ -13,11 +13,15 @@ import sys
 from pathlib import Path
 from typing import Any
 
-STATE_WRITER_ROOT = Path(__file__).resolve().parent
-REPO_ROOT = STATE_WRITER_ROOT.parent
-for _path in (REPO_ROOT, STATE_WRITER_ROOT / "native"):
-    if str(_path) not in sys.path:
-        sys.path.insert(0, str(_path))
+_HERE_REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(_HERE_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_HERE_REPO_ROOT))
+import app_paths  # noqa: E402
+
+app_paths.ensure_runtime_sys_paths()
+BUNDLE_ROOT = app_paths.bundle_root()
+REPO_ROOT = BUNDLE_ROOT
+STATE_WRITER_ROOT = BUNDLE_ROOT / "state_writer"
 
 from build import parse_pe_exports  # noqa: E402
 from game_controler.start_game_continue.launch_continue import DEFAULT_GAME_ROOT  # noqa: E402
@@ -28,7 +32,7 @@ OWNERSHIP_MARKER = "Total War: ATTILA universal state_writer TWASE mod"
 READER_OWNERSHIP_MARKER = "Universal, read-only Total War: ATTILA full campaign state dumper"
 
 LUA_SOURCE = STATE_WRITER_ROOT / "scripting.lua"
-READER_LUA_SOURCE = REPO_ROOT / "state_reader" / "scripting.lua"
+READER_LUA_SOURCE = BUNDLE_ROOT / "state_reader" / "scripting.lua"
 DLL_SOURCE = STATE_WRITER_ROOT / "native" / "build" / "state_writer.dll"
 _TWASE_CAMPAIGN_RE = re.compile(r"\(folder field:\s*campaigns/([A-Za-z0-9_.-]+)\)")
 
@@ -277,14 +281,99 @@ _LUA_BASE_VAR = {
 }
 
 
-def render_lua_source(src: Path, kind: str, repo_root: Path = REPO_ROOT) -> str:
-    """Render an additive Lua mod script with this workspace's actual IPC path."""
+def twase_bundle_dir(root: Path | None = None) -> Path | None:
+    """Return bundled TWASE directory if winmm.dll, TWASE.dll, and config.ini are present."""
+    base = BUNDLE_ROOT if root is None else root
+    candidate = base / "third_party" / "twase"
+    if (
+        (candidate / "winmm.dll").is_file()
+        and (candidate / "TWASE" / "TWASE.dll").is_file()
+        and (candidate / "TWASE" / "config.ini").is_file()
+    ):
+        return candidate
+    return None
+
+
+def _enable_twase_auto_load(cfg_path: Path) -> bool:
+    """Set auto_load_mods = true inside TWASE config.ini while preserving other settings."""
+    text = cfg_path.read_text(encoding="utf-8", errors="ignore")
+    lines = text.splitlines(keepends=True)
+    changed = False
+    found = False
+    new_lines: list[str] = []
+    for line in lines:
+        stripped = line.strip().lower().replace(" ", "")
+        if stripped.startswith("auto_load_mods="):
+            found = True
+            if not stripped.endswith("=true"):
+                ending = "\r\n" if line.endswith("\r\n") else ("\n" if line.endswith("\n") else "")
+                new_lines.append(f"auto_load_mods = true{ending}")
+                changed = True
+                continue
+        new_lines.append(line)
+    if not found:
+        if new_lines and not new_lines[-1].endswith(("\n", "\r")):
+            new_lines.append("\n")
+        new_lines.append("[scripting]\nauto_load_mods = true\n")
+        changed = True
+    if changed:
+        cfg_path.write_text("".join(new_lines), encoding="utf-8")
+    return changed
+
+
+def install_twase(
+    game_root: Path,
+    bundle_dir: Path | None = None,
+    *,
+    check_running: bool = True,
+) -> dict[str, object]:
+    """Install bundled TWASE files additively without clobbering existing TWASE settings."""
+    src_root = twase_bundle_dir() if bundle_dir is None else bundle_dir
+    if src_root is None or not src_root.is_dir():
+        raise FileNotFoundError("Bundled TWASE files are not present in this build.")
+    if check_running and is_attila_running():
+        raise RuntimeError("Attila.exe is running; close Attila before installing TWASE.")
+
+    installed: list[str] = []
+    dst_winmm = game_root / "winmm.dll"
+    if not dst_winmm.exists():
+        shutil.copy2(src_root / "winmm.dll", dst_winmm)
+        installed.append(str(dst_winmm))
+
+    twase_dir = game_root / "TWASE"
+    twase_dir.mkdir(parents=True, exist_ok=True)
+    dst_dll = twase_dir / "TWASE.dll"
+    if not dst_dll.exists():
+        shutil.copy2(src_root / "TWASE" / "TWASE.dll", dst_dll)
+        installed.append(str(dst_dll))
+
+    dst_cfg = twase_dir / "config.ini"
+    if not dst_cfg.exists():
+        shutil.copy2(src_root / "TWASE" / "config.ini", dst_cfg)
+        installed.append(str(dst_cfg))
+    elif _enable_twase_auto_load(dst_cfg):
+        installed.append(str(dst_cfg))
+
+    src_license = src_root / "TWASE_LICENSE.txt"
+    if not src_license.is_file():
+        src_license = src_root / "LICENSE"
+    dst_license = twase_dir / "TWASE_LICENSE.txt"
+    if src_license.is_file() and not dst_license.exists():
+        shutil.copy2(src_license, dst_license)
+        installed.append(str(dst_license))
+
+    return {"installed_files": installed, "bundle_dir": str(src_root)}
+
+
+def render_lua_source(src: Path, kind: str, repo_root: Path | None = None) -> str:
+    """Render an additive Lua mod script with this workspace's writable IPC path."""
     text = src.read_text(encoding="utf-8")
     spec = _LUA_BASE_VAR.get(kind)
     if spec is None:
         return text
     var_name, folder_name = spec
-    target_dir = (repo_root / folder_name).resolve().as_posix()
+    data_base = app_paths.data_root() if repo_root is None else repo_root
+    target_dir = (data_base / folder_name).resolve().as_posix()
     pattern = re.compile(rf'^local {re.escape(var_name)} = "[^"]*"', re.MULTILINE)
     rendered, count = pattern.subn(
         lambda _m: f"local {var_name} = {json.dumps(target_dir, ensure_ascii=False)}",
@@ -300,7 +389,7 @@ def apply_install(
     plan: dict[str, object],
     require_engine_sha: bool = True,
     lua_only: bool = False,
-    repo_root: Path = REPO_ROOT,
+    repo_root: Path | None = None,
 ) -> dict[str, object]:
     env = plan["environment"]
     dll_pe = plan["dll_pe"]
@@ -354,16 +443,24 @@ def uninstall(
     campaigns: list[str] | None = None,
     dry_run: bool = True,
     check_running: bool = True,
+    *,
+    discover_logs: bool = False,
 ) -> dict[str, object]:
-    camp_list = discover_campaigns(game_root, campaigns)
+    camp_list = discover_campaigns(game_root, campaigns, discover_logs=discover_logs)
     targets: list[Path] = []
     for camp in camp_list:
-        lua_path = game_root / "data" / "campaigns" / camp / "mods" / "state_writer" / "scripting.lua"
-        if lua_path.is_file():
-            content = lua_path.read_text(encoding="utf-8", errors="ignore")
+        writer_lua = game_root / "data" / "campaigns" / camp / "mods" / "state_writer" / "scripting.lua"
+        if writer_lua.is_file():
+            content = writer_lua.read_text(encoding="utf-8", errors="ignore")
             if OWNERSHIP_MARKER not in content:
-                raise RuntimeError(f"Refusing to remove foreign file: {lua_path}")
-            targets.append(lua_path)
+                raise RuntimeError(f"Refusing to remove foreign file: {writer_lua}")
+            targets.append(writer_lua)
+        reader_lua = game_root / "data" / "campaigns" / camp / "mods" / "state_reader" / "scripting.lua"
+        if reader_lua.is_file():
+            content = reader_lua.read_text(encoding="utf-8", errors="ignore")
+            # Only remove state_reader if it carries our ownership marker; preserve third-party readers.
+            if READER_OWNERSHIP_MARKER in content:
+                targets.append(reader_lua)
     dll_path = game_root / "state_writer.dll"
     if dll_path.is_file():
         targets.append(dll_path)
@@ -375,9 +472,12 @@ def uninstall(
         for t in targets:
             t.unlink()
             removed.append(str(t))
-            if t.name == "scripting.lua" and t.parent.name == "state_writer":
+            if t.name == "scripting.lua" and t.parent.name in ("state_writer", "state_reader"):
                 try:
                     t.parent.rmdir()
+                    mods_dir = t.parent.parent
+                    if mods_dir.name == "mods":
+                        mods_dir.rmdir()
                 except OSError:
                     pass
 
@@ -403,7 +503,12 @@ def main() -> int:
     args = parser.parse_args()
 
     if args.uninstall:
-        out = uninstall(args.game_root, args.campaigns, dry_run=(not args.install or args.dry_run))
+        out = uninstall(
+            args.game_root,
+            args.campaigns,
+            dry_run=(not args.install or args.dry_run),
+            discover_logs=args.discover_logs,
+        )
         print(json.dumps(out, indent=2))
         return 0
 

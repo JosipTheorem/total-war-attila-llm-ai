@@ -15,13 +15,9 @@ Let local LLMs (`agy`, `codex`, `claude`) take over rival factions in **Total Wa
 
 ## Quick Start
 
-1. **Install TWASE:** Extract `winmm.dll` and `TWASE\` from [`rfuzzo/TWASE`](https://github.com/rfuzzo/TWASE) into your *Total War: ATTILA* folder and set `auto_load_mods = true` in `TWASE\config.ini`.
-2. **Open the Launcher:**
-   ```powershell
-   python -m campaign_data.launcher.app
-   ```
-   *(Or double-click `campaign_data/launcher/launch.pyw`.)*
-3. **Install the Bridge:** Close Attila and click **Fix / Install Bridge** once inside the launcher.
+1. **Download & Unzip** the release (or run from source via `python -m campaign_data.launcher.app`).
+2. **Launch:** Double-click **`ATTILA Smart AI.exe`** (no Python installation needed in the release build).
+3. **Install Bridge:** With Attila closed, click **Fix / Install Bridge** once (auto-installs bundled **TWASE** + campaign bridge scripts).
 4. **Play:** Pick **1–5 rival factions** and click **Play (Launch Attila)** or **Attach to Running Game**.
 
 ---

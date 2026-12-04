@@ -54,3 +54,11 @@ campaign_data/*
 
 # ---------- Legacy gpt_tools archive ----------
 gpt_tools/
+
+# ---------- Packaging & PyInstaller release outputs ----------
+.venv_build/
+build/
+dist/
+release/
+*.spec
+third_party/twase/

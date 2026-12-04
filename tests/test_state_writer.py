@@ -3168,5 +3168,60 @@ class PruneStaleResultsTests(unittest.TestCase):
             self.assertEqual(sw_write.prune_stale_results(Path(tmp) / "nope"), 0)
 
 
+class TestReleaseInstallAndUninstall(unittest.TestCase):
+    def test_uninstall_removes_owned_state_reader_and_cleans_empty_dirs(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            game = Path(td)
+            custom_repo = Path(td) / "ipc"
+            (game / "empire.retail.dll").write_bytes(b"FAKE_DLL")
+            (game / "winmm.dll").write_bytes(b"TWASE_LOADER")
+            (game / "TWASE").mkdir()
+            (game / "TWASE" / "TWASE.dll").write_bytes(b"TWASE")
+            (game / "TWASE" / "config.ini").write_text("[scripting]\nauto_load_mods = true\n", encoding="utf-8")
+            (game / "data" / "campaigns" / "main_attila").mkdir(parents=True)
+
+            plan = sw_install.plan_install(game, check_running=False, with_state_reader=True)
+            sw_install.apply_install(plan, require_engine_sha=False, repo_root=custom_repo)
+
+            reader_lua = game / "data" / "campaigns" / "main_attila" / "mods" / "state_reader" / "scripting.lua"
+            writer_lua = game / "data" / "campaigns" / "main_attila" / "mods" / "state_writer" / "scripting.lua"
+            self.assertTrue(reader_lua.is_file())
+            self.assertTrue(writer_lua.is_file())
+            self.assertTrue((game / "state_writer.dll").is_file())
+
+            uninstalled = sw_install.uninstall(game, dry_run=False, check_running=False, discover_logs=True)
+            self.assertEqual(len(uninstalled["removed"]), 3)
+            self.assertFalse(reader_lua.exists())
+            self.assertFalse(writer_lua.exists())
+            self.assertFalse((game / "state_writer.dll").exists())
+            self.assertFalse((game / "data" / "campaigns" / "main_attila" / "mods").exists())
+
+    def test_install_twase_copies_missing_and_enables_autoload(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            bundle = root / "bundle"
+            (bundle / "TWASE").mkdir(parents=True)
+            (bundle / "winmm.dll").write_bytes(b"NEW_WINMM")
+            (bundle / "TWASE" / "TWASE.dll").write_bytes(b"NEW_TWASE")
+            (bundle / "TWASE" / "config.ini").write_text("[scripting]\nauto_load_mods = true\n", encoding="utf-8")
+            (bundle / "LICENSE").write_text("MIT License\n", encoding="utf-8")
+
+            game = root / "game"
+            (game / "TWASE").mkdir(parents=True)
+            (game / "TWASE" / "config.ini").write_text(
+                "[logging]\nlevel = \"info\"\n[scripting]\nauto_load_mods = false\n",
+                encoding="utf-8",
+            )
+
+            out = sw_install.install_twase(game, bundle_dir=bundle, check_running=False)
+            self.assertTrue((game / "winmm.dll").is_file())
+            self.assertTrue((game / "TWASE" / "TWASE.dll").is_file())
+            self.assertTrue((game / "TWASE" / "TWASE_LICENSE.txt").is_file())
+            cfg = (game / "TWASE" / "config.ini").read_text(encoding="utf-8")
+            self.assertIn('level = "info"', cfg)
+            self.assertIn("auto_load_mods = true", cfg)
+            self.assertGreaterEqual(len(out["installed_files"]), 3)
+
+
 if __name__ == "__main__":
     unittest.main()
