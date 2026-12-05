@@ -1,0 +1,44 @@
+==============================================================================
+STEP 2 — OUTPUT: what the model answered
+==============================================================================
+Campaign: MK 1212 AD (real game, 2 Dec 2026) · faction mk_fact_england · turn 2
+AI: codex / gpt-6.1-terra / thinking medium
+Model time: 9.0 s
+The model's JSON reply as received and parsed (pretty-printed; content unchanged).
+==============================================================================
+
+{
+  "thought_summary": "France and Burgundy rejected peace, so Gilbert will recruit quickly to strengthen Bordeaux against French cavalry. Offer France a modest payment for peace.",
+  "orders": [
+    {
+      "type": "recruit_unit",
+      "cqi": 646,
+      "unit_key": "mk_eng_t1_spear_militia"
+    },
+    {
+      "type": "recruit_unit",
+      "cqi": 646,
+      "unit_key": "mk_eng_t1_spear_militia"
+    },
+    {
+      "type": "recruit_unit",
+      "cqi": 646,
+      "unit_key": "mk_eng_t1_spear_militia"
+    },
+    {
+      "type": "propose_deal",
+      "target_faction_key": "mk_fact_france",
+      "actions": [
+        "peace",
+        "payments"
+      ],
+      "offer_gold": 1000,
+      "demand_gold": 0
+    }
+  ],
+  "memory_update": {
+    "current_goal": "Protect Bordeaux and prepare a concentrated attack on Wales after winter.",
+    "plan_notes": "France and Burgundy rejected free peace; check the paid French offer. Gilbert has been ordered to recruit three spear militia at Bordeaux; check completion, winter exposure and French approaches. Confirm British camps, then restore DEFAULT and stage near Caernarvon when safe; verify support range before declaring war.",
+    "turn_note": "Both British armies entered camp; Gilbert was raised at Bordeaux and ordered to recruit."
+  }
+}

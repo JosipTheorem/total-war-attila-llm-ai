@@ -1,0 +1,32 @@
+==============================================================================
+STEP 3 — CHECKED & CARRIED OUT: what happened to those orders
+==============================================================================
+Campaign: MK 1212 AD (real game, 2 Dec 2026) · faction mk_fact_england · turn 2
+Accepted orders were sent to Attila; rejected ones never reached the game.
+Game reports are summarised to one line per action (the raw receipts are very long).
+==============================================================================
+
+ORDER CHECK: 3 accepted, 0 rejected
+
+  ACCEPTED  {"type": "propose_deal", "target_faction_key": "mk_fact_bologna", "actions": ["trade_agreement"], "offer_gold": 0, "demand_gold": 0, "is_human_target": false, "reason": ""}
+  ACCEPTED  {"type": "propose_deal", "target_faction_key": "mk_fact_teutonicorder", "actions": ["trade_agreement"], "offer_gold": 0, "demand_gold": 0, "is_human_target": false, "reason": ""}
+  ACCEPTED  {"type": "propose_deal", "target_faction_key": "mk_fact_jerusalem", "actions": ["trade_agreement"], "offer_gold": 0, "demand_gold": 0, "is_human_target": false, "reason": ""}
+
+WHAT THE GAME REPORTED BACK (one line per game action):
+  [ok] = done   [no] = not done or declined by the other side (see message)   [queued] = runs later this turn
+  [no] propose_deal — ai_evaluated outcome=2 accepted=false actions=trade_agreement
+  [no] propose_deal — ai_evaluated outcome=2 accepted=false actions=trade_agreement
+  [no] propose_deal — ai_evaluated outcome=2 accepted=false actions=trade_agreement
+  [queued] disable_movement_for_character-1796234902-c07a35de
+  [queued] enable_movement_for_character-1796234902-5904b8e6
+
+OUTCOMES SEEN AFTER THE STEP:
+  Deals: 
+    {"target": "mk_fact_bologna", "actions": ["trade_agreement"], "offer_gold": 0, "demand_gold": 0, "accepted": false, "rejected_by_target": true, "unavailable": false, "dispatched_to_human": false}
+    {"target": "mk_fact_teutonicorder", "actions": ["trade_agreement"], "offer_gold": 0, "demand_gold": 0, "accepted": false, "rejected_by_target": true, "unavailable": false, "dispatched_to_human": false}
+    {"target": "mk_fact_jerusalem", "actions": ["trade_agreement"], "offer_gold": 0, "demand_gold": 0, "accepted": false, "rejected_by_target": true, "unavailable": false, "dispatched_to_human": false}
+  Movement: none
+  Combat: none
+
+FOLLOW-UP TRIGGERS: none
+→ no further step this turn.

@@ -1,0 +1,67 @@
+==============================================================================
+STEP 1 — OUTPUT: what the model answered
+==============================================================================
+Campaign: MK 1212 AD (real game, 2 Dec 2026) · faction mk_fact_portugal · turn 4
+AI: agy / gemini-4-hydrogen-low / thinking low
+Model time: 13.3 s
+The model's JSON reply as received and parsed (pretty-printed; content unchanged).
+==============================================================================
+
+{
+  "thought_summary": "Granada captured Seville, so we pivot Afonso and Paio to stage outside Almohad-held Granada for a combined assault next turn while converting Badajoz's buildings to stabilize public order.",
+  "orders": [
+    {
+      "type": "stage_near_settlement",
+      "cqi": 1,
+      "target_region_key": "att_reg_baetica_malaca"
+    },
+    {
+      "type": "stage_near_settlement",
+      "cqi": 631,
+      "target_region_key": "att_reg_baetica_malaca"
+    },
+    {
+      "type": "construct_building",
+      "region_key": "att_reg_lusitania_emerita_augusta",
+      "slot_index": 2,
+      "building_key": "att_bld_religion_catholic_major_1"
+    },
+    {
+      "type": "construct_building",
+      "region_key": "att_reg_lusitania_emerita_augusta",
+      "slot_index": 1,
+      "building_key": "mk_bld_ibekingdoms_agriculture_generic_1"
+    },
+    {
+      "type": "propose_deal",
+      "target_faction_key": "mk_fact_granada",
+      "actions": [
+        "trade_agreement"
+      ],
+      "offer_gold": 0,
+      "demand_gold": 0
+    },
+    {
+      "type": "propose_deal",
+      "target_faction_key": "mk_fact_jerusalem",
+      "actions": [
+        "trade_agreement"
+      ],
+      "offer_gold": 0,
+      "demand_gold": 0
+    }
+  ],
+  "diplomacy_policy": {
+    "auto_accept": [
+      "trade_agreement"
+    ],
+    "auto_reject": [
+      "military_access"
+    ]
+  },
+  "memory_update": {
+    "current_goal": "Capture Granada (Malaca) from the Almohads with Afonso and Paio.",
+    "plan_notes": "Afonso (cqi 1) and Paio (cqi 631) are staging near Granada for a combined assault next turn. Badajoz public order is -23; church and agriculture upgrades started.",
+    "turn_note": "Staged Afonso and Paio toward Granada, started Badajoz church and agriculture upgrades, and proposed trade to Granada and Jerusalem."
+  }
+}

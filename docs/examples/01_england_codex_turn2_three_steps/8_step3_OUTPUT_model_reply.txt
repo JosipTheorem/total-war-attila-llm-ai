@@ -1,0 +1,46 @@
+==============================================================================
+STEP 3 — OUTPUT: what the model answered
+==============================================================================
+Campaign: MK 1212 AD (real game, 2 Dec 2026) · faction mk_fact_england · turn 2
+AI: codex / gpt-6.1-terra / thinking medium
+Model time: 7.6 s
+The model's JSON reply as received and parsed (pretty-printed; content unchanged).
+==============================================================================
+
+{
+  "thought_summary": "France also rejected paid peace; Gilbert’s recruits are queued, so Bordeaux remains the immediate defensive concern. Seek additional trade without repeating rejected offers.",
+  "orders": [
+    {
+      "type": "propose_deal",
+      "target_faction_key": "mk_fact_bologna",
+      "actions": [
+        "trade_agreement"
+      ],
+      "offer_gold": 0,
+      "demand_gold": 0
+    },
+    {
+      "type": "propose_deal",
+      "target_faction_key": "mk_fact_teutonicorder",
+      "actions": [
+        "trade_agreement"
+      ],
+      "offer_gold": 0,
+      "demand_gold": 0
+    },
+    {
+      "type": "propose_deal",
+      "target_faction_key": "mk_fact_jerusalem",
+      "actions": [
+        "trade_agreement"
+      ],
+      "offer_gold": 0,
+      "demand_gold": 0
+    }
+  ],
+  "memory_update": {
+    "current_goal": "Protect Bordeaux and prepare a concentrated attack on Wales after winter.",
+    "plan_notes": "France rejected peace even with 1,000 gold, and Burgundy rejected free peace. Gilbert is mustering three spear militia outside Bordeaux; check completion, winter exposure and French approaches. Confirm British camps, then restore DEFAULT and stage near Caernarvon when safe; verify support range before declaring war.",
+    "turn_note": "France rejected paid peace; three spear militia were queued at Bordeaux."
+  }
+}

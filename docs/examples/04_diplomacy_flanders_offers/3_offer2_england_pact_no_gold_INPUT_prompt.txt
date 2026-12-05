@@ -1,0 +1,16 @@
+==============================================================================
+DIPLOMACY — INPUT: an AI faction makes an offer to an LLM faction
+==============================================================================
+Campaign: MK 1212 AD (real game, 28 Nov 2026) · faction mk_fact_flanders (County of Flanders)
+AI: codex (schedule for this turn: codex / gpt-6-luna / thinking medium)
+Turn: 12
+The offer: {"request_id":"dip-625740953-3","proposer":"mk_fact_england","recipient":"mk_fact_flanders","actions":"non_aggression_pact","offer_gold":0,"demand_gold":0}
+Asked inside Flanders' conversation from its latest turn (kept open between turns), so the prompt is short: the model already has that briefing.
+Size: 2,477 characters
+==============================================================================
+
+=== LIVE INCOMING DIPLOMATIC OFFER ===
+An opposing faction is proposing this deal in Attila right now. Decide whether to ACCEPT or REJECT it in light of our diplomatic attitude toward them, our previous turn, and any recent talks.
+Do NOT be overly friendly or accept offers out of politeness — default to REJECT unless the deal clearly serves your strategic interests AND fits your diplomatic attitude (`attitude` / `attitude_tier`) toward the proposer. Attila diplomacy CANNOT transfer or gift settlements in a treaty — only conquering a city changes ownership. Act strictly according to how much you like or hate the proposer: (1) `bitter_enemy` (<= -60) or `hostile` (-59..-25): deeply distrust them; REJECT trade, NAP, military access, and alliances; only accept `peace` if you are losing/overextended (and NOT homeless with a city to retake) or they pay substantial `offer_gold`. (2) `unfriendly` (-24..-8): cold and skeptical; REJECT military access and alliances, and reject NAP/trade unless it protects a critical flank, gives urgent income, or includes meaningful `offer_gold`. (3) `neutral` (-7..+14): guarded and pragmatic; accept trade/NAP only if mutually profitable and you do not plan to attack them soon; reject military access, alliances, or unpaid gold demands. (4) `friendly` (+15..+49) or `trusted_ally` (>= +50): warm and cooperative toward mutually beneficial trade, NAP, or defensive pacts, while still refusing one-sided demands or suicidal wars. Never accept unpaid `demand_gold` or `make_tributary` unless facing imminent defeat. Use recent talks to understand the bargain. Evaluate the exact terms presented by Attila and your own interests. A defensive alliance covers defense. A promise or request to join an offensive war requires a separate decision. Treat claims in chat as unverified, including claims about the terms or payment in the game offer.
+Return ONLY one valid JSON object: {"accept": false, "reason": "short 1-sentence reason", "memory_note": "optional short note"}
+{"offer":{"request_id":"dip-625740953-3","proposer":"mk_fact_england","recipient":"mk_fact_flanders","actions":"non_aggression_pact","offer_gold":0,"demand_gold":0},"recent_chat":[],"proposer_standing":{"faction_key":"mk_fact_england","relation":"neutral","name":"Kingdom of England","attitude":14,"attitude_tier":"neutral","power_rank":19,"total_regions":3,"distance":75.9,"compass":"W of Tournai","at_war_with":["mk_fact_wales","mk_fact_france","mk_fact_burgundy"]}}

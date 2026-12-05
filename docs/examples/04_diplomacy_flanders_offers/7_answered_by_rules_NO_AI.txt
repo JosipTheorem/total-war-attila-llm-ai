@@ -1,0 +1,12 @@
+==============================================================================
+DIPLOMACY — offers answered WITHOUT the AI (fast policy rules)
+==============================================================================
+Campaign: MK 1212 AD (real game, 28 Nov 2026)
+Setting: Auto-answer simple offers (on by default)
+==============================================================================
+
+Simple free offers (trade agreements, non-aggression pacts, military access with no gold) can be
+answered instantly by fixed rules — no AI call, under 1 ms. These came from the same campaign:
+
+  mk_fact_france: ACCEPTED — Pre-authorized policy accepted trade_agreement from mk_fact_flanders.
+  mk_fact_england: ACCEPTED — Pre-authorized policy accepted trade_agreement from mk_fact_flanders.

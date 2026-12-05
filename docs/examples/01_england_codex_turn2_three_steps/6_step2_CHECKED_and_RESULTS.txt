@@ -1,0 +1,33 @@
+==============================================================================
+STEP 2 — CHECKED & CARRIED OUT: what happened to those orders
+==============================================================================
+Campaign: MK 1212 AD (real game, 2 Dec 2026) · faction mk_fact_england · turn 2
+Accepted orders were sent to Attila; rejected ones never reached the game.
+Game reports are summarised to one line per action (the raw receipts are very long).
+==============================================================================
+
+ORDER CHECK: 4 accepted, 0 rejected
+
+  ACCEPTED  {"type": "propose_deal", "target_faction_key": "mk_fact_france", "actions": ["peace", "payments"], "offer_gold": 1000, "demand_gold": 0, "is_human_target": false, "reason": ""}
+  ACCEPTED  {"type": "recruit_unit", "cqi": 646, "unit_key": "mk_eng_t1_spear_militia", "cost": 339, "needs_muster": true, "instant": false, "reason": ""}
+  ACCEPTED  {"type": "recruit_unit", "cqi": 646, "unit_key": "mk_eng_t1_spear_militia", "cost": 339, "needs_muster": true, "instant": false, "reason": ""}
+  ACCEPTED  {"type": "recruit_unit", "cqi": 646, "unit_key": "mk_eng_t1_spear_militia", "cost": 339, "needs_muster": true, "instant": false, "reason": ""}
+
+WHAT THE GAME REPORTED BACK (one line per game action):
+  [ok] = done   [no] = not done or declined by the other side (see message)   [queued] = runs later this turn
+  [ok] force_character_force_into_stance — stance=MILITARY_FORCE_ACTIVE_STANCE_TYPE_MUSTER
+  [no] propose_deal — ai_evaluated outcome=2 accepted=false actions=peace,payments
+  [ok] recruit_unit — queued unit=mk_eng_t1_spear_militia mode=settled_land item=0x02B1E170
+  [ok] recruit_unit — queued unit=mk_eng_t1_spear_militia mode=settled_land item=0x4A3BDEB0
+  [ok] recruit_unit — queued unit=mk_eng_t1_spear_militia mode=settled_land item=0x4FED1A18
+  [queued] disable_movement_for_character-1796234893-ba4c25e1
+  [queued] enable_movement_for_character-1796234893-96f48852
+
+OUTCOMES SEEN AFTER THE STEP:
+  Deals: 
+    {"target": "mk_fact_france", "actions": ["peace", "payments"], "offer_gold": 1000, "demand_gold": 0, "accepted": false, "rejected_by_target": true, "unavailable": false, "dispatched_to_human": false}
+  Movement: none
+  Combat: none
+
+FOLLOW-UP TRIGGERS: deal_followup
+→ the model gets another step (see the next files).

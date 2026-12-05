@@ -1,0 +1,16 @@
+==============================================================================
+STEP 2 — INPUT: the exact prompt sent to the model (short follow-up in the SAME conversation)
+==============================================================================
+Campaign: MK 1212 AD (real game, 2 Dec 2026) · faction mk_fact_portugal · turn 4
+AI: agy / gemini-4-hydrogen-low / thinking low
+Size: 1,618 characters
+==============================================================================
+
+=== SAME-TURN FOLLOW-UP STEP 2/3 ===
+Your personality rules, Step 1 briefing, and Step 1 orders are already in this session context; only changed state and order outcomes are below.
+COMMITTED ORDERS: armies listed in `committed_orders` already moved or queued an attack this turn; keep supporting positions unless `new_visible` reveals a new threat.
+SUPPORT STAGED: review the observed positions in `support_staged` and current combat odds. An army counts as support only near the attack target itself (within 6 tiles of a field army, 7.6 tiles of a city), not near the army it rallied to; check that distance before naming it in support_cqis. Support already in range can stay in its present position.
+Return ONLY one valid JSON object matching the Step 1 shape with ONLY NEW / REPLACEMENT `orders` (or `"orders": []` if no further action is needed this turn). Omit `memory_update` unless goal/notes/lessons changed.
+
+=== STEP DELTA ===
+{"triggers":["support_staged"],"treasury":3659,"support_staged":[{"type":"stage_near_settlement","cqi":1,"force_cqi":1,"target_region_key":"att_reg_baetica_malaca","target_owner":"mk_fact_almohads","staging_xy":[83,283],"observed_support_xy":[83,283],"nearby_mobile_armies":[{"cqi":631,"xy":[81,284],"movement_remaining_pct":43}],"support_distance_to_target":7.6}],"movement_outcomes":[{"cqi":1,"requested_xy":[83,283],"to_xy":[83,283],"movement_left_pct":0,"status":"arrived"},{"cqi":631,"requested_xy":[83,282],"to_xy":[81,284],"movement_left_pct":0,"status":"moved"}],"committed_orders":[{"cqi":1,"type":"move_army","to":[83,283]},{"cqi":631,"type":"move_army","to":[83,282]}]}

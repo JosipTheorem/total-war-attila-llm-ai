@@ -1,0 +1,22 @@
+==============================================================================
+STEP 2 — CHECKED & CARRIED OUT: what happened to those orders
+==============================================================================
+Campaign: MK 1212 AD (real game, 2 Dec 2026) · faction mk_fact_portugal · turn 4
+Accepted orders were sent to Attila; rejected ones never reached the game.
+Game reports are summarised to one line per action (the raw receipts are very long).
+==============================================================================
+
+ORDER CHECK: 0 accepted, 0 rejected
+
+
+WHAT THE GAME REPORTED BACK (one line per game action):
+  [ok] = done   [no] = not done or declined by the other side (see message)   [queued] = runs later this turn
+  (no game commands this step)
+
+OUTCOMES SEEN AFTER THE STEP:
+  Deals: none
+  Movement: none
+  Combat: none
+
+FOLLOW-UP TRIGGERS: none
+→ no further step this turn.

@@ -1,0 +1,20 @@
+==============================================================================
+STEP 2 — OUTPUT: what the model answered
+==============================================================================
+Campaign: MK 1212 AD (real game, 2 Dec 2026) · faction mk_fact_hungary · turn 6
+AI: claude / sonnet / thinking medium
+Model time: 2.5 s
+The model's JSON reply as received and parsed (pretty-printed; content unchanged).
+==============================================================================
+
+{
+  "thought_summary": "Joachim is staged inside Suceava's region with no movement left, so the attack waits until next turn. Bánk's entry into Gyulafehervar was blocked, so I'm sending him to the suggested waypoint next to the city, off the winter attrition land.",
+  "orders": [
+    {
+      "type": "move_army",
+      "cqi": 191,
+      "x": 464,
+      "y": 460
+    }
+  ]
+}

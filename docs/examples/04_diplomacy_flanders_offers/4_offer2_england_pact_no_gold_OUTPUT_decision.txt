@@ -1,0 +1,14 @@
+==============================================================================
+DIPLOMACY — OUTPUT: the model's decision
+==============================================================================
+Campaign: MK 1212 AD (real game, 28 Nov 2026) · faction mk_fact_flanders (County of Flanders)
+AI: codex (schedule for this turn: codex / gpt-6-luna / thinking medium)
+Recorded by the launcher's event log: accept + reason exactly as the model answered.
+(The model may also add an optional short memory_note; that field is not in this log.)
+Result in the game: DECLINED
+==============================================================================
+
+{
+  "accept": false,
+  "reason": "England is only neutral, and this unpaid pact does not secure an urgent flank or advance the current Welsh campaign."
+}

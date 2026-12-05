@@ -1,0 +1,72 @@
+==============================================================================
+STRATEGIC REVIEW — OUTPUT: the plan the faction then followed
+==============================================================================
+Campaign: MK 1212 AD (real game, 28 Nov 2026) · faction mk_fact_flanders (County of Flanders)
+AI: agy (schedule: agy / gemini-4-hydrogen-low / thinking low)
+The model's plan as stored in Flanders' memory after this review (pretty-printed).
+The launcher adds 'turn', 'trigger' and 'next_review_turn'; everything else is the model's answer.
+Every normal turn until the next review receives this plan as guidance.
+==============================================================================
+
+{
+  "turn": 43,
+  "trigger": "periodic",
+  "next_review_turn": 46,
+  "focus": "Consolidate Arnaud (1566) and Aubry (1561) inside Rouen to survive winter attrition, repel Theodorich (1640), and prepare a linked counter-offensive against Schwyz.",
+  "army_directives": [
+    {
+      "cqi": 1566,
+      "role": "reposition",
+      "target_region_key": "att_reg_lugdunensis_rotomagus",
+      "link_with_cqis": [
+        1561
+      ],
+      "plan": "Retreat immediately into Rouen to escape winter attrition, replenish from 29% HP, and link with Aubry (1561) against Theodorich (1640)."
+    },
+    {
+      "cqi": 1561,
+      "role": "defend",
+      "target_region_key": "att_reg_lugdunensis_rotomagus",
+      "link_with_cqis": [
+        1566
+      ],
+      "plan": "Finish mustering and hold Rouen with garrison support; once Arnaud (1566) is inside and replenished, crush Theodorich (1640) together."
+    }
+  ],
+  "diplomacy_moves": [
+    {
+      "target_faction_key": "mk_fact_trier",
+      "intent": "trade",
+      "plan": "Maintain trade agreement and neutral/friendly buffer on the eastern flank."
+    },
+    {
+      "target_faction_key": "mk_fact_england",
+      "intent": "nap",
+      "plan": "Preserve the non-aggression pact to keep the northern flank secure."
+    },
+    {
+      "target_faction_key": "mk_fact_brabant",
+      "intent": "hold",
+      "plan": "Do not open a second front against Brabant while both armies are tied down at Rouen against Schwyz."
+    },
+    {
+      "target_faction_key": "mk_fact_wales",
+      "intent": "hold",
+      "plan": "Avoid naval adventures into Britain until Schwyz is defeated and our stacks are full strength."
+    }
+  ],
+  "region_focus": [
+    {
+      "region_key": "att_reg_lugdunensis_rotomagus",
+      "priority": "repair",
+      "plan": "Finish repairing the 3 damaged buildings and address the 5<8 squalor deficit while defending against Schwyz."
+    },
+    {
+      "region_key": "att_reg_belgica_durocorterum",
+      "priority": "sanitation",
+      "plan": "Resolve the 7<8 squalor deficit in Tournai and build economy once treasury recovers."
+    }
+  ],
+  "economy_focus": "With treasury at 304 and upkeep at 3135, stay at 2 armies (do not raise a 3rd) and prioritize replenishment and Rouen repairs before marching.",
+  "avoid": "Never leave Arnaud (1566) outside Rouen in winter attrition or attack encamped Theodorich (1640) with a depleted solo stack."
+}

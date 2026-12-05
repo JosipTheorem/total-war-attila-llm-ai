@@ -1,0 +1,86 @@
+==============================================================================
+STEP 1 — OUTPUT: what the model answered
+==============================================================================
+Campaign: MK 1212 AD (real game, 2 Dec 2026) · faction mk_fact_england · turn 2
+AI: codex / gpt-6.1-terra / thinking medium
+Model time: 16.6 s
+The model's JSON reply as received and parsed (pretty-printed; content unchanged).
+==============================================================================
+
+{
+  "thought_summary": "Winter and the French threat to Bordeaux make an immediate Welsh war premature. Shelter the English armies, reinforce Bordeaux and seek peace with France while expanding trade.",
+  "orders": [
+    {
+      "type": "set_stance",
+      "cqi": 55,
+      "stance": "SET_CAMP"
+    },
+    {
+      "type": "set_stance",
+      "cqi": 57,
+      "stance": "SET_CAMP"
+    },
+    {
+      "type": "raise_army",
+      "region_key": "att_reg_aquitania_burdigala",
+      "recruit_units": []
+    },
+    {
+      "type": "offer_peace",
+      "target_faction_key": "mk_fact_france"
+    },
+    {
+      "type": "offer_peace",
+      "target_faction_key": "mk_fact_burgundy"
+    },
+    {
+      "type": "propose_deal",
+      "target_faction_key": "mk_fact_ireland",
+      "actions": [
+        "trade_agreement"
+      ],
+      "offer_gold": 0,
+      "demand_gold": 0
+    },
+    {
+      "type": "propose_deal",
+      "target_faction_key": "mk_fact_sweden",
+      "actions": [
+        "trade_agreement"
+      ],
+      "offer_gold": 0,
+      "demand_gold": 0
+    },
+    {
+      "type": "propose_deal",
+      "target_faction_key": "mk_fact_pisa",
+      "actions": [
+        "trade_agreement"
+      ],
+      "offer_gold": 0,
+      "demand_gold": 0
+    },
+    {
+      "type": "propose_deal",
+      "target_faction_key": "mk_fact_denmark",
+      "actions": [
+        "non_aggression_pact"
+      ],
+      "offer_gold": 0,
+      "demand_gold": 0
+    }
+  ],
+  "diplomacy_policy": {
+    "auto_accept": [
+      "trade_agreement"
+    ],
+    "auto_reject": [
+      "military_access"
+    ]
+  },
+  "memory_update": {
+    "current_goal": "Protect Bordeaux and prepare a concentrated attack on Wales after winter.",
+    "plan_notes": "France and Burgundy are at war with us; two French armies threaten Bordeaux. Check peace results and the new army's recruitment options. Both British armies are in winter-risk terrain: confirm camps, then restore DEFAULT and stage near Caernarvon when safe. Confirm support range and Welsh strength before declaring war.",
+    "turn_note": "Ordered winter camps, a Bordeaux defensive army, peace offers and new trade agreements."
+  }
+}

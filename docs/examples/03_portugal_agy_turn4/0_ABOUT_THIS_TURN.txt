@@ -1,0 +1,11 @@
+==============================================================================
+mk_fact_portugal · turn 4 · agy
+==============================================================================
+Campaign: MK 1212 AD (real game, 2 Dec 2026) · faction mk_fact_portugal · turn 4
+AI: agy / gemini-4-hydrogen-low / thinking low
+Model steps this turn: 2  (max 3; steps 2-3 only happen when something worth a second look occurred)
+Turn held for: 19.4 s  ·  memory saved: True
+
+Read the files in order: INPUT (prompt) → OUTPUT (model reply) → CHECKED & RESULTS, once per step.
+==============================================================================
+

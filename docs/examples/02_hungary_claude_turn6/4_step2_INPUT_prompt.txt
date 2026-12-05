@@ -1,0 +1,37 @@
+==============================================================================
+STEP 2 — INPUT: the exact prompt sent to the model (short follow-up in the SAME conversation)
+==============================================================================
+Campaign: MK 1212 AD (real game, 2 Dec 2026) · faction mk_fact_hungary · turn 6
+AI: claude / sonnet / thinking medium
+Size: 5,610 characters
+==============================================================================
+
+=== SAME-TURN FOLLOW-UP STEP 2/3 ===
+Your personality rules, Step 1 briefing, and Step 1 orders are already in this session context; only changed state and order outcomes are below.
+COMMITTED ORDERS: armies listed in `committed_orders` already moved or queued an attack this turn; keep supporting positions unless `new_visible` reveals a new threat.
+SAME-TURN MOVE REROUTE: use `movement_outcomes` and `changed_armies` to see where the army ended and how much movement is left. If the requested or automatic alternate failed, choose a different destination or approach, or hold if out of movement. A field army beside a city is still outside.
+Return ONLY one valid JSON object matching the Step 1 shape with ONLY NEW / REPLACEMENT `orders` (or `"orders": []` if no further action is needed this turn). Omit `memory_update` unless goal/notes/lessons changed.
+
+=== STEP DELTA ===
+{"triggers":["stuck_move"],"treasury":1203,"step_results":[{"type":"force_character_force_into_stance","ok":true,"message":"stance=MILITARY_FORCE_ACTIVE_STANCE_TYPE_DEFAULT ap_restored=true","slot_name":null},{"type":"move_to","ok":true,"message":"queued=false ret=nil","slot_name":null},{"type":"join_garrison","ok":true,"message":"settlement=settlement:att_reg_dacia_apulum ret=nil","slot_name":null},{"type":"propose_deal","ok":true,"message":"ai_evaluated outcome=1 accepted=true actions=trade_agreement","slot_name":null}],"verified_trade_partners":[],"movement_outcomes":[{"cqi":193,"requested_xy":[491,471],"to_xy":[491,471],"movement_left_pct":0,"status":"arrived"},{"cqi":191,"requested_xy":[465,460],"to_xy":[461,462],"movement_left_pct":100,"status":"settlement_not_entered","target_region_key":"att_reg_dacia_apulum"}],"diplomacy_updates":[{"target":"mk_fact_halych","actions":["trade_agreement"],"offer_gold":0,"demand_gold":0,"accepted":true,"rejected_by_target":false,"unavailable":false}],"changed_armies":[{"cqi":191,"force_cqi":44,"name":"Bánk","x":461,"y":462,"stance":"DEFAULT","movement_remaining_pct":100,"can_move":true,"max_units":20,"unit_count":9,"avg_strength_pct":100.0,"role_summary":{"cavalry":3,"inf_melee":3,"inf_ranged":3},"tier_summary":{"t1":9},"army_value":6216,"avg_unit_cost":691,"men":1100,"units":[{"idx":0,"key":"mk_hun_t1_king_bodyguard","pct":100.0,"cmd":true},{"key":"mk_hun_t1_spearmen","count":2,"indices":[1,2],"pct":100.0},{"idx":3,"key":"mk_hun_t1_militia_spear","pct":100.0},{"key":"mk_hun_t1_militia_crossbowmen","count":3,"indices":[4,5,6],"pct":100.0},{"idx":7,"key":"mk_hun_t1_knight","pct":100.0},{"idx":8,"key":"mk_hun_t1_szekely_HA","pct":100.0}],"upkeep":1765,"region_key":"att_reg_dacia_apulum","region_name":"Gyulafehervar","winter_attrition_risk":true,"recruit_options":[{"unit_key":"mk_hun_t1_szekely_HA","cost":461,"create_time":1,"upkeep_cost":213,"needs_muster":true},{"unit_key":"mk_hun_t1_HA","cost":474,"create_time":1,"upkeep_cost":219,"needs_muster":true},{"unit_key":"mk_hun_t1_spearmen","cost":488,"create_time":2,"upkeep_cost":163,"needs_muster":true},{"unit_key":"mk_hun_t1_sword","cost":506,"create_time":null,"upkeep_cost":0,"needs_muster":true},{"unit_key":"mk_mold_t1_moldavian_warrior","cost":506,"create_time":null,"upkeep_cost":0,"needs_muster":true},{"unit_key":"mk_hun_t1_archers","cost":596,"create_time":null,"upkeep_cost":0,"needs_muster":true},{"unit_key":"mk_hun_t1_crossbowmen","cost":596,"create_time":2,"upkeep_cost":199,"needs_muster":true},{"unit_key":"mk_hun_t1_light_lancer","cost":731,"create_time":2,"upkeep_cost":244,"needs_muster":true},{"unit_key":"mk_croatian_t1_cavalry","cost":773,"create_time":null,"upkeep_cost":0,"needs_muster":true}],"move_blocked":true,"suggested_waypoint":[464,460]},{"cqi":193,"force_cqi":45,"name":"Joachim","x":491,"y":471,"stance":"MUSTER","movement_remaining_pct":0,"can_move":false,"max_units":20,"unit_count":15,"avg_strength_pct":100.0,"role_summary":{"cavalry":7,"inf_melee":5,"inf_ranged":3},"tier_summary":{"t1":15},"army_value":10171,"avg_unit_cost":678,"men":1750,"units":[{"idx":0,"key":"mk_hun_t1_king_bodyguard","pct":100.0,"cmd":true},{"key":"mk_hun_t1_spearmen","count":3,"indices":[1,2,3],"pct":100.0},{"key":"mk_hun_t1_militia_spear","count":2,"indices":[4,5],"pct":100.0},{"key":"mk_hun_t1_crossbowmen","count":3,"indices":[6,7,8],"pct":100.0},{"idx":9,"key":"mk_hun_t1_light_lancer","pct":100.0},{"key":"mk_hun_t1_szekely_HA","count":5,"indices":[10,11,12,13,14],"pct":100.0}],"can_restore_move_via_default":true,"upkeep":2950,"region_key":"att_reg_dacia_petrodava","region_name":"Suceava","winter_attrition_risk":true}],"committed_orders":[{"cqi":193,"type":"move_army","to":[491,471]}]}
+
+=== REROUTE LOCAL TERRAIN MAP ===
+REROUTE PATCH (2/cqi=191) [1:1 tile, x=448..474, y=456..468]:
+       448  453  458  463  468  473
+       |    |    |    |    |    ||
+ 468 | ###########!#!!!!!!!!!!!!!! |
+ 467 | #############!!!!!!!!!!!!!! |
+ 466 | #############!!!!!!!!!!!!!! |
+ 465 | ############!!!!!!!!!!!!!!! |
+ 464 | ##!#######!!!!!!!!!!!!!!!!! |
+ 463 | !!!!!#!!!!!!!!!!!!!!!!!!!!! |
+ 462 | !!!!!!!!!!!!!2!!!!!!!!!!!!! |
+ 461 | !!!!!!!!!!!!!!!!!!!!!!!!!!! |
+ 460 | .................H......... |
+ 459 | ........................... |
+ 458 | ........................... |
+ 457 | ........................... |
+ 456 | ........................... |
+Markers: 2=Bánk(cqi:191,9u)@(461,462); H=Gyulafehervar(att_reg_dacia_apulum)@(465,460)
+
+Legend: S/1..9=own army, E=enemy army, A=ally army, N=neutral army, H=own city, X=enemy city, c=other city, B=bridge/crossing, F=forest, ~=sea/river/water, #=mountain/impassable, .=open land. !=attrition land (winter/desert/swamp; end turn in H or SET_CAMP).

@@ -1,0 +1,15 @@
+==============================================================================
+STEP 3 — INPUT: the exact prompt sent to the model (short follow-up in the SAME conversation)
+==============================================================================
+Campaign: MK 1212 AD (real game, 2 Dec 2026) · faction mk_fact_england · turn 2
+AI: codex / gpt-6.1-terra / thinking medium
+Size: 2,240 characters
+==============================================================================
+
+=== SAME-TURN FOLLOW-UP STEP 3/3 ===
+Your personality rules, Step 1 briefing, and Step 1 orders are already in this session context; only changed state and order outcomes are below.
+SAME-TURN DIPLOMACY FOLLOW-UP: counter-offer, try a single treaty, pivot, or invest newly received gold.
+Return ONLY one valid JSON object matching the Step 1 shape with ONLY NEW / REPLACEMENT `orders` (or `"orders": []` if no further action is needed this turn). Omit `memory_update` unless goal/notes/lessons changed.
+
+=== STEP DELTA ===
+{"triggers":["deal_followup"],"treasury":2490,"step_results":[{"type":"force_character_force_into_stance","ok":true,"message":"stance=MILITARY_FORCE_ACTIVE_STANCE_TYPE_MUSTER","slot_name":null},{"type":"propose_deal","ok":false,"message":"ai_evaluated outcome=2 accepted=false actions=peace,payments","slot_name":null},{"type":"recruit_unit","ok":true,"message":"queued unit=mk_eng_t1_spear_militia mode=settled_land item=0x02B1E170","slot_name":null},{"type":"recruit_unit","ok":true,"message":"queued unit=mk_eng_t1_spear_militia mode=settled_land item=0x4A3BDEB0","slot_name":null},{"type":"recruit_unit","ok":true,"message":"queued unit=mk_eng_t1_spear_militia mode=settled_land item=0x4FED1A18","slot_name":null}],"diplomacy_updates":[{"target":"mk_fact_france","actions":["peace","payments"],"offer_gold":1000,"demand_gold":0,"accepted":false,"rejected_by_target":true,"unavailable":false}],"changed_armies":[{"cqi":646,"force_cqi":310,"name":"Gilbert","x":143,"y":434,"stance":"MUSTER","movement_remaining_pct":0,"can_move":false,"max_units":20,"unit_count":1,"avg_strength_pct":100.0,"role_summary":{"cavalry":1},"tier_summary":{"t1":1},"army_value":1462,"avg_unit_cost":1462,"men":80,"units":[{"idx":0,"key":"mk_eng_t1_king_bodyguard","pct":100.0,"cmd":true}],"can_restore_move_via_default":true,"upkeep":438,"region_key":"att_reg_aquitania_burdigala","region_name":"Bordeaux","recruit_options":[{"unit_key":"mk_eng_t1_levy_billmen","cost":237,"create_time":1,"upkeep_cost":79,"needs_muster":false},{"unit_key":"mk_eng_t1_spear_militia","cost":339,"create_time":1,"upkeep_cost":113,"needs_muster":false},{"unit_key":"mk_eng_t1_longbowmen","cost":684,"create_time":2,"upkeep_cost":228,"needs_muster":false}]}]}

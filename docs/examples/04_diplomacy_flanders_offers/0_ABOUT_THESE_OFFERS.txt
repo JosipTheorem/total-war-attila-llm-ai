@@ -1,0 +1,13 @@
+==============================================================================
+Diplomacy: three real offers to Flanders (an LLM faction)
+==============================================================================
+Campaign: MK 1212 AD (real game, 28 Nov 2026) · faction mk_fact_flanders (County of Flanders)
+Attila-controlled factions proposed deals to Flanders. The DLL caught each offer, and the model decided:
+  1) France → non-aggression pact, no gold        → declined (France is hostile)
+  2) England → non-aggression pact, no gold       → declined (no urgent need)
+  3) England → non-aggression pact + 1000 gold    → ACCEPTED (gold + secure flank)
+
+Files: INPUT (the prompt) → OUTPUT (the decision), once per offer;
+the last file shows offers answered by rules without any AI call.
+==============================================================================
+

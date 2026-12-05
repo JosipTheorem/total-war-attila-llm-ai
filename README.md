@@ -1,62 +1,163 @@
 # Total War: ATTILA LLM AI
 
-Let LLMs (`agy`, `codex`, `claude`, or free local models via `ollama`) take over rival factions in **Total War: ATTILA** — and negotiate with their rulers in-game using **`F9`**.
+Let AI models play rival factions in **Total War: ATTILA**. They plan their turns, move armies, build, recruit and make deals, and you can talk to their rulers in-game with **`F9`**.
+
+Works with Codex (`codex`), Claude Code (`claude`) and Antigravity (`agy`) using your existing login, or with free local models through **Ollama**.
+
+<!-- Screenshot / GIF goes here, e.g.:
+![Launcher and the F9 Diplomatic Court](docs/images/screenshot.png)
+-->
+
+> **Unofficial fan project.** Not affiliated with or endorsed by Creative Assembly or SEGA. *Total War* and *Total War: ATTILA* are trademarks of their respective owners. This project contains no game files.
 
 ---
 
 ## Features
 
-- **Real Campaign AI:** Plans army movements, sieges, recruitment, construction, and diplomacy based on live map state, memory, and personality prompts.
-- **In-Game Diplomacy Overlay (`F9`):** Chat directly with AI-controlled rulers while playing — without alt-tabbing out of Attila.
-- **Works With Mods & Vanilla:** Includes an MK 1212 AD preset plus **Attach to Running Game** for Vanilla ATTILA, DLCs, Dawnless Days (LotR), and custom mods.
-- **No Separate API Keys:** Uses your existing local **Antigravity (`agy`)**, **Codex (`codex`)**, or **Claude Code (`claude`)** login — or free models running on your own PC through **Ollama** — on pure Python 3.11+ stdlib + Tkinter.
+- **AI that plays the campaign:** each AI faction reads the live map, remembers past turns, follows a personality and gives real orders: armies, sieges, buildings, recruitment, diplomacy.
+- **In-game diplomacy (`F9`):** write to an AI ruler while you play and get an in-character reply.
+- **Your choice of AI per faction:** cloud models through the official apps you already use, or free local models via Ollama.
+- **Mods and vanilla:** an MK 1212 AD preset, plus **Attach to Running Game** for vanilla ATTILA, DLCs, Dawnless Days and other mods.
+- **Safe by design:** your mods, saves and game files are never overwritten, and a full uninstaller removes everything again.
+
+---
+
+## Explore
+
+- 🗺️ **[How it works — interactive map](docs/humans/HOW_IT_WORKS.html):** click any part of the system to look under the hood, or step through one AI turn. *(Download the file and open it in your browser; GitHub only shows HTML as source code.)*
+- 📜 **[Real examples](docs/examples/README.txt):** the exact prompts the AI received and what it answered, from real campaigns: full turns step by step (Codex, Claude Code, Antigravity), diplomacy decisions and a strategic review.
+- 📘 **Player guides:** [Getting Started](docs/humans/GETTING_STARTED.md) · [User Guide](docs/humans/USER_GUIDE.md) · [FAQ](docs/humans/FAQ.md)
+
+---
+
+## Requirements
+
+- **Windows 10 or 11 (64-bit)**
+- **Total War: ATTILA** on Steam
+- **One AI option:**
+  - **Codex**, **Claude Code** or **Antigravity** installed and signed in, **or**
+  - **Ollama** running with a downloaded model (free, runs on your own PC; a GPU is strongly recommended)
+- Running from source instead of the release? You need **Python 3.11+** (no extra packages).
 
 ---
 
 ## Quick Start
 
-1. **Download & Unzip** the release (or run from source via `python -m campaign_data.launcher.app`).
-2. **Launch:** Double-click **`ATTILA LLM AI.exe`** (no Python installation needed in the release build).
-3. **Install Bridge:** With Attila closed, click **Fix / Install Bridge** once (auto-installs bundled **TWASE** + campaign bridge scripts).
-4. **Play:** Pick **1–5 rival factions** and click **Play (Launch Attila)** or **Attach to Running Game**.
+1. **Download** the latest release zip and unzip it anywhere.
+2. **Launch** `ATTILA LLM AI.exe` (no Python needed).
+3. **Install the bridge:** with Attila closed, click **Fix / Install Bridge** once. This also installs the TWASE script loader if you don't have it.
+4. **Play:** pick the rival factions the AI should control (1–5 recommended), then click **Play (Launch Attila)** or, if Attila is already open, **Attach to Running Game**.
+---
+
+## Safety & Privacy
+
+- **Game hook:** the bridge includes a small native helper (`state_writer.dll`, built from the open source in `state_writer/native/`). It runs inside the game process to read diplomacy offers and trade checks, so **antivirus software may flag it**. It checks the exact game version before enabling anything and never connects to the internet.
+- **Your data:** each turn, a summary of the campaign state is sent to the AI provider you chose for that faction. With **Ollama**, everything stays on your PC.
+- **Single-player only:** made for single-player campaigns; not designed or tested for multiplayer.
+- **AI provider terms:** you are responsible for following your AI provider's terms of use. Automatic AI turns use your own plan's quota or usage limits.
 
 ---
 
-## Documentation
+## Known Limitations
 
-- **For Players:** [Getting Started](docs/humans/GETTING_STARTED.md) · [User Guide](docs/humans/USER_GUIDE.md) · [FAQ](docs/humans/FAQ.md) · [How It Works (interactive map)](docs/humans/HOW_IT_WORKS.html)
-- **For Developers & Agents:** [AGENTS.md](AGENTS.md) · [Architecture](docs/agents/architecture.md) · [Live Testing Guide](docs/agents/HOW_TO_RUN_LIVE_TESTS.md) · [Experiment Log](docs/agents/experiment-log.md)
+- **Ollama support is new.** It has been tested with real turn prompts outside the game, but not yet in a full in-game campaign.
+- **Speed:** every AI faction thinks during the AI turns, so more factions means longer waits. 1–5 factions are recommended for comfortable play (the hard limit is 100).
+- **Windows only.**
 
-### Developer Quick Commands
+---
+
+## Speed, Tokens & Quota (measured)
+
+Measured in real test campaigns (Nov–Dec 2026) on one Windows PC. Your numbers will differ with the model, thinking level, map size, number of AI factions and your hardware.
+
+**Turn times**
+
+| | Typical |
+|---|---|
+| End Turn with Attila's own AI only (no LLM factions) | ~45 s |
+| End Turn with 2 LLM factions | ~95–120 s |
+| End Turn with 3–4 LLM factions | ~130–145 s |
+| One LLM faction's turn, median (Claude Sonnet · Gemini via agy · GPT-6.1 Terra · GPT-6.1 Sol, all medium/low thinking) | ~10 s · ~16 s · ~26 s · ~34 s |
+| Local model via Ollama (qwen3.5 9B, thinking `none`, RTX 5070), per model call | ~10–20 s (measured outside the game) |
+| Strategic review (every 3 turns) | ~20–55 s, runs in the background during **your** turn |
+
+**Added latency:** LLM factions take their turns one after another, so each one adds its turn time to your End Turn wait. About 70–90% of that is the model thinking; the rest (median ~3–6 s per faction turn) is reading the game state and carrying out the orders.
+
+**Tokens per LLM faction turn** (counted with agy, the only app that reports tokens; the other apps get the same prompts)
+
+- **Step 1:** ~16k input + ~2k output tokens (the full briefing, ~38k characters).
+- **Steps 2–3** (only when something worth a second look happened, about half of all turns): ~3k new input tokens each (the rest is read from cache) + ~2.5k output.
+- **Whole faction turn:** median ~19k tokens; up to ~60k when all 3 steps run.
+- **Model calls:** 1.1–1.8 per faction turn on average, plus one strategic review call per faction every 3 turns.
+
+**Rough estimate:** 5 LLM factions × 10 game turns ≈ 50 faction turns ≈ 80–90 model calls + ~17 strategic reviews ≈ **~1–1.2M tokens**. This is an estimate built from the per-turn numbers above; the strategic reviews' token counts were not measured.
+
+**Quota in practice** (on the subscriptions used for testing; limits depend on your plan):
+
+- Codex reached its 5-hour limit after roughly 70–220 faction turns, depending on the model and thinking level.
+- Claude reached its 5-hour limit after about 20–35 faction turns with Opus/Sonnet, and much sooner in `council` mode.
+- When a limit is hit, the turn falls back safely to Attila's own AI and the campaign continues.
+- To stretch a quota: use fewer LLM factions, low/medium thinking, **Re-plans per turn** 1–2, `auto` instead of `council`, or free local models via Ollama.
+
+---
+
+## For Developers
+
+- [AGENTS.md](AGENTS.md) · [Architecture](docs/agents/architecture.md) · [Live Testing Guide](docs/agents/HOW_TO_RUN_LIVE_TESTS.md) · [Experiment Log](docs/agents/experiment-log.md)
+
+### Project layout
+
+```text
+attila_llm_ai.py          App entry point (launcher, worker, chat, uninstall modes)
+app_paths.py              Where files live in source vs. the bundled .exe
+build_release.py          Builds the standalone .exe and release zip
+
+campaign_data/launcher/   Desktop app: window, profiles, session worker, F9 overlay, uninstaller
+ai_agent/
+  faction_ai/             The AI brain: turn watcher, briefing, planner, order checker, memory
+  agy_agent/ codex_agent/ claude_agent/   Wrappers for the official AI apps
+  ollama_agent/           Client for local models via Ollama
+  model_catalog.py        Finds which models each AI app offers
+state_reader/             Lua script inside Attila that writes the campaign snapshot
+state_writer/             Lua script + native DLL inside Attila that carry out orders; installer
+game_controler/           Launching Attila and safely ending turns
+tests/                    Offline tests (python -m unittest discover -s tests)
+docs/humans/              Player guides and the interactive map
+docs/examples/            Real prompts and model replies from a campaign
+docs/agents/              Technical docs: architecture, live testing, experiment log
+```
+
+How these parts talk to each other is shown in the [interactive map](docs/humans/HOW_IT_WORKS.html).
 
 ```powershell
-# Run offline unit + Lupa Lua tests
+# Run from source
+python -m campaign_data.launcher.app
+
+# Run offline unit + Lua tests
 python -m unittest discover -s tests -v
 
-# Sync state_writer + state_reader Lua scripts and DLL after edits
+# Sync the Lua scripts and DLL into Attila after edits
 python state_writer/install.py --install --with-state-reader
 ```
 
----
-
-## Building the Standalone `.exe`
+### Building the standalone `.exe`
 
 ```powershell
-python build_release.py --version 1.1.0
+python build_release.py --version 1.0.0
 ```
 
-This creates `release\ATTILA_LLM_AI_v1.1.0.zip` (send this to others) and the app folder `dist\ATTILA LLM AI\`. PyInstaller bundles a private copy of the Python interpreter, the standard library and Tkinter into the app folder, so players need no Python install (and no Docker). See `BUILD_COMMANDS.txt` for flags and one-time setup.
+This creates `release\ATTILA_LLM_AI_v1.0.0.zip` (the file to share) and the app folder `dist\ATTILA LLM AI\`. PyInstaller bundles a private copy of the Python interpreter, the standard library and Tkinter, so players need no Python install (and no Docker). See `BUILD_COMMANDS.txt` for flags and one-time setup.
 
-### Limits
+Limits of the bundled build:
 
 - **Windows x64 only.** A Windows build doesn't run on Mac or Linux.
 - **Python version is fixed.** The bundle contains the exact Python you built with. A newer Python means rebuilding.
 - **Size:** tens of MB, because the interpreter, standard library and Tcl/Tk are included.
-- **Antivirus:** PyInstaller exes sometimes get flagged because malware uses the same packer. Code-signing the exe reduces that.
-- **AI apps aren't bundled.** Users still need their own logged-in `agy`/`codex`/`claude` or a running Ollama. The app only finds and calls them.
+- **Antivirus:** PyInstaller exes are sometimes flagged because malware uses the same packer. Code-signing the exe reduces that.
+- **AI apps aren't bundled.** Users still need their own signed-in `agy`/`codex`/`claude` or a running Ollama. The app only finds and calls them.
 
 ---
 
 ## Credits
 
-Built on **TWASE** ([`rfuzzo/TWASE`](https://github.com/rfuzzo/TWASE), MIT License) and *Total War: ATTILA*'s campaign Lua scripting system.
+Built on **TWASE** ([`rfuzzo/TWASE`](https://github.com/rfuzzo/TWASE), MIT License) and *Total War: ATTILA*'s campaign Lua scripting system. See `THIRD_PARTY_NOTICES.txt`.

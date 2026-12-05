@@ -1,0 +1,11 @@
+==============================================================================
+mk_fact_england · turn 2 · codex
+==============================================================================
+Campaign: MK 1212 AD (real game, 2 Dec 2026) · faction mk_fact_england · turn 2
+AI: codex / gpt-6.1-terra / thinking medium
+Model steps this turn: 3  (max 3; steps 2-3 only happen when something worth a second look occurred)
+Turn held for: 38.7 s  ·  memory saved: True
+
+Read the files in order: INPUT (prompt) → OUTPUT (model reply) → CHECKED & RESULTS, once per step.
+==============================================================================
+

@@ -1,0 +1,11 @@
+==============================================================================
+Strategic review: Flanders, turn 42 → plan for turns 43-45
+==============================================================================
+Campaign: MK 1212 AD (real game, 28 Nov 2026) · faction mk_fact_flanders (County of Flanders)
+AI: agy (schedule: agy / gemini-4-hydrogen-low / thinking low)
+Every 3 turns (or after a shock such as losing an army) the faction steps back and sets
+a concrete plan: a focus, a role for every army, diplomacy moves and economy priorities.
+
+Files: 1_INPUT_prompt (what the model saw) → 2_OUTPUT_strategic_plan (what it decided).
+==============================================================================
+

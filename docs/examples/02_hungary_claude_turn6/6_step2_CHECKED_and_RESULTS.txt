@@ -1,0 +1,26 @@
+==============================================================================
+STEP 2 — CHECKED & CARRIED OUT: what happened to those orders
+==============================================================================
+Campaign: MK 1212 AD (real game, 2 Dec 2026) · faction mk_fact_hungary · turn 6
+Accepted orders were sent to Attila; rejected ones never reached the game.
+Game reports are summarised to one line per action (the raw receipts are very long).
+==============================================================================
+
+ORDER CHECK: 1 accepted, 0 rejected
+
+  ACCEPTED  {"type": "move_army", "cqi": 191, "x": 464, "y": 460, "reason": ""}
+
+WHAT THE GAME REPORTED BACK (one line per game action):
+  [ok] = done   [no] = not done or declined by the other side (see message)   [queued] = runs later this turn
+  [ok] move_to — queued=false ret=nil
+  [queued] disable_movement_for_character-1796235276-d51f00cb
+  [queued] enable_movement_for_character-1796235276-58de4773
+
+OUTCOMES SEEN AFTER THE STEP:
+  Deals: none
+  Movement: 
+    {"cqi": 191, "requested_xy": [464, 460], "dispatched_xy": [[464, 460]], "from_xy": [461, 462], "to_xy": [464, 457], "inside_settlement": false, "movement_before_pct": 100, "movement_left_pct": 100, "movement_used_pct_points": 0, "writer_acknowledged": true, "status": "moved", "movement_per_turn": 31
+  Combat: none
+
+FOLLOW-UP TRIGGERS: none
+→ no further step this turn.

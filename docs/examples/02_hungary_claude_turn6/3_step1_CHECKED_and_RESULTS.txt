@@ -1,0 +1,33 @@
+==============================================================================
+STEP 1 — CHECKED & CARRIED OUT: what happened to those orders
+==============================================================================
+Campaign: MK 1212 AD (real game, 2 Dec 2026) · faction mk_fact_hungary · turn 6
+Accepted orders were sent to Attila; rejected ones never reached the game.
+Game reports are summarised to one line per action (the raw receipts are very long).
+==============================================================================
+
+ORDER CHECK: 5 accepted, 0 rejected
+
+  ACCEPTED  {"type": "propose_deal", "target_faction_key": "mk_fact_halych", "actions": ["trade_agreement"], "offer_gold": 0, "demand_gold": 0, "is_human_target": false, "reason": ""}
+  ACCEPTED  {"type": "set_stance", "cqi": 193, "stance": "DEFAULT", "stance_key": "MILITARY_FORCE_ACTIVE_STANCE_TYPE_DEFAULT", "reason": ""}
+  ACCEPTED  {"type": "move_army", "cqi": 193, "x": 491, "y": 471, "reason": ""}
+  ACCEPTED  {"type": "move_army", "cqi": 191, "x": 465, "y": 460, "reason": "", "target_region_key": "att_reg_dacia_apulum", "join_settlement": true}
+  ACCEPTED  {"type": "hold", "cqi": 187, "is_besieging": false, "reason": ""}
+
+WHAT THE GAME REPORTED BACK (one line per game action):
+  [ok] = done   [no] = not done or declined by the other side (see message)   [queued] = runs later this turn
+  [ok] force_character_force_into_stance — stance=MILITARY_FORCE_ACTIVE_STANCE_TYPE_DEFAULT ap_restored=true
+  [ok] move_to — queued=false ret=nil
+  [ok] join_garrison — settlement=settlement:att_reg_dacia_apulum ret=nil
+  [ok] propose_deal — ai_evaluated outcome=1 accepted=true actions=trade_agreement
+
+OUTCOMES SEEN AFTER THE STEP:
+  Deals: 
+    {"target": "mk_fact_halych", "actions": ["trade_agreement"], "offer_gold": 0, "demand_gold": 0, "accepted": true, "rejected_by_target": false, "unavailable": false, "dispatched_to_human": false}
+  Movement: 
+    {"cqi": 193, "requested_xy": [491, 471], "dispatched_xy": [[491, 471]], "from_xy": [465, 460], "to_xy": [491, 471], "inside_settlement": false, "movement_before_pct": 100, "movement_left_pct": 0, "movement_used_pct_points": 100, "writer_acknowledged": true, "status": "arrived", "movement_per_turn": 
+    {"cqi": 191, "requested_xy": [465, 460], "dispatched_xy": [], "from_xy": [461, 462], "to_xy": [461, 462], "inside_settlement": false, "movement_before_pct": 100, "movement_left_pct": 100, "movement_used_pct_points": 0, "writer_acknowledged": true, "status": "settlement_not_entered", "target_region_k
+  Combat: none
+
+FOLLOW-UP TRIGGERS: stuck_move
+→ the model gets another step (see the next files).

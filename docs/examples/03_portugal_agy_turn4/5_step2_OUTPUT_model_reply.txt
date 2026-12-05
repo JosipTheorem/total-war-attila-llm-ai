@@ -1,0 +1,13 @@
+==============================================================================
+STEP 2 — OUTPUT: what the model answered
+==============================================================================
+Campaign: MK 1212 AD (real game, 2 Dec 2026) · faction mk_fact_portugal · turn 4
+AI: agy / gemini-4-hydrogen-low / thinking low
+Model time: 2.3 s
+The model's JSON reply as received and parsed (pretty-printed; content unchanged).
+==============================================================================
+
+{
+  "thought_summary": "Afonso and Paio have both used their movement staging outside Granada; no further orders are needed this turn.",
+  "orders": []
+}

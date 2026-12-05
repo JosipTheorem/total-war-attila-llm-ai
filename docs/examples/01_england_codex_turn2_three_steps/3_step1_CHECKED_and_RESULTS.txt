@@ -1,0 +1,47 @@
+==============================================================================
+STEP 1 — CHECKED & CARRIED OUT: what happened to those orders
+==============================================================================
+Campaign: MK 1212 AD (real game, 2 Dec 2026) · faction mk_fact_england · turn 2
+Accepted orders were sent to Attila; rejected ones never reached the game.
+Game reports are summarised to one line per action (the raw receipts are very long).
+==============================================================================
+
+ORDER CHECK: 9 accepted, 0 rejected
+
+  ACCEPTED  {"type": "offer_peace", "target_faction_key": "mk_fact_france", "is_human_target": false, "reason": ""}
+  ACCEPTED  {"type": "offer_peace", "target_faction_key": "mk_fact_burgundy", "is_human_target": false, "reason": ""}
+  ACCEPTED  {"type": "propose_deal", "target_faction_key": "mk_fact_ireland", "actions": ["trade_agreement"], "offer_gold": 0, "demand_gold": 0, "is_human_target": false, "reason": ""}
+  ACCEPTED  {"type": "propose_deal", "target_faction_key": "mk_fact_sweden", "actions": ["trade_agreement"], "offer_gold": 0, "demand_gold": 0, "is_human_target": false, "reason": ""}
+  ACCEPTED  {"type": "propose_deal", "target_faction_key": "mk_fact_pisa", "actions": ["trade_agreement"], "offer_gold": 0, "demand_gold": 0, "is_human_target": false, "reason": ""}
+  ACCEPTED  {"type": "propose_deal", "target_faction_key": "mk_fact_denmark", "actions": ["non_aggression_pact"], "offer_gold": 0, "demand_gold": 0, "is_human_target": false, "reason": ""}
+  ACCEPTED  {"type": "set_stance", "cqi": 55, "stance": "SET_CAMP", "stance_key": "MILITARY_FORCE_ACTIVE_STANCE_TYPE_SET_CAMP", "reason": ""}
+  ACCEPTED  {"type": "set_stance", "cqi": 57, "stance": "SET_CAMP", "stance_key": "MILITARY_FORCE_ACTIVE_STANCE_TYPE_SET_CAMP", "reason": ""}
+  ACCEPTED  {"type": "raise_army", "region_key": "att_reg_aquitania_burdigala", "candidate_cqi": null, "candidate_index": 0, "cost": 0, "reason": ""}
+
+WHAT THE GAME REPORTED BACK (one line per game action):
+  [ok] = done   [no] = not done or declined by the other side (see message)   [queued] = runs later this turn
+  [ok] force_character_force_into_stance — stance=MILITARY_FORCE_ACTIVE_STANCE_TYPE_SET_CAMP
+  [ok] force_character_force_into_stance — stance=MILITARY_FORCE_ACTIVE_STANCE_TYPE_SET_CAMP
+  [ok] raise_army — raised force_cqi=310 cqi=646 cost=0
+  [no] propose_deal — ai_evaluated outcome=2 accepted=false actions=peace
+  [no] propose_deal — ai_evaluated outcome=2 accepted=false actions=peace
+  [no] propose_deal — ai_evaluated outcome=2 accepted=false actions=trade_agreement
+  [no] propose_deal — ai_evaluated outcome=2 accepted=false actions=trade_agreement
+  [no] propose_deal — ai_evaluated outcome=2 accepted=false actions=trade_agreement
+  [no] propose_deal — ai_evaluated outcome=2 accepted=false actions=non_aggression_pact
+  [queued] disable_movement_for_character-1796234881-cbbdbf6a
+  [queued] enable_movement_for_character-1796234881-1047c0e2
+
+OUTCOMES SEEN AFTER THE STEP:
+  Deals: 
+    {"target": "mk_fact_france", "actions": ["peace"], "offer_gold": 0, "demand_gold": 0, "accepted": false, "rejected_by_target": true, "unavailable": false, "dispatched_to_human": false}
+    {"target": "mk_fact_burgundy", "actions": ["peace"], "offer_gold": 0, "demand_gold": 0, "accepted": false, "rejected_by_target": true, "unavailable": false, "dispatched_to_human": false}
+    {"target": "mk_fact_ireland", "actions": ["trade_agreement"], "offer_gold": 0, "demand_gold": 0, "accepted": false, "rejected_by_target": true, "unavailable": false, "dispatched_to_human": false}
+    {"target": "mk_fact_sweden", "actions": ["trade_agreement"], "offer_gold": 0, "demand_gold": 0, "accepted": false, "rejected_by_target": true, "unavailable": false, "dispatched_to_human": false}
+    {"target": "mk_fact_pisa", "actions": ["trade_agreement"], "offer_gold": 0, "demand_gold": 0, "accepted": false, "rejected_by_target": true, "unavailable": false, "dispatched_to_human": false}
+    {"target": "mk_fact_denmark", "actions": ["non_aggression_pact"], "offer_gold": 0, "demand_gold": 0, "accepted": false, "rejected_by_target": true, "unavailable": false, "dispatched_to_human": false}
+  Movement: none
+  Combat: none
+
+FOLLOW-UP TRIGGERS: deal_followup, army_raised
+→ the model gets another step (see the next files).
