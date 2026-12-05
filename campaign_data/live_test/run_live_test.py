@@ -16,6 +16,8 @@ Examples:
   python campaign_data/live_test/run_live_test.py --world vanilla --fresh --turns 5
   python campaign_data/live_test/run_live_test.py --world vanilla --restore-latest --turns 5
   python campaign_data/live_test/run_live_test.py --world mk1212 --fresh --turns 2 --agent ollama --model qwen3.5:9b --thinking none
+  # Baseline: same procedure, Attila's own AI plays everything; --factions are only tracked in snapshots
+  python campaign_data/live_test/run_live_test.py --world vanilla --native --label wre_native --factions att_fact_western_roman_empire --fresh --turns 5
 
 Outputs (campaign_data/live_test/runs/<label>/):
   turn_logs.jsonl       one row per faction turn: plan summary, accepted/rejected orders, receipts, errors
@@ -119,6 +121,10 @@ class Plan:
     pre_plan: bool
     timeout: float
     end_turn_timeout: float
+    native: bool = False
+    imperial_mode: str | None = None
+    directed_movement: bool = True
+    export_final_save: str | None = None
     problems: list[str] = field(default_factory=list)
 
 
@@ -158,7 +164,8 @@ def build_plan(args: argparse.Namespace, *, save_dir: Path | None = None, game_r
         prompt_file=prompt_file, used_mods=args.used_mods or preset.used_mods, game_root=game_root,
         run_dir=run_dir, turns=args.turns, target_turn=args.target_turn, fresh=args.fresh,
         max_steps=args.max_steps, pre_plan=args.pre_plan, timeout=args.timeout,
-        end_turn_timeout=args.end_turn_timeout,
+        end_turn_timeout=args.end_turn_timeout, native=args.native, imperial_mode=args.imperial_mode,
+        directed_movement=not args.no_directed_movement, export_final_save=args.export_final_save,
     )
     if not (game_root / "Attila.exe").is_file():
         plan.problems.append(f"Attila.exe not found in {game_root}")
@@ -166,10 +173,13 @@ def build_plan(args: argparse.Namespace, *, save_dir: Path | None = None, game_r
         plan.problems.append(f"Base save not found: {base_save} (copy a save there or pass --base-save)")
     if not prompt_file.is_file():
         plan.problems.append(f"Personality prompt not found: {prompt_file}")
-    if ai.agent not in config.AGENTS:
+    if not plan.native and ai.agent not in config.AGENTS:
         plan.problems.append(f"Unknown --agent {ai.agent!r} (choose one of {', '.join(config.AGENTS)})")
-    if ai.agent == "ollama" and not ai.model:
+    if not plan.native and ai.agent == "ollama" and not ai.model:
         plan.problems.append("--agent ollama needs --model (an installed Ollama model)")
+    if plan.export_final_save and (not plan.export_final_save.lower().endswith(".save")
+                                   or Path(plan.export_final_save).name != plan.export_final_save):
+        plan.problems.append("--export-final-save must be a plain file name ending in .save")
     if plan.player_faction in factions:
         plan.problems.append(f"The observer {plan.player_faction} cannot also be an LLM faction")
     if not factions:
@@ -185,9 +195,13 @@ def _describe(plan: Plan) -> str:
         f"game_root={plan.game_root}",
         f"source save={plan.source_save.name} -> disposable {plan.disposable_save.name}",
         f"observer (kept at peace)={plan.player_faction}",
-        f"LLM factions={', '.join(plan.factions)}",
-        f"AI={plan.ai.agent} / {plan.ai.model or 'CLI default'} / {plan.ai.thinking or 'CLI default'} "
-        f"| re-plans per turn={plan.max_steps} | pre-plan={plan.pre_plan}",
+        (f"NATIVE BASELINE: Attila's own AI plays every faction; tracked factions={', '.join(plan.factions)}"
+         if plan.native else f"LLM factions={', '.join(plan.factions)}"),
+        ("AI=none (native baseline)" if plan.native else
+         f"AI={plan.ai.agent} / {plan.ai.model or 'CLI default'} / {plan.ai.thinking or 'CLI default'} "
+         f"| re-plans per turn={plan.max_steps} | pre-plan={plan.pre_plan} "
+         f"| imperial mode={plan.imperial_mode or config.IMPERIAL_MODE} | movement goals={plan.directed_movement}"),
+        f"export final save={plan.export_final_save or 'no'}",
         f"personality={plan.prompt_file.name} | used_mods={plan.used_mods}",
         f"output={plan.run_dir}",
     ]
@@ -350,6 +364,23 @@ def _save_snapshot(state: dict[str, Any], factions: tuple[str, ...], snapshots_d
     return out
 
 
+def _export_final_save(plan: Plan, checkpoints_dir: Path, save_dir: Path) -> str | None:
+    """Copy the latest checkpoint into Attila's save folder so it can be opened in the game.
+
+    Never overwrites a save that already exists: a time suffix is added instead.
+    """
+    latest = _latest_checkpoint(checkpoints_dir)
+    if latest is None or not plan.export_final_save:
+        _log(plan.label, "No checkpoint to export yet.")
+        return None
+    target = save_dir / plan.export_final_save
+    if target.exists():
+        target = save_dir / f"{target.stem}_{time.strftime('%Y%m%d_%H%M%S')}.save"
+    shutil.copy2(latest, target)
+    _log(plan.label, f"Exported {latest.name} -> {target} (open it in Attila to compare by hand).")
+    return str(target)
+
+
 def run(plan: Plan, *, kill_running: bool) -> int:
     label = plan.label
     run_dir = plan.run_dir
@@ -473,6 +504,8 @@ def run(plan: Plan, *, kill_running: bool) -> int:
                     ai_settings_by_faction=ai_map, chat_dir=chat_dir, max_steps=plan.max_steps,
                     auto_diplomacy="decline", auto_battle="autoresolve", continue_on_error=True,
                     timeout=plan.timeout, parallel_fanout=plan.pre_plan, turn_planning="current",
+                    imperial_mode=plan.imperial_mode, directed_movement=plan.directed_movement,
+                    include_faction_lore=config.INCLUDE_FACTION_LORE,
                     on_turn_fn=on_turn, on_event_fn=on_event, on_audit_fn=on_audit, stop_event=watcher_stop,
                 )
             except Exception as exc:  # noqa: BLE001
@@ -480,11 +513,14 @@ def run(plan: Plan, *, kill_running: bool) -> int:
                 _log(label, f"WATCHER EXCEPTION: {exc!r}\n{traceback.format_exc()}")
                 first_armed.set()
 
-        w_thread = threading.Thread(target=watcher, daemon=True)
-        w_thread.start()
-        if not first_armed.wait(timeout=120.0):
-            raise RuntimeError("Timed out waiting for the watcher to arm its turn holds")
-        _log(label, f"Watcher armed for {list(plan.factions)}.")
+        if plan.native:
+            _log(label, "Native baseline: no watcher, Attila's own AI plays every faction.")
+        else:
+            w_thread = threading.Thread(target=watcher, daemon=True)
+            w_thread.start()
+            if not first_armed.wait(timeout=120.0):
+                raise RuntimeError("Timed out waiting for the watcher to arm its turn holds")
+            _log(label, f"Watcher armed for {list(plan.factions)}.")
 
         current_turn = start_turn
         end_turn_timings: list[dict[str, Any]] = []
@@ -553,9 +589,12 @@ def run(plan: Plan, *, kill_running: bool) -> int:
                 shutil.copy2(auto_save, ckpt)
                 _log(label, f"Saved checkpoint {ckpt.name}.")
 
+        exported = _export_final_save(plan, checkpoints_dir, save_dir) if plan.export_final_save else None
         held = [float(r["held_seconds"]) for r in turns_logged if r.get("held_seconds") is not None]
         summary = {
-            "label": label, "world": plan.world, "watch_id": watch_id,
+            "label": label, "world": plan.world, "watch_id": watch_id, "native": plan.native,
+            "imperial_mode": plan.imperial_mode, "directed_movement": plan.directed_movement,
+            "exported_save": exported,
             "ai": {"agent": plan.ai.agent, "model": plan.ai.model, "thinking": plan.ai.thinking},
             "factions": list(plan.factions), "start_turn": start_turn, "end_turn": current_turn,
             "end_turns_completed": sum(1 for e in end_turn_timings if e["status"] == "completed"),
@@ -604,6 +643,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--pre-plan", action="store_true", help="Pre-plan while other factions play (more tokens).")
     p.add_argument("--timeout", type=float, default=180.0, help="Per model call timeout in seconds.")
     p.add_argument("--end-turn-timeout", type=float, default=900.0, help="Per End Turn timeout in seconds.")
+    p.add_argument("--native", action="store_true",
+                   help="Baseline: Attila's own AI plays everything (no LLM); --factions are only tracked in snapshots.")
+    p.add_argument("--imperial-mode", choices=("auto", "full", "hybrid", "council"),
+                   help=f"Large-empire mode for LLM factions (default: config, {config.IMPERIAL_MODE}).")
+    p.add_argument("--no-directed-movement", action="store_true",
+                   help="Turn off multi-turn army movement goals (on by default, like the app).")
+    p.add_argument("--export-final-save", metavar="NAME.save",
+                   help="After the block, copy the latest checkpoint into Attila's save folder under this name.")
     p.add_argument("--kill-running", action="store_true", help="Close an already running Attila instead of refusing.")
     p.add_argument("--dry-run", action="store_true", help="Only show the plan and problems; launch nothing.")
     return p.parse_args(argv)

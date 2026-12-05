@@ -1224,13 +1224,25 @@ class PackagingAndPathsTests(unittest.TestCase):
             self.assertEqual(app_paths.bundle_root(), Path(r"C:\bundle\_internal").resolve())
             self.assertEqual(app_paths.worker_command(), [r"C:\bundle\ATTILA LLM AI.exe", "--worker"])
 
-    def test_vanilla_wre_codex_template_uses_only_wre_and_codex(self) -> None:
-        raw = app._profile_template("vanilla-wre-codex")
-        resolved = profiles.resolve_profile(raw)
-        self.assertTrue(resolved.allow_vanilla)
-        self.assertEqual([f.key for f in resolved.factions], ["att_fact_western_roman_empire"])
-        self.assertEqual(resolved.factions[0].ai.agent, "codex")
-        self.assertIsNone(resolved.player)
+    def test_builtin_vanilla_profiles_one_faction_one_app_each(self) -> None:
+        self.assertEqual(list(app.BUILTIN_PROFILES), ["vanilla-agy", "vanilla-codex", "vanilla-claude", "vanilla-ollama"])
+        self.assertEqual(app.DEFAULT_PROFILE, "vanilla-agy")
+        expected = {
+            "vanilla-agy": ("agy", "gemini-4-hydrogen-low", "low"),
+            "vanilla-codex": ("codex", "gpt-6.1-terra", "medium"),
+            "vanilla-claude": ("claude", "sonnet", "medium"),
+            "vanilla-ollama": ("ollama", "qwen3.5:9b-q4_K_M", "none"),
+        }
+        for name, ai in expected.items():
+            with self.subTest(name=name):
+                resolved = profiles.resolve_profile(app._profile_template(name))
+                self.assertEqual(resolved.name, name)
+                self.assertTrue(resolved.allow_vanilla)
+                self.assertIsNone(resolved.player)
+                self.assertEqual([f.key for f in resolved.factions], ["att_fact_western_roman_empire"])
+                f = resolved.factions[0]
+                self.assertEqual((f.ai.agent, f.ai.model, f.ai.thinking), ai)
+                self.assertEqual(f.prompt.name, app.config.UNIVERSAL_PROMPT_NAME)
 
     def test_perform_uninstall_removes_everything_and_only_owned_twase(self) -> None:
         import tkinter as tk

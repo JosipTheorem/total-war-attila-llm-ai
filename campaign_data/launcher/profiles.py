@@ -836,9 +836,9 @@ def save_mod_mismatch_warning(save_name: str | None, mod_family: str, profile_na
             f"but active used_mods.txt is {labels[mod_family]}. "
             "Launch may fail unless you switch mods first or use Attach."
         )
-    if profile_name in ("mk1212", "france-vs-england") and save_family in ("lotr", "vanilla"):
+    if profile_name == "mk1212" and save_family in ("lotr", "vanilla"):
         return f"Warning: '{save_name}' may not match profile '{profile_name}' (different factions)."
-    if profile_name == "vanilla-attila" and save_family in ("mk1212", "lotr"):
+    if profile_name.startswith("vanilla-") and save_family in ("mk1212", "lotr"):
         return f"Warning: '{save_name}' looks modded, but profile is Vanilla ATTILA."
     return None
 

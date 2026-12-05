@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import threading
 import time
 import unittest
@@ -123,12 +124,27 @@ class OllamaClientTests(unittest.TestCase):
         self.addCleanup(patcher.stop)
         oc._show.cache_clear()
         self.addCleanup(oc._show.cache_clear)
+        oc._resolved_base = None
+        self.addCleanup(setattr, oc, "_resolved_base", None)
 
     def test_base_url_normalisation(self) -> None:
         with mock.patch.object(config, "OLLAMA_HOST", None), mock.patch.dict("os.environ", {"OLLAMA_HOST": "0.0.0.0:11500"}):
             self.assertEqual(oc.base_url(), "http://127.0.0.1:11500")
         with mock.patch.object(config, "OLLAMA_HOST", None), mock.patch.dict("os.environ", {}, clear=True):
             self.assertEqual(oc.base_url(), "http://127.0.0.1:11434")
+
+    def test_falls_back_to_another_loopback_address(self) -> None:
+        port = self.fake.url.rsplit(":", 1)[1]
+        live = f"http://localhost:{port}"
+        with mock.patch.object(config, "OLLAMA_HOST", None), mock.patch.dict("os.environ"), \
+             mock.patch.object(oc, "_LOCAL_CANDIDATES", ("http://127.0.0.1:9", live)):
+            os.environ.pop("OLLAMA_HOST", None)  # keep the rest: Windows needs SYSTEMROOT to resolve "localhost"
+            self.assertIn("0.35.1", oc.find_ollama())
+            self.assertEqual(oc.base_url(), live)  # remembered for later calls
+            oc._resolved_base = None
+            with mock.patch.object(oc, "_LOCAL_CANDIDATES", ("http://127.0.0.1:9", "http://127.0.0.1:8")):
+                with self.assertRaisesRegex(RuntimeError, "tried .*127.0.0.1:9.*127.0.0.1:8.*Refresh models"):
+                    oc.find_ollama()
 
     def test_find_and_list_models_skip_embedding_models(self) -> None:
         self.assertIn("0.35.1", oc.find_ollama())

@@ -63,9 +63,24 @@ def _setting(name: str, default: Any) -> Any:
     return getattr(config, name, default)
 
 
+# Loopback addresses tried in order when no host is configured; the first that answers is remembered.
+_LOCAL_CANDIDATES = ("http://127.0.0.1:11434", "http://localhost:11434", "http://[::1]:11434")
+_resolved_base: str | None = None
+
+
+def _configured_host() -> str:
+    return str(_setting("OLLAMA_HOST", None) or os.environ.get("OLLAMA_HOST", "") or "").strip()
+
+
 def base_url() -> str:
-    """Ollama server URL: config.OLLAMA_HOST, else the OLLAMA_HOST env var, else localhost:11434."""
-    raw = str(_setting("OLLAMA_HOST", None) or os.environ.get("OLLAMA_HOST", "") or DEFAULT_HOST).strip()
+    """Ollama server URL: config.OLLAMA_HOST, else the OLLAMA_HOST env var, else the local address that answered."""
+    if not _configured_host() and _resolved_base:
+        return _resolved_base
+    return _normalize_url(_configured_host() or DEFAULT_HOST)
+
+
+def _normalize_url(raw: str) -> str:
+    raw = raw.strip()
     if "://" not in raw:
         raw = "http://" + raw
     parts = urllib.parse.urlsplit(raw)
@@ -79,21 +94,38 @@ def base_url() -> str:
 
 
 def _request(path: str, payload: dict[str, Any] | None = None, *, timeout: float = 10.0) -> Any:
-    url = base_url() + path
+    """Call the Ollama API. Without a configured host, other loopback addresses are tried when the first refuses."""
+    global _resolved_base
     data = None if payload is None else json.dumps(payload, ensure_ascii=False).encode("utf-8")
-    req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"},
-                                 method="GET" if data is None else "POST")
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return json.loads(resp.read().decode("utf-8") or "null")
-    except urllib.error.HTTPError as exc:
-        raise _http_error(exc, payload) from exc
-    except (urllib.error.URLError, ConnectionError, socket.timeout, TimeoutError) as exc:
-        raise _offline_error(exc) from exc
+    bases = [base_url()]
+    if not _configured_host():
+        bases += [c for c in _LOCAL_CANDIDATES if c not in bases]
+    last_exc: BaseException | None = None
+    for base in bases:
+        req = urllib.request.Request(base + path, data=data, headers={"Content-Type": "application/json"},
+                                     method="GET" if data is None else "POST")
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                result = json.loads(resp.read().decode("utf-8") or "null")
+        except urllib.error.HTTPError as exc:
+            raise _http_error(exc, payload) from exc
+        except (urllib.error.URLError, ConnectionError, socket.timeout, TimeoutError) as exc:
+            last_exc = exc
+            continue
+        if not _configured_host():
+            _resolved_base = base
+        return result
+    assert last_exc is not None
+    raise _offline_error(last_exc, tried=bases) from last_exc
 
 
-def _offline_error(exc: BaseException) -> RuntimeError:
-    return RuntimeError(f"Ollama is not reachable at {base_url()} ({exc}). Start the Ollama app and try again.")
+def _offline_error(exc: BaseException, *, tried: list[str] | None = None) -> RuntimeError:
+    where = ", ".join(tried) if tried else base_url()
+    return RuntimeError(
+        f"Ollama is not reachable (tried {where}: {exc}). Start the Ollama app and try again. "
+        "Check that its icon is in the system tray; if you started it after this launcher, click Refresh models; "
+        "if you changed OLLAMA_HOST, use the same address here."
+    )
 
 
 def _http_error(exc: urllib.error.HTTPError, payload: dict[str, Any] | None) -> RuntimeError:

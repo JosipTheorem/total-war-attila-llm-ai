@@ -19,7 +19,8 @@ Works with Codex (`codex`), Claude Code (`claude`) and Antigravity (`agy`) using
 - **AI that plays the campaign:** each AI faction reads the live map, remembers past turns, follows a personality and gives real orders: armies, sieges, buildings, recruitment, diplomacy.
 - **In-game diplomacy (`F9`):** write to an AI ruler while you play and get an in-character reply.
 - **Your choice of AI per faction:** cloud models through the official apps you already use, or free local models via Ollama.
-- **Mods and vanilla:** an MK 1212 AD preset, plus **Attach to Running Game** for vanilla ATTILA, DLCs, Dawnless Days and other mods.
+- **Ready-made starter profiles:** vanilla ATTILA with one AI faction (the Western Roman Empire), one profile per AI app: agy, Codex, Claude and Ollama. Save your own profiles with any factions and models.
+- **Mods and vanilla:** works with vanilla ATTILA, MK 1212 AD, DLCs, Dawnless Days and other mods (**Attach to Running Game** works with any mod).
 - **Safe by design:** your mods, saves and game files are never overwritten, and a full uninstaller removes everything again.
 
 ### What the AI controls (and what it doesn't)
@@ -45,7 +46,7 @@ During an LLM faction's turn, Attila's own AI still runs its normal phase for th
 ## Requirements
 
 - **Windows 10 or 11 (64-bit)**
-- **Total War: ATTILA** on Steam
+- **Total War: ATTILA** on Steam (the only version tested so far; the GOG and Epic versions are untested)
 - **One AI option:**
   - **Codex**, **Claude Code** or **Antigravity** installed and signed in, **or**
   - **Ollama** running with a downloaded model (free, runs on your own PC; a GPU is strongly recommended)
@@ -75,7 +76,7 @@ During an LLM faction's turn, Attila's own AI still runs its normal phase for th
 - **Ollama support is new.** It has been tested with real turn prompts outside the game, but not yet in a full in-game campaign.
 - **Partial control:** taxes, governors, edicts, research, agents and character skills stay with Attila's own AI (see [What the AI controls](#what-the-ai-controls-and-what-it-doesnt)).
 - **Speed:** every AI faction thinks during the AI turns, so more factions means longer waits. 1–5 factions are recommended for comfortable play (the hard limit is 100).
-- **Windows only.**
+- **Windows and the Steam version only.** It has only been tested with the Steam version of the game. The GOG and Epic versions have not been tested yet and may be refused by the game-version safety check.
 
 ---
 
@@ -205,3 +206,5 @@ Limits of the bundled build:
 ## Credits
 
 Built on **TWASE** ([`rfuzzo/TWASE`](https://github.com/rfuzzo/TWASE), MIT License) and *Total War: ATTILA*'s campaign Lua scripting system. See `THIRD_PARTY_NOTICES.txt`.
+
+**Built with AI assistance:** AI coding assistants (**Codex**, **Antigravity** and **Claude**) were used for coding, planning and writing documentation in this project.

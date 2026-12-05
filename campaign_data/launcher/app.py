@@ -346,20 +346,26 @@ class WorkerClient:
             self.commands.put_nowait(None)
 
 
-PROFILE_LABELS = {
-    "mk1212": "MK 1212 AD",
-    "france-vs-england": "France vs England (1v1)",
-    "vanilla-attila": "Vanilla ATTILA",
-    "vanilla-wre-codex": "Vanilla ATTILA · WRE (Codex)",
-    "custom": "Custom (Any Mod)",
+# Built-in starter profiles: vanilla ATTILA, one LLM faction (Western Roman Empire), one per AI app.
+# name -> (label, hint, (agent, model, thinking)). Users can save their own profiles next to these.
+BUILTIN_PROFILES: dict[str, tuple[str, str, tuple[str, str | None, str | None]]] = {
+    "vanilla-agy": ("Vanilla · agy (Gemini)",
+                    "Vanilla ATTILA · Western Roman Empire on agy / gemini-4-hydrogen-low (low thinking).",
+                    ("agy", "gemini-4-hydrogen-low", "low")),
+    "vanilla-codex": ("Vanilla · Codex",
+                      "Vanilla ATTILA · Western Roman Empire on codex / gpt-6.1-terra (medium thinking).",
+                      ("codex", "gpt-6.1-terra", "medium")),
+    "vanilla-claude": ("Vanilla · Claude",
+                       "Vanilla ATTILA · Western Roman Empire on claude / sonnet (medium thinking).",
+                       ("claude", "sonnet", "medium")),
+    "vanilla-ollama": ("Vanilla · Ollama (local)",
+                       "Vanilla ATTILA · Western Roman Empire on a free local model via Ollama (no thinking). "
+                       "Pick one of your installed models in Settings if this one is missing.",
+                       ("ollama", "qwen3.5:9b-q4_K_M", "none")),
 }
-PRESET_HINTS = {
-    "mk1212": "MK 1212 AD preset · 5 European courts watched automatically.",
-    "france-vs-england": "1v1 preset · You play France, LLM AI commands England.",
-    "vanilla-attila": "Vanilla Attila preset · Remove your own faction if playing WRE/ERE.",
-    "vanilla-wre-codex": "Vanilla Attila preset · Western Roman Empire only on Codex LLM.",
-    "custom": "Works with ANY mod (LOTR, Ancient Empires, etc.): open game -> Scan Running Game -> Attach.",
-}
+DEFAULT_PROFILE = "vanilla-agy"
+PROFILE_LABELS = {name: label for name, (label, _hint, _ai) in BUILTIN_PROFILES.items()}
+PRESET_HINTS = {name: hint for name, (_label, hint, _ai) in BUILTIN_PROFILES.items()}
 # Built at runtime from the models each CLI reports (ai_agent/model_catalog.py); never hand-listed.
 # label -> (agent, model, thinking). Mutated in place so existing references stay valid.
 AI_LEVELS: dict[str, tuple[str, str | None, str | None]] = {}
@@ -445,32 +451,18 @@ def _flash_taskbar_non_intrusive(root: tk.Tk) -> None:
 
 
 def _profile_template(name: str) -> dict[str, Any]:
-    if name == "france-vs-england":
-        return {
-            **profiles.builtin_profile("mk1212"), "name": name, "player": "mk_fact_france",
-            "watched": ["mk_fact_england"], "factions": {},
-        }
-    if name == "vanilla-attila":
-        return {
-            **profiles.builtin_profile("custom"), "name": name, "player": None, "allow_vanilla": True,
-            "watched": ["att_fact_western_roman_empire", "att_fact_eastern_roman_empire"], "factions": {},
-        }
-    if name == "vanilla-wre-codex":
+    """Starter profile (vanilla ATTILA, Western Roman Empire on one AI app); other names load from disk."""
+    if name in BUILTIN_PROFILES:
+        agent, model, thinking = BUILTIN_PROFILES[name][2]
         return {
             **profiles.builtin_profile("custom"),
             "name": name,
             "player": None,
             "allow_vanilla": True,
             "watched": ["att_fact_western_roman_empire"],
-            "ai": {"agent": "codex", "model": None, "thinking": "low"},
-            "factions": {
-                "att_fact_western_roman_empire": {
-                    "agent": "codex",
-                    "model": None,
-                    "thinking": "low",
-                    "prompt": config.UNIVERSAL_PROMPT_NAME,
-                },
-            },
+            "ai": {"agent": agent, "model": model, "thinking": thinking},
+            "prompt": config.UNIVERSAL_PROMPT_NAME,
+            "factions": {},
         }
     return profiles.load_profile(name)
 
@@ -643,7 +635,7 @@ class Launcher:
         self.hotkey = overlay_mod.GlobalHotkey(self._hotkey_event.set)
         self._profile_names()
         try:
-            self._load("mk1212")
+            self._load(DEFAULT_PROFILE)
         except (OSError, ValueError, TypeError) as exc:
             self._fill_profile(profiles.builtin_profile())
             self.status.set(str(exc))
@@ -1683,7 +1675,8 @@ class Launcher:
         def sync_del_btn() -> None:
             pid = self.profile_name.get().strip()
             del_btn.configure(text=f"Delete '{pid}'")
-            del_btn.state(["disabled"] if pid in ("mk1212", "custom") else ["!disabled"])
+            builtin_only = pid in BUILTIN_PROFILES and not profiles.profile_path(pid).is_file()
+            del_btn.state(["disabled"] if builtin_only or pid in ("mk1212", "custom") else ["!disabled"])
 
         def save_from_settings() -> None:
             self._save(name.get(), parent=dialog)
@@ -1798,7 +1791,7 @@ class Launcher:
         self.profile_picker.configure(values=list(labels.values()))
 
     def _load(self, name: str) -> None:
-        if name in ("france-vs-england", "vanilla-attila", "vanilla-wre-codex") and not profiles.profile_path(name).is_file():
+        if name in BUILTIN_PROFILES and not profiles.profile_path(name).is_file():
             raw = _profile_template(name)
         else:
             raw = profiles.load_profile(name)
@@ -1956,7 +1949,7 @@ class Launcher:
             return
         self._profile_names()
         self.saved_snapshot = ""
-        self._load("mk1212")
+        self._load(DEFAULT_PROFILE)
         self._set_status(f"Deleted profile '{pid}'.")
         if parent is not None and isinstance(parent, tk.Toplevel):
             parent.destroy()
@@ -1970,7 +1963,7 @@ class Launcher:
         # Avoid poisoning new non-MK1212 custom profiles with preset="mk1212" (which requires 1-1212scripts.pack).
         watched = draft.get("watched") or []
         is_mk_setup = (
-            target_id in ("mk1212", "france-vs-england")
+            target_id == "mk1212"
             or (
                 self.active_mod_info.get("mod_family") == "mk1212"
                 and bool(watched)

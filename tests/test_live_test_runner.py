@@ -50,6 +50,28 @@ class LiveTestRunnerTests(unittest.TestCase):
         self.assertEqual(plan.max_steps, 1)
         self.assertEqual(plan.run_dir.name, "mine")
 
+    def test_native_baseline_and_comparison_options(self) -> None:
+        plan = self.plan("--world", "vanilla", "--native", "--factions", "att_fact_western_roman_empire",
+                         "--agent", "ollama", "--export-final-save", "COMPARE_WRE_NATIVE.save")
+        self.assertEqual(plan.problems, [])  # no LLM checks in native mode (ollama without model is fine)
+        self.assertTrue(plan.native)
+        self.assertTrue(plan.directed_movement)  # on by default, like the app
+        self.assertEqual(plan.export_final_save, "COMPARE_WRE_NATIVE.save")
+        llm = self.plan("--world", "vanilla", "--imperial-mode", "hybrid", "--no-directed-movement")
+        self.assertEqual((llm.imperial_mode, llm.directed_movement), ("hybrid", False))
+        bad = self.plan("--world", "vanilla", "--export-final-save", "..\\x.txt")
+        self.assertTrue(any("--export-final-save" in p for p in bad.problems))
+
+    def test_export_never_overwrites_an_existing_save(self) -> None:
+        plan = self.plan("--world", "vanilla", "--export-final-save", "AI_VANILLA_AKSUM.save")
+        ckpts = Path(self.tmp.name) / "ckpt"
+        ckpts.mkdir()
+        (ckpts / "turn_050.save").write_bytes(b"final")
+        out = Path(rlt._export_final_save(plan, ckpts, self.save_dir))
+        self.assertEqual((self.save_dir / "AI_VANILLA_AKSUM.save").read_bytes(), b"save")  # untouched
+        self.assertEqual(out.read_bytes(), b"final")
+        self.assertNotEqual(out.name, "AI_VANILLA_AKSUM.save")
+
     def test_problems_are_reported(self) -> None:
         plan = self.plan("--world", "vanilla", "--base-save", "missing.save", "--agent", "ollama",
                          "--factions", "att_fact_axum", "--used-mods", "nope.txt")

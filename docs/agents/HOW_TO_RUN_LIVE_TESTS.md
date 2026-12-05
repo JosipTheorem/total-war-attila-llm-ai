@@ -13,6 +13,20 @@ This is the **single source of truth** for running live in-game LLM tests in **T
 
 ---
 
+## Planning a Test From the User's Request
+
+The user describes *what* to test (e.g. "compare native vs. LLM England over 50 turns", "check whether Ollama plays sensibly", "measure speed with 5 factions"). Turn that into runs yourself:
+
+1. **Pick the runs.** One run = one save + one observer + the factions to play. For a comparison, run each variant from the **same base save and observer**, changing only one thing (native vs. LLM, model A vs. B, a setting on vs. off). Use `--native` for the native-AI baseline. Use `--dry-run` to confirm every run before launching.
+2. **Pick saves and factions.** The observer is the save's human faction and is kept at peace; it can never be an LLM faction. To let the LLM play a faction that is the human in the usual save, use a save where another faction is human. If a needed save is missing, ask the user; do not substitute silently.
+3. **Settings.** Use the app's defaults unless the user says otherwise: pre-planning off, movement goals on, `auto` imperial mode, re-plans 3, strategic review every 3 turns. Use the AI app, model and thinking level the user names; if none was named, ask before spending quota.
+4. **Run in 5-turn blocks** (`--fresh` for the first block, then `--restore-latest`), up to the requested length with `--target-turn`. Use `--export-final-save` (with clear names, e.g. `COMPARE_<run>_T50.save`) when the user wants to inspect results in the game.
+5. **Stop and report, do not push on, if:** the AI app hits a quota or usage limit or several LLM turns in a row fail (they fall back to native AI and invalidate the run), the same crash or stuck End Turn repeats, or protected files are not restored with `sha256_ok=True`.
+6. **Analyse from the run's own files only** (Step 4 below): snapshots for outcomes (regions, armies, units, treasury, wars, allies, trade), `turn_logs.jsonl` for decisions and errors, `turn-audit.jsonl` for exact prompts and replies, `turn-timing.jsonl` for speed and token usage (only some apps report tokens). Back every claim with turn numbers and data; label interpretations as such; say when one run per side is only an indication. When evaluating LLM play, cover bugs, passive or "brain-dead" behaviour (idle armies, repeated rejected orders, unused money), biggest mistakes, speed, tokens/quota, order accuracy, and prioritised fix ideas — propose fixes, do not change code unless asked.
+7. **Deliver** a report in `docs/agents/reports/<YYYY-MM-DD>_<topic>.md` (commands, models, results, stopped/invalid runs), a short entry with measured results in `docs/agents/experiment-log.md`, the names of any exported saves, and the teardown check from Step 5.
+
+---
+
 ## Why Background / Silent Testing Works Without Sound or Visible Video
 
 Everything that made earlier automated runs (`stress100`, `vanilla_roman100`, `speed_bench`, `map_abc_test`, `bosphorus30_test`) fast and effortless is already built into the repository:
@@ -104,6 +118,18 @@ python campaign_data/live_test/run_live_test.py --world vanilla --restore-latest
 # Your own save, factions and AI app
 python campaign_data/live_test/run_live_test.py --world mk1212 --fresh --turns 2 --base-save "My Campaign.save" --player-faction mk_fact_sicily --factions mk_fact_venice,mk_fact_milan --agent codex --thinking medium
 ```
+
+Useful options (run `--help` for all):
+
+| Option | What it does |
+|---|---|
+| `--native` | Same procedure, but Attila's own AI plays every faction; `--factions` are then only tracked in snapshots. Use it as the baseline when comparing native vs. LLM. |
+| `--agent / --model / --thinking` | AI app and model for all LLM factions (`agy`, `codex`, `claude`, `ollama`). |
+| `--imperial-mode auto\|full\|hybrid\|council` | Large-empire mode. `council` runs several model calls per faction turn (Emperor + governors) and uses far more tokens; only use it when asked. |
+| `--max-steps 1-3`, `--pre-plan`, `--no-directed-movement` | Re-plans per turn, speculative pre-planning (off by default), multi-turn movement goals (on by default, like the app). |
+| `--base-save / --player-faction / --factions / --used-mods` | Your own save, its human (observer) faction, the factions to play or track, and the mod list to apply (`keep`, `empty` or a file). |
+| `--export-final-save NAME.save` | Copies the latest checkpoint into Attila's save folder so the user can open it; never overwrites an existing save. |
+| `--target-turn N`, `--label NAME` | Never go past campaign turn N; name of the output folder under `campaign_data/live_test/runs/`. |
 
 Presets (`--world vanilla|mk1212|lotr`) use the base saves from the project's own tests (`AI_VANILLA_AKSUM.save`, `AI_TEST.save`, `AI_LOTR_TEST.save`); copy a save under that name or override with `--base-save`, `--player-faction` and `--factions`. Results go to `campaign_data/live_test/runs/<label>/` (not tracked by git).
 
