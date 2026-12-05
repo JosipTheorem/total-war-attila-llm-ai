@@ -68,6 +68,8 @@ SUPPORTED_ACTIONS = (
     "disable_diplomacy_hook",
     "pop_incoming_offers",
     "unlock_technology",
+    "set_saved_value",
+    "get_saved_value",
     "probe_slot",
     "probe_character_recruit",
     "probe_siege",

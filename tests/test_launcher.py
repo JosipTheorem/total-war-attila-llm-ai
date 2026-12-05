@@ -560,6 +560,67 @@ class WatcherControlTests(unittest.TestCase):
         self.assertIn("could not verify the payment amount or who pays", result["reason"])
         self.assertFalse(memory_path.exists())
 
+    def test_same_turn_offer_keeps_that_turns_memory(self) -> None:
+        # Reproduces a real campaign: England played turn 2, then answered the player's peace offer on
+        # turn 2. The equal turn number was treated as a reloaded save and erased England's turn-2 memory.
+        from ai_agent.faction_ai import memory as mem
+
+        human, faction = "mk_fact_france", "mk_fact_england"
+        memory_path = self.path / "memory.json"
+        m = mem.default_memory(faction)
+        m = mem.apply_memory_update(m, {"turn_note": "turn one"}, turn=1)
+        m = mem.apply_memory_update(m, {"turn_note": "turn two orders"}, turn=2)
+        mem.save_memory(memory_path, m)
+        (self.path / "state.json").write_text(json.dumps({"turn": 2, "factions": []}), encoding="utf-8")
+        offer = {"request_id": "same-turn", "proposer": human, "recipient": faction,
+                 "actions": "peace", "offer_gold": 0, "demand_gold": 0}
+        with mock.patch.object(planner, "_invoke_agent_text", return_value='{"accept":true,"reason":"Peace."}'):
+            watcher.handle_pending_diplomacy_request(
+                agent="agy", faction_key=faction, player_faction_key=human,
+                prompt_file=config.default_prompt_path(faction), memory_file=memory_path,
+                state_file=self.path / "state.json", rpc_dir=self.path, offer=offer, write_response_file=False,
+            )
+        saved = mem.load_memory(memory_path, faction)
+        self.assertEqual(saved["last_turn"], 2)
+        self.assertIn("Turn 2: turn two orders", saved["recent_history"])
+        self.assertEqual(sorted(saved["_turn_checkpoints"]), ["1", "2"])
+        self.assertEqual(saved["accepted_offers_unconfirmed"][0]["actions"], ["peace"])
+
+        # A truly earlier save (turn 1) still rolls the memory back.
+        (self.path / "state.json").write_text(json.dumps({"turn": 1, "factions": []}), encoding="utf-8")
+        offer2 = {**offer, "request_id": "earlier-save"}
+        with mock.patch.object(planner, "_invoke_agent_text", return_value='{"accept":false,"reason":"No."}'):
+            watcher.handle_pending_diplomacy_request(
+                agent="agy", faction_key=faction, player_faction_key=human,
+                prompt_file=config.default_prompt_path(faction), memory_file=memory_path,
+                state_file=self.path / "state.json", rpc_dir=self.path, offer=offer2, write_response_file=False,
+            )
+        rolled = mem.load_memory(memory_path, faction)
+        self.assertFalse(any("turn two orders" in h for h in rolled["recent_history"]))
+
+    def test_deferred_acceptance_preserves_memory_written_after_the_response(self) -> None:
+        from ai_agent.faction_ai import memory as mem
+
+        human, faction = "mk_fact_france", "mk_fact_england"
+        memory_file = self.path / "memory.json"
+        initial = mem.apply_memory_update(mem.default_memory(faction), {"turn_note": "first turn"}, turn=1)
+        mem.save_memory(memory_file, initial)
+        result = watcher.handle_pending_diplomacy_request(
+            agent="agy", faction_key=faction, player_faction_key=human,
+            prompt_file=config.default_prompt_path(faction), memory_file=memory_file,
+            state_file=self.path / "state.json", rpc_dir=self.path,
+            offer={"request_id": "deferred", "proposer": human, "recipient": faction, "actions": "peace"},
+            cached_state={"turn": 2, "factions": []}, write_response_file=False, defer_memory_write=True,
+            respond_fn=lambda **_: {"accept": True, "reason": ""},
+        )
+        later = mem.apply_memory_update(initial, {"turn_note": "completed second turn"}, turn=2)
+        mem.save_memory(memory_file, later)
+        result["_commit_memory"]()
+        saved = mem.load_memory(memory_file, faction)
+        self.assertIn("Turn 2: completed second turn", saved["recent_history"])
+        self.assertEqual(saved["_turn_checkpoints"], later["_turn_checkpoints"])
+        self.assertEqual(saved["accepted_offers_unconfirmed"][0]["turn"], 2)
+
     def test_verified_player_payment_reaches_model_with_recent_talks(self) -> None:
         human, faction = "mk_fact_sicily", "mk_fact_austria"
         chat = self.path / "chat"

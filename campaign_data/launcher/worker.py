@@ -26,7 +26,7 @@ from ai_agent.ollama_agent.client import find_ollama, list_models as ollama_mode
 from ai_agent.ollama_agent.client import unload_model as unload_ollama_model
 from ai_agent.faction_ai import config, diplomatic_chat, watch_turns as watcher
 from state_writer import install
-from . import profiles
+from . import campaign_slots, profiles
 
 launch = watcher.lc_mod
 writer = watcher.sw_write
@@ -599,10 +599,30 @@ class SessionWorker:
         self._watch()
 
     def _bind_campaign_memory(self, profile: profiles.Profile, state: dict[str, Any]) -> None:
+        """Pick the attached campaign's memory slot (campaign ID in the save, else region fingerprint)."""
         assert self.process is not None
-        archived = bind_campaign_memory(profile.folder(self.data_dir), state, self.process.identity)
-        if archived is not None:
-            self.emit("campaign_memory_archived", path=str(archived))
+        result = campaign_slots.resolve_campaign(
+            profile.folder(self.data_dir), state, read_id=self._read_campaign_id, write_id=self._write_campaign_id,
+        )
+        self.emit("campaign_slot", **result)
+
+    def _saved_value_command(self, action: dict[str, Any]) -> dict[str, Any]:
+        cmd = writer.build_command([action], turn_phase="immediate", lite_snap=True)
+        writer.write_command(cmd)
+        res = writer.wait_for_result(cmd["command_id"], timeout_s=15.0)
+        acts = res.get("actions") or []
+        first = acts[0] if acts and isinstance(acts[0], dict) else {}
+        return first
+
+    def _read_campaign_id(self) -> str | None:
+        first = self._saved_value_command({"type": "get_saved_value", "key": campaign_slots.CAMPAIGN_ID_KEY})
+        value = (first.get("return_value") or {}).get("value") if first.get("ok") else None
+        return value if isinstance(value, str) and value.strip() else None
+
+    def _write_campaign_id(self, campaign_id: str) -> bool:
+        first = self._saved_value_command(
+            {"type": "set_saved_value", "key": campaign_slots.CAMPAIGN_ID_KEY, "value": campaign_id})
+        return bool(first.get("ok"))
 
     def _prune_dead_factions(self, profile: profiles.Profile, state: dict[str, Any]) -> profiles.Profile:
         live_choices = {item["key"]: item["is_human"] for item in profiles.faction_choices(state)}
@@ -713,6 +733,10 @@ class SessionWorker:
         def on_turn(report: dict[str, Any]) -> None:
             record_timing(report)
             self.emit("turn_report", **_bounded_turn(report))
+            try:  # fingerprint for recognising this campaign later (fallback when a save has no ID)
+                campaign_slots.record_fingerprint(folder, json.loads(self.state_file.read_text(encoding="utf-8")))
+            except (OSError, ValueError):
+                pass
 
         def on_event(record: dict[str, Any]) -> None:
             event = str(record["event"])

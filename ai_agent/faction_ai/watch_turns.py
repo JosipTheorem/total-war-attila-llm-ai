@@ -48,6 +48,7 @@ from .memory import (  # noqa: E402
     apply_ready_strategic_plan,
     bind_strategic_plan,
     load_memory,
+    note_accepted_offer,
     save_memory,
     should_run_strategic_review,
     sync_memory_for_turn,
@@ -504,8 +505,11 @@ def handle_pending_diplomacy_request(
             state_obj = json.loads(state_file.read_text(encoding="utf-8"))
         except Exception:  # noqa: BLE001
             state_obj = None
-    if isinstance(state_obj, dict) and isinstance(state_obj.get("turn"), int):
-        sync_memory_for_turn(memory, int(state_obj["turn"]))
+    # Offers arrive between turns, often on the same turn number this faction just played. Only an
+    # earlier turn means a reloaded save; rolling back on an equal turn erased the turn's own memory.
+    state_turn = state_obj.get("turn") if isinstance(state_obj, dict) else None
+    if isinstance(state_turn, int) and 0 < state_turn < int(memory.get("last_turn") or 0):
+        sync_memory_for_turn(memory, state_turn)
     if isinstance(state_obj, dict) and isinstance(state_obj.get("factions"), list):
         own_fac = next((f for f in state_obj["factions"] if f.get("key") == faction_key), None)
         if own_fac:
@@ -626,13 +630,25 @@ def handle_pending_diplomacy_request(
     note = "" if unknown_payment else str(decision.get("memory_note") or decision.get("reason") or "").strip()
 
     def _commit_memory() -> None:
-        if not note:
+        if not note and not payload["accept"]:
             return
-        verdict = "ACCEPTED" if payload["accept"] else "REJECTED"
-        turn_num = int(briefing.get("turn") or 0)
+        turn_num = int(state_turn or briefing.get("turn") or 0)
+        latest_memory = load_memory(memory_file, faction_key)
+        if 0 < turn_num < int(latest_memory.get("last_turn") or 0):
+            sync_memory_for_turn(latest_memory, turn_num)
+        if payload["accept"]:
+            # An acceptance only becomes a fact once the game confirms the treaty on this faction's next
+            # turn: a same-turn save reload would otherwise leave "peace accepted" in memory while the
+            # game is still at war.
+            acts = [a.strip() for a in str(offer.get("actions") or "").split(",") if a.strip()]
+            save_memory(memory_file, note_accepted_offer(
+                latest_memory, turn=turn_num, proposer=proposer,
+                actions=acts, note=note,
+            ))
+            return
         updated = apply_memory_update(
-            memory,
-            {"turn_note": f"Diplomatic deal ({offer.get('actions')}) from {offer.get('proposer')}: {verdict} — {note}"},
+            latest_memory,
+            {"turn_note": f"Diplomatic deal ({offer.get('actions')}) from {offer.get('proposer')}: REJECTED — {note}"},
             turn=turn_num,
             save_checkpoint=False,
         )
@@ -708,7 +724,7 @@ def handle_pending_player_chat(
         try:
             state = json.loads(state_file.read_text(encoding="utf-8"))
             state_turn = int(state.get("turn") or 0)
-            if state_turn > 0:
+            if 0 < state_turn < int(memory.get("last_turn") or 0):  # strictly earlier = reloaded save
                 sync_memory_for_turn(memory, state_turn)
             # Preserve query_treaty / world_vassals fields from cached turn state when raw state_reader dump lacks them.
             if prev_state and isinstance(prev_state.get("factions"), list) and isinstance(state.get("factions"), list):

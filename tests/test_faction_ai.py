@@ -3973,7 +3973,55 @@ class TestSmartCampaignFeatures(unittest.TestCase):
             self.assertEqual([o["recipient"] for o in captured_offers_by_faction[venice]], [venice])
             self.assertEqual([o["recipient"] for o in captured_offers_by_faction[milan]], [milan])
             venice_mem = mem.load_memory(root / f"{venice}.json", venice)
-            self.assertIn("Diplomatic deal", json.dumps(venice_mem))
+            # An accepted offer waits for the game to confirm it (survives same-turn save reloads correctly).
+            self.assertEqual(
+                [(d["proposer"], d["actions"]) for d in venice_mem["accepted_offers_unconfirmed"]],
+                [(milan, ["trade_agreement"])],
+            )
+            self.assertNotIn("ACCEPTED", json.dumps(venice_mem.get("recent_history")))
+
+    def test_accepted_offer_is_confirmed_or_dropped_against_live_treaties(self) -> None:
+        # Reproduces the reported bug: peace accepted, the player reloads a save from the same turn,
+        # the game is at war again -> memory must say the deal is NOT in effect, never "peace signed".
+        base = mem.default_memory("mk_fact_england")
+        mem.note_accepted_offer(base, turn=12, proposer="mk_fact_france", actions=["peace"], note="War is too costly")
+        self.assertIn("accepted_offers_unconfirmed", mem.memory_for_prompt(base))  # the model sees it as pending
+
+        reloaded = copy.deepcopy(base)
+        resolved = mem.reconcile_accepted_offers(
+            reloaded, {"turn": 12, "our_faction": {"at_war_with": ["mk_fact_france"]}})
+        self.assertEqual(resolved[0]["outcome"], "not_in_effect")
+        self.assertIn("NOT in effect", reloaded["recent_history"][-1])
+        self.assertEqual(reloaded["accepted_offers_unconfirmed"], [])
+        self.assertNotIn("accepted_offers_unconfirmed", mem.memory_for_prompt(reloaded))  # empty -> hidden
+
+        kept = copy.deepcopy(base)
+        resolved = mem.reconcile_accepted_offers(kept, {"turn": 12, "our_faction": {"at_war_with": []}})
+        self.assertEqual(resolved[0]["outcome"], "confirmed")
+        self.assertIn("confirmed in effect", kept["recent_history"][-1])
+
+        # It runs automatically as part of each turn's observations.
+        observed = mem.record_turn_observations(
+            copy.deepcopy(base), {"turn": 12, "our_faction": {"at_war_with": ["mk_fact_france"]}}, turn=12)
+        self.assertIn("NOT in effect", " ".join(observed["recent_history"]))
+
+    def test_accepted_offer_rollback_prunes_future_offers_and_waits_for_peace_readback(self) -> None:
+        memory = mem.default_memory("mk_fact_england")
+        def offer(turn: int, proposer: str) -> None:
+            mem.note_accepted_offer(memory, turn=turn, proposer=proposer, actions=["peace"], note="accepted")
+
+        # Diplomacy may be answered while the last planned AI turn is still much earlier.
+        memory["last_turn"] = 2
+        offer(4, "mk_fact_france")
+        offer(5, "mk_fact_scotland")
+        self.assertTrue(mem.sync_memory_for_turn(memory, 4))
+        self.assertEqual(mem.reconcile_accepted_offers(memory, {"turn": 4, "our_faction": {}}), [])
+        pending = memory["accepted_offers_unconfirmed"]
+        self.assertEqual([deal["proposer"] for deal in pending], ["mk_fact_france"])
+        result = mem.reconcile_accepted_offers(
+            memory, {"turn": 4, "notable_factions": [{"key": "mk_fact_france", "relation": "neutral"}]})
+        self.assertEqual(result[0]["outcome"], "confirmed")
+        self.assertEqual(memory["accepted_offers_unconfirmed"], [])
 
     def test_governor_garrisons_winter_zones_and_locked_slot_chain(self) -> None:
         # 1. Governor garrison (is_general=True, upkeep=0, is_garrison=True) excluded from mobile armies,

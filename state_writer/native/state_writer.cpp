@@ -59,8 +59,8 @@ constexpr uint32_t RVA_DB_MainUnits = 0x00E33D00;
 constexpr uint32_t RVA_MakeNegotiation = 0x007A71D0;
 constexpr uint32_t RVA_DealTerms_ctor = 0x00BFC030;
 constexpr uint32_t RVA_DealTerms_dtor = 0x006DB220;
-constexpr uint32_t RVA_DealTerms_SetOfferGold = 0x00C27E70;
-constexpr uint32_t RVA_DealTerms_SetDemandGold = 0x00C58BC0;
+constexpr uint32_t RVA_DealTerms_SetPositiveGold = 0x00C27E70;
+constexpr uint32_t RVA_DealTerms_SetNegativeGold = 0x00C58BC0;
 constexpr uint32_t RVA_Action_ApplyTerms = 0x00C68550;
 constexpr uint32_t RVA_DispatchNeg = 0x00917710;
 constexpr uint32_t RVA_NegClose = 0x007B9AA0;
@@ -553,8 +553,8 @@ void EnsureInit() {
         {RVA_MakeNegotiation,    {0x56, 0xFF, 0x74, 0x24, 0x10, 0x8B}, "MakeNegotiation"},
         {RVA_DealTerms_ctor,     {0xC7, 0x01, 0x00, 0x00, 0x00, 0x00}, "DealTerms_ctor"},
         {RVA_DealTerms_dtor,     {0x56, 0x8B, 0xF1, 0x8B, 0x86, 0x44}, "DealTerms_dtor"},
-        {RVA_DealTerms_SetOfferGold,  {0x8B, 0x44, 0x24, 0x04, 0x89, 0x41}, "DealTerms_SetOfferGold"},
-        {RVA_DealTerms_SetDemandGold, {0x8B, 0x44, 0x24, 0x04, 0xF7, 0xD8}, "DealTerms_SetDemandGold"},
+        {RVA_DealTerms_SetPositiveGold,  {0x8B, 0x44, 0x24, 0x04, 0x89, 0x41}, "DealTerms_SetPositiveGold"},
+        {RVA_DealTerms_SetNegativeGold, {0x8B, 0x44, 0x24, 0x04, 0xF7, 0xD8}, "DealTerms_SetNegativeGold"},
         {RVA_Action_ApplyTerms,       {0x83, 0xEC, 0x0C, 0x53, 0xFF, 0x74}, "Action_ApplyTerms"},
         {RVA_DispatchNeg,             {0x83, 0xEC, 0x54, 0x55, 0x6A, 0x00}, "DispatchNeg"},
         {RVA_NegClose,                {0x51, 0x55, 0x8B, 0xE9, 0x83, 0xBD}, "NegClose"},
@@ -1603,6 +1603,13 @@ struct PaymentTerms {
     int32_t demand_gold;
 };
 
+constexpr int32_t EncodeLumpSumPayment(int32_t offered, int32_t demanded, bool proposer_is_a) {
+    // Match the engine's payer convention: negative debits faction A, positive debits faction B.
+    if (offered > 0) return proposer_is_a ? -offered : offered;
+    if (demanded > 0) return proposer_is_a ? demanded : -demanded;
+    return 0;
+}
+
 constexpr PaymentTerms DecodeLumpSumPayment(int32_t signed_gold, int32_t mode, bool proposer_is_a) {
     if (mode != kLumpSumPayment || signed_gold == 0 || signed_gold == INT32_MIN) return {};
     // The engine debits faction B for positive amounts and faction A for negative amounts.
@@ -1617,6 +1624,11 @@ static_assert(DecodeLumpSumPayment(4000, kLumpSumPayment, true).demand_gold == 4
 static_assert(DecodeLumpSumPayment(-4000, kLumpSumPayment, false).demand_gold == 4000);
 static_assert(DecodeLumpSumPayment(INT32_MIN, kLumpSumPayment, true).offer_gold == 0);
 static_assert(DecodeLumpSumPayment(4000, 2, false).offer_gold == 0);
+
+static_assert(DecodeLumpSumPayment(EncodeLumpSumPayment(4000, 0, true), kLumpSumPayment, true).offer_gold == 4000);
+static_assert(DecodeLumpSumPayment(EncodeLumpSumPayment(4000, 0, false), kLumpSumPayment, false).offer_gold == 4000);
+static_assert(DecodeLumpSumPayment(EncodeLumpSumPayment(0, 4000, true), kLumpSumPayment, true).demand_gold == 4000);
+static_assert(DecodeLumpSumPayment(EncodeLumpSumPayment(0, 4000, false), kLumpSumPayment, false).demand_gold == 4000);
 
 PaymentTerms ReadLumpSumPayment(void* action, void* negotiation, bool proposer_is_a) {
     __try {
@@ -2144,12 +2156,20 @@ int SehProposeDeal(uintptr_t base, void* world, void* fac_a, void* fac_b,
 
         terms_ctor(terms);
         stage = 4;
-        if (offer_gold > 0) {
-            const auto set_offer = reinterpret_cast<fn_DealTerms_SetGold>(base + RVA_DealTerms_SetOfferGold);
-            set_offer(terms, offer_gold);
-        } else if (demand_gold > 0) {
-            const auto set_demand = reinterpret_cast<fn_DealTerms_SetGold>(base + RVA_DealTerms_SetDemandGold);
-            set_demand(terms, demand_gold);
+        if (offer_gold > 0 || demand_gold > 0) {
+            const auto* neg_bytes = static_cast<const uint8_t*>(neg);
+            const void* first = *reinterpret_cast<void* const*>(neg_bytes + OFF_Neg_FactionA);
+            const void* second = *reinterpret_cast<void* const*>(neg_bytes + OFF_Neg_FactionB);
+            if (!((fac_a == first && fac_b == second) || (fac_a == second && fac_b == first))) {
+                terms_dtor(terms);
+                neg_close(world);
+                std::snprintf(msg_out, msg_cap, "could not verify the factions for the requested payment");
+                return 0;
+            }
+            const int32_t payment = EncodeLumpSumPayment(offer_gold, demand_gold, fac_a == first);
+            const auto setter_rva = payment < 0 ? RVA_DealTerms_SetNegativeGold : RVA_DealTerms_SetPositiveGold;
+            const auto set_gold = reinterpret_cast<fn_DealTerms_SetGold>(base + setter_rva);
+            set_gold(terms, payment < 0 ? -payment : payment);
         }
 
         stage = 5;

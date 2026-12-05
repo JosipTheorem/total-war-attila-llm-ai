@@ -55,6 +55,7 @@ def default_memory(faction_key: str) -> dict[str, Any]:
         "last_order_results": [],
         "combat_history": [],
         "pending_human_deals": [],
+        "accepted_offers_unconfirmed": [],
     }
 
 
@@ -212,6 +213,7 @@ def memory_for_prompt(memory: dict[str, Any]) -> dict[str, Any]:
             continue
         if not v and k in (
             "pending_human_deals",
+            "accepted_offers_unconfirmed",
             "combat_history",
             "diplomatic_notes",
             "last_order_results",
@@ -248,6 +250,7 @@ def load_memory(path: Path, faction_key: str) -> dict[str, Any]:
         "recent_history",
         "last_order_results",
         "pending_human_deals",
+        "accepted_offers_unconfirmed",
         "combat_history",
     ):
         if not isinstance(mem.get(list_key), list):
@@ -261,10 +264,21 @@ def load_memory(path: Path, faction_key: str) -> dict[str, Any]:
 def sync_memory_for_turn(memory: dict[str, Any], current_turn: int) -> bool:
     """Roll back/trim future-turn AI memory when an earlier save or branch is loaded (#26)."""
     last_turn = int(memory.get("last_turn") or 0)
-    if current_turn <= 0 or last_turn <= 0 or current_turn > last_turn:
+    if current_turn <= 0:
         return False
+    accepted = memory.get("accepted_offers_unconfirmed") or []
+    # Offers answered after a turn are not checkpointed. Preserve equal-turn offers for treaty
+    # reconciliation, but drop future offers even when no AI turn had been played yet.
+    remaining = [offer for offer in accepted
+                 if isinstance(offer, dict) and int(offer.get("turn") or 0) <= current_turn]
+    removed_offers = len(remaining) != len(accepted)
+    if removed_offers:
+        memory["accepted_offers_unconfirmed"] = remaining
+    if last_turn <= 0 or current_turn > last_turn:
+        return removed_offers
     if current_turn == 1:
         memory.update(default_memory(str(memory.get("faction_key") or config.FACTION_KEY)))
+        memory["accepted_offers_unconfirmed"] = remaining
         memory.pop("_turn_checkpoints", None)
         memory.pop("_prev_snapshot", None)
         memory.pop("_busy_slots", None)
@@ -523,6 +537,62 @@ def _deal_treaties_active(
     return True
 
 
+MAX_UNCONFIRMED_ACCEPTED_OFFERS = 8
+
+
+def note_accepted_offer(
+    memory: dict[str, Any], *, turn: int, proposer: str, actions: list[str], note: str,
+) -> dict[str, Any]:
+    """Remember an offer this faction ACCEPTED as unconfirmed, instead of as a fact.
+
+    The game may never apply it: the player can reload a save from the same turn, or the deal can
+    fail in the engine. `reconcile_accepted_offers` checks the live treaties on the faction's next
+    turn and only then writes "confirmed" or "NOT in effect" into recent_history.
+    """
+    pending = [d for d in (memory.get("accepted_offers_unconfirmed") or []) if isinstance(d, dict)]
+    pending = [d for d in pending if not (d.get("proposer") == proposer and d.get("actions") == actions)]
+    pending.append({"turn": int(turn or 0), "proposer": proposer, "actions": actions, "note": note[:300]})
+    memory["accepted_offers_unconfirmed"] = pending[-MAX_UNCONFIRMED_ACCEPTED_OFFERS:]
+    return memory
+
+
+def reconcile_accepted_offers(memory: dict[str, Any], briefing: dict[str, Any]) -> list[dict[str, Any]]:
+    """Confirm or drop accepted offers by comparing them with the live treaties in the briefing."""
+    pending = [d for d in (memory.get("accepted_offers_unconfirmed") or []) if isinstance(d, dict)]
+    if not pending:
+        return []
+    cur_turn = int(briefing.get("turn") or 0)
+    our = briefing.get("our_faction") or {}
+    fac_by_key = {f.get("key"): f for f in (briefing.get("notable_factions") or []) if isinstance(f, dict) and f.get("key")}
+    history = list(memory.get("recent_history") or [])
+    resolved: list[dict[str, Any]] = []
+    awaiting_readback: list[dict[str, Any]] = []
+    for deal in pending:
+        proposer = str(deal.get("proposer") or "")
+        acts = [str(a) for a in (deal.get("actions") or []) if str(a)]
+        label = ",".join(acts) or "deal"
+        other = fac_by_key.get(proposer)
+        if "peace" in acts and not isinstance(our.get("at_war_with"), list) and not (other or {}).get("relation"):
+            awaiting_readback.append(deal)
+            continue
+        active = _deal_treaties_active(acts, target=proposer, our=our, fac=other)
+        if active is True:
+            text = f"Accepted [{label}] from {proposer}; confirmed in effect. {deal.get('note') or ''}".strip()
+            outcome = "confirmed"
+        elif active is False:
+            text = (f"The [{label}] deal with {proposer} accepted on T{deal.get('turn')} is NOT in effect "
+                    "(the save was reloaded or the deal failed). Trust the current treaties, not earlier talk of it.")
+            outcome = "not_in_effect"
+        else:
+            text = f"Accepted [{label}] from {proposer} (gold only; not verifiable from treaties). {deal.get('note') or ''}".strip()
+            outcome = "unverifiable"
+        history.append(f"Turn {cur_turn or deal.get('turn')}: {text}")
+        resolved.append({**deal, "outcome": outcome})
+    memory["recent_history"] = history[-config.MAX_HISTORY:]
+    memory["accepted_offers_unconfirmed"] = awaiting_readback
+    return resolved
+
+
 def reconcile_pending_human_deals(
     memory: dict[str, Any],
     briefing: dict[str, Any],
@@ -643,6 +713,7 @@ def record_turn_observations(
     sync_memory_for_turn(updated, turn)
     revalidate_strategic_memory(updated, briefing, turn=turn)
     reconcile_pending_human_deals(updated, briefing, max_milestones=max_milestones)
+    reconcile_accepted_offers(updated, briefing)
     our_hr = (briefing.get("our_faction") or {}).get("home_region")
     if isinstance(our_hr, str) and our_hr.strip():
         updated["home_region"] = our_hr.strip()

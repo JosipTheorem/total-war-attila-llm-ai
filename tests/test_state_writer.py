@@ -733,6 +733,37 @@ class TestScriptingLuaWithLupa(unittest.TestCase):
         self.assertFalse(ok_second)
         self.assertEqual(reason, "already_seen")
 
+    def test_campaign_saved_value_nil_round_trip_and_bridge_error(self) -> None:
+        key = "llm_ai_campaign_id"
+
+        def execute(command_id, *actions):
+            cmd = sw_write.build_command(list(actions), command_id=command_id, turn_phase="immediate")
+            self.harness.write_cmd(cmd)
+            self.harness.fire_event("TimeTrigger", '{ string = "state_writer_poll" }')
+            return self.harness.read_result()["actions"]
+
+        get = {"type": "get_saved_value", "key": key}
+        set_value = {"type": "set_saved_value", "key": key, "value": "a1b2c3"}
+        self.assertFalse(execute("no-saved-value-methods", get)[0]["ok"])
+        self.harness.lua.execute("""
+            local saved = {}
+            cm.get_saved_value = function(self, key) return saved[key] end
+            cm.set_saved_value = function(self, key, value) saved[key] = value end
+        """)
+        before, written, after = execute("saved-value-round-trip", get, set_value, get)
+        self.assertEqual(before["return_value"], {"key": key})
+        self.assertEqual(written["return_value"], {"key": key, "value": "a1b2c3"})
+        self.assertEqual(after["return_value"], written["return_value"])
+        self.assertTrue(all(result["ok"] for result in (before, written, after)))
+
+        invalid, unchanged = execute("saved-value-invalid-key", {**set_value, "key": ""}, get)
+        self.assertFalse(invalid["ok"])
+        self.assertEqual(unchanged["return_value"], written["return_value"])
+        self.harness.lua.execute('cm.set_saved_value = function() error("write failed") end')
+        failure = execute("saved-value-write-error", set_value)[0]
+        self.assertFalse(failure["ok"])
+        self.assertIn("write failed", failure["message"])
+
     def test_peace_offer_and_force_make_peace_preconditions(self) -> None:
         # Must fail when factions are not at war or target is not human
         bad_offer = sw_write.build_command(

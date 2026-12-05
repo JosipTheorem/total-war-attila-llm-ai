@@ -286,6 +286,8 @@ local SUPPORTED_ACTIONS = {
     disable_diplomacy_hook = true,
     pop_incoming_offers = true,
     unlock_technology = true,
+    set_saved_value = true,
+    get_saved_value = true,
     probe_slot = true,
     probe_character_recruit = true,
     probe_siege = true,
@@ -2332,6 +2334,31 @@ local function run_single_action(cm, model, world, action)
                 ok_call = (has_tech ~= false)
                 detail = action.faction_key .. " tech=" .. action.tech_key .. " has_technology=" .. tostring(has_tech)
                 res.return_value = { ret = ret, has_technology = has_tech }
+            end
+        end
+
+    elseif action.type == "set_saved_value" or action.type == "get_saved_value" then
+        -- Saved values are stored by the game inside the save file (used for the LLM campaign ID).
+        if type(action.key) ~= "string" or action.key == "" or #action.key > 64 then
+            detail = action.type .. " requires a short string key"
+        elseif action.type == "set_saved_value" and type(action.value) ~= "string" then
+            detail = "set_saved_value requires a string value"
+        elseif type(cm.set_saved_value) ~= "function" or type(cm.get_saved_value) ~= "function" then
+            detail = "cm saved values unavailable"
+        else
+            if action.type == "set_saved_value" then
+                local ok_s, err_s = pcall(cm.set_saved_value, cm, action.key, action.value)
+                if not ok_s then detail = "cm:set_saved_value error: " .. tostring(err_s) end
+            end
+            if detail == nil or detail == "" then
+                local ok_g, value = pcall(cm.get_saved_value, cm, action.key)
+                if not ok_g then
+                    detail = "cm:get_saved_value error: " .. tostring(value)
+                else
+                    ok_call = (action.type == "get_saved_value") or (value == action.value)
+                    detail = action.key .. "=" .. tostring(value)
+                    res.return_value = { key = action.key, value = value }
+                end
             end
         end
 
