@@ -62,3 +62,6 @@ dist/
 release/
 *.spec
 third_party/twase/
+
+# Personal notes (kept locally, not tracked)
+TOTAL_WAR_AI_BLUEPRINT.txt

@@ -24,18 +24,36 @@ Let LLMs (`agy`, `codex`, `claude`, or free local models via `ollama`) take over
 
 ## Documentation
 
-- **For Players:** [Getting Started](docs/humans/GETTING_STARTED.md) · [User Guide](docs/humans/USER_GUIDE.md) · [FAQ](docs/humans/FAQ.md)
+- **For Players:** [Getting Started](docs/humans/GETTING_STARTED.md) · [User Guide](docs/humans/USER_GUIDE.md) · [FAQ](docs/humans/FAQ.md) · [How It Works (interactive map)](docs/humans/HOW_IT_WORKS.html)
 - **For Developers & Agents:** [AGENTS.md](AGENTS.md) · [Architecture](docs/agents/architecture.md) · [Live Testing Guide](docs/agents/HOW_TO_RUN_LIVE_TESTS.md) · [Experiment Log](docs/agents/experiment-log.md)
 
 ### Developer Quick Commands
 
 ```powershell
-# Run offline unit + Lupa Lua tests (337 tests)
+# Run offline unit + Lupa Lua tests
 python -m unittest discover -s tests -v
 
 # Sync state_writer + state_reader Lua scripts and DLL after edits
 python state_writer/install.py --install --with-state-reader
 ```
+
+---
+
+## Building the Standalone `.exe`
+
+```powershell
+python build_release.py --version 1.1.0
+```
+
+This creates `release\ATTILA_LLM_AI_v1.1.0.zip` (send this to others) and the app folder `dist\ATTILA LLM AI\`. PyInstaller bundles a private copy of the Python interpreter, the standard library and Tkinter into the app folder, so players need no Python install (and no Docker). See `BUILD_COMMANDS.txt` for flags and one-time setup.
+
+### Limits
+
+- **Windows x64 only.** A Windows build doesn't run on Mac or Linux.
+- **Python version is fixed.** The bundle contains the exact Python you built with. A newer Python means rebuilding.
+- **Size:** tens of MB, because the interpreter, standard library and Tcl/Tk are included.
+- **Antivirus:** PyInstaller exes sometimes get flagged because malware uses the same packer. Code-signing the exe reduces that.
+- **AI apps aren't bundled.** Users still need their own logged-in `agy`/`codex`/`claude` or a running Ollama. The app only finds and calls them.
 
 ---
 

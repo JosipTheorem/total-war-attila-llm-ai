@@ -1,0 +1,809 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How ATTILA LLM AI Works — Interactive Map</title>
+<style>
+  :root {
+    --bg: #12171d;
+    --panel: #1b222b;
+    --panel-2: #222a34;
+    --edge: #33404d;
+    --text: #f1ebdd;
+    --muted: #a9b4bf;
+    --gold: #d9ad55;
+    --launcher: #4fb3a9;
+    --brain: #9d8cff;
+    --files: #e3a35c;
+    --attila: #d8695e;
+    --radius: 12px;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body {
+    background: radial-gradient(1200px 700px at 20% -10%, #1d2631 0%, var(--bg) 60%);
+    color: var(--text);
+    font: 15px/1.55 "Segoe UI", system-ui, -apple-system, sans-serif;
+  }
+  header {
+    padding: 22px 28px 10px;
+    display: flex; flex-wrap: wrap; align-items: flex-end; gap: 14px 28px;
+  }
+  header h1 { margin: 0; font-size: 24px; letter-spacing: .2px; }
+  header h1 span { color: var(--gold); }
+  header p { margin: 4px 0 0; color: var(--muted); max-width: 720px; }
+  .modes { display: flex; gap: 6px; background: var(--panel); padding: 5px; border-radius: 999px; border: 1px solid var(--edge); margin-left: auto; }
+  .modes button {
+    border: 0; background: transparent; color: var(--muted); padding: 8px 16px; border-radius: 999px;
+    font: inherit; font-weight: 600; cursor: pointer; transition: background .2s, color .2s;
+  }
+  .modes button:hover { color: var(--text); }
+  .modes button[aria-selected="true"] { background: var(--gold); color: #1b1408; }
+  main {
+    display: grid; grid-template-columns: minmax(0, 1fr) 380px; gap: 18px;
+    padding: 8px 28px 28px; align-items: start;
+  }
+  @media (max-width: 1100px) { main { grid-template-columns: 1fr; } }
+  .map-card {
+    background: linear-gradient(180deg, #19202a, #161c24);
+    border: 1px solid var(--edge); border-radius: 16px; padding: 10px; position: relative;
+    box-shadow: 0 20px 50px rgba(0,0,0,.35);
+  }
+  svg { width: 100%; height: auto; display: block; }
+  .lane-bg { rx: 14; }
+  .lane-title { font-size: 13px; font-weight: 700; letter-spacing: 1.2px; text-transform: uppercase; }
+  .node { cursor: pointer; outline: none; }
+  .node rect.box { fill: var(--panel-2); stroke-width: 1.6; transition: fill .25s, opacity .3s, stroke-width .2s; }
+  .node text { pointer-events: none; transition: opacity .3s; }
+  .node .title { font-size: 14px; font-weight: 700; fill: var(--text); }
+  .node .sub { font-size: 11.5px; fill: var(--muted); }
+  .node:hover rect.box, .node:focus rect.box { fill: #2b3542; stroke-width: 2.6; }
+  .node.selected rect.box { fill: #303b49; stroke-width: 3; }
+  .node .icon { font-size: 18px; }
+  .node.compact .icon { font-size: 15px; }
+  .node.compact .title { font-size: 12.5px; }
+  .node.compact .sub { font-size: 11px; }
+  .chip { cursor: pointer; }
+  .chip rect { fill: #161c24; stroke: var(--brain); stroke-width: 1.2; transition: fill .2s; }
+  .chip:hover rect, .chip.selected rect { fill: #2c2747; }
+  .chip text { font-size: 12px; font-weight: 700; fill: var(--text); pointer-events: none; }
+  .edge path.line { fill: none; stroke: #4a5866; stroke-width: 1.6; transition: stroke .3s, opacity .3s, stroke-width .3s; }
+  .edge-label { font-size: 11px; fill: var(--text); opacity: 0; transition: opacity .3s; paint-order: stroke; stroke: #161c24; stroke-width: 4px; pointer-events: none; }
+  .edge-label.show { opacity: 1; }
+  .dim .node:not(.active) { opacity: .28; }
+  .dim .edge:not(.active) { opacity: .15; }
+  .edge.active path.line { stroke: var(--gold); stroke-width: 2.6; }
+
+  .node.active rect.box { stroke-width: 3; filter: drop-shadow(0 0 8px rgba(217,173,85,.45)); }
+  .pulse { fill: var(--gold); filter: drop-shadow(0 0 6px rgba(217,173,85,.9)); }
+  .hint { color: var(--muted); font-size: 12.5px; padding: 8px 8px 2px; text-align: center; }
+  aside {
+    background: var(--panel); border: 1px solid var(--edge); border-radius: 16px; padding: 20px 22px;
+    position: sticky; top: 14px; max-height: calc(100vh - 28px); overflow: auto;
+    box-shadow: 0 20px 50px rgba(0,0,0,.3);
+  }
+  aside h2 { margin: 0 0 4px; font-size: 20px; display: flex; align-items: center; gap: 10px; }
+  aside .kicker { font-size: 11.5px; font-weight: 700; letter-spacing: 1.2px; text-transform: uppercase; }
+  aside p { margin: 8px 0; }
+  aside h3 { margin: 18px 0 6px; font-size: 13px; letter-spacing: 1px; text-transform: uppercase; color: var(--gold); }
+  aside ul { margin: 6px 0; padding-left: 18px; }
+  aside li { margin: 4px 0; }
+  aside code { background: #12171d; border: 1px solid var(--edge); border-radius: 5px; padding: 1px 5px; font-size: 12.5px; color: #e9dcc0; }
+  .analogy { background: #12171d; border-left: 3px solid var(--gold); padding: 10px 12px; border-radius: 0 8px 8px 0; color: #e7e0d2; margin-top: 12px; }
+  .stepper { display: flex; align-items: center; gap: 8px; margin: 14px 0 6px; }
+  .llm-steps { display: flex; gap: 6px; margin: 10px 0 4px; align-items: center; flex-wrap: wrap; }
+  .llm-steps .lbl { color: var(--muted); font-size: 12.5px; margin-right: 4px; }
+  .llm-steps span.pill {
+    font-size: 12px; font-weight: 700; padding: 3px 10px; border-radius: 999px;
+    border: 1px solid var(--edge); color: var(--muted); background: #12171d;
+  }
+  .llm-steps span.pill.on { background: var(--brain); border-color: var(--brain); color: #15112b; }
+  .llm-steps span.pill.maybe { border-color: var(--brain); color: var(--text); border-style: dashed; }
+  .llm-steps span.pill.done { background: #2c2747; border-color: var(--brain); color: var(--text); }
+  .llm-steps .note { color: var(--muted); font-size: 12px; }
+  .stepper button {
+    background: var(--panel-2); color: var(--text); border: 1px solid var(--edge); border-radius: 9px;
+    padding: 7px 12px; font: inherit; font-weight: 600; cursor: pointer;
+  }
+  .stepper button:hover { border-color: var(--gold); }
+  .stepper button.primary { background: var(--gold); color: #1b1408; border-color: var(--gold); }
+  .stepper .count { color: var(--muted); margin-left: auto; font-variant-numeric: tabular-nums; }
+  .dots { display: flex; gap: 5px; flex-wrap: wrap; margin: 6px 0 2px; }
+  .dots button { width: 22px; height: 6px; border-radius: 4px; border: 0; background: var(--edge); cursor: pointer; padding: 0; }
+  .dots button.on { background: var(--gold); }
+  .flows { display: grid; gap: 8px; margin-top: 10px; }
+  .flows button {
+    text-align: left; background: var(--panel-2); color: var(--text); border: 1px solid var(--edge);
+    border-radius: 10px; padding: 10px 12px; font: inherit; cursor: pointer;
+  }
+  .flows button:hover, .flows button.on { border-color: var(--gold); }
+  .flows button strong { display: block; }
+  .flows button span { color: var(--muted); font-size: 13px; }
+  .legend { display: flex; flex-wrap: wrap; gap: 8px 16px; padding: 4px 28px 0; color: var(--muted); font-size: 13px; }
+  .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
+  footer { color: var(--muted); font-size: 12.5px; padding: 0 28px 24px; }
+  kbd { background: #12171d; border: 1px solid var(--edge); border-bottom-width: 2px; border-radius: 5px; padding: 0 5px; font-size: 12px; }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>How <span>ATTILA LLM AI</span> works</h1>
+    <p>An interactive map of the systems that let AI models play rival factions in Total War: ATTILA. Click any block to look under the hood, or walk through a turn step by step.</p>
+  </div>
+  <nav class="modes" role="tablist" aria-label="View">
+    <button role="tab" data-mode="map" aria-selected="true">System map</button>
+    <button role="tab" data-mode="turn" aria-selected="false">One AI turn</button>
+    <button role="tab" data-mode="diplomacy" aria-selected="false">Diplomacy &amp; chat</button>
+  </nav>
+</header>
+
+<div class="legend">
+  <span><i style="background:var(--launcher)"></i>On your PC — the launcher</span>
+  <span><i style="background:var(--brain)"></i>The AI brain (Python)</span>
+  <span><i style="background:var(--files)"></i>Bridge files (how the two sides talk)</span>
+  <span><i style="background:var(--attila)"></i>Inside Attila</span>
+</div>
+
+<main>
+  <section class="map-card">
+    <svg id="map" viewBox="0 0 1200 672" role="img" aria-label="System map"></svg>
+    <div class="hint" id="hint">Click a block to see what it does · click empty space or <kbd>Esc</kbd> to reset · <kbd>←</kbd> <kbd>→</kbd> step through a turn</div>
+  </section>
+  <aside id="panel" aria-live="polite"></aside>
+</main>
+
+<footer>
+  Every flow shown here is how the current code works (see <code>docs/agents/architecture.md</code> for the technical version). This page has no dependencies and works offline.
+</footer>
+
+<script>
+"use strict";
+
+/* ------------------------------------------------------------------ data */
+const LANES = [
+  { id: "launcher", x: 16, w: 268, title: "Your PC · Launcher", color: "var(--launcher)" },
+  { id: "brain", x: 300, w: 480, title: "AI brain · Python", color: "var(--brain)" },
+  { id: "files", x: 796, w: 136, title: "Bridge files", color: "var(--files)" },
+  { id: "attila", x: 948, w: 236, title: "Inside Attila", color: "var(--attila)" },
+];
+
+const NODES = {
+  player:     { lane: "launcher", x: 36,  y: 60,  w: 228, h: 58, icon: "🧑", title: "You", sub: "the human player" },
+  launcher:   { lane: "launcher", x: 36,  y: 170, w: 228, h: 58, icon: "🖥️", title: "Launcher app", sub: "profiles · Play / Attach" },
+  worker:     { lane: "launcher", x: 36,  y: 300, w: 228, h: 58, icon: "⚙️", title: "Session worker", sub: "runs the session safely" },
+  overlay:    { lane: "launcher", x: 36,  y: 430, w: 228, h: 58, icon: "💬", title: "F9 Diplomatic Court", sub: "chat over the game" },
+  watcher:    { lane: "brain", x: 320, y: 60,  w: 440, h: 58, icon: "⏱️", title: "Turn watcher", sub: "catches each LLM faction's turn and holds it" },
+  briefing:   { lane: "brain", x: 550, y: 170, w: 210, h: 58, icon: "🗺️", title: "Briefing", sub: "what the faction can see" },
+  memory:     { lane: "brain", x: 320, y: 170, w: 210, h: 58, icon: "📜", title: "Faction memory", sub: "remembers past turns" },
+  planner:    { lane: "brain", x: 550, y: 270, w: 210, h: 58, icon: "✍️", title: "Planner", sub: "writes the prompt" },
+  strategy:   { lane: "brain", x: 320, y: 270, w: 210, h: 58, icon: "🧭", title: "Strategic plan", sub: "big picture every N turns" },
+  providers:  { lane: "brain", x: 320, y: 370, w: 440, h: 84, icon: "🤖", title: "AI model", sub: "", chips: ["agy", "codex", "claude", "ollama"] },
+  validator:  { lane: "brain", x: 550, y: 480, w: 210, h: 58, icon: "✅", title: "Order checker", sub: "keeps orders legal" },
+  diplomacy:  { lane: "brain", x: 320, y: 570, w: 210, h: 58, icon: "🤝", title: "Diplomacy & chat", sub: "offers and conversations" },
+  state_json: { lane: "files", compact: true, x: 802, y: 170, w: 124, h: 58, icon: "📄", title: "state.json", sub: "the world" },
+  command:    { lane: "files", compact: true, x: 802, y: 300, w: 124, h: 58, icon: "📨", title: "command.json", sub: "orders in" },
+  result:     { lane: "files", compact: true, x: 802, y: 400, w: 124, h: 58, icon: "🧾", title: "results", sub: "receipts out" },
+  dipfiles:   { lane: "files", compact: true, x: 802, y: 570, w: 124, h: 58, icon: "✉️", title: "chat & offers", sub: "message files" },
+  attila:     { lane: "attila", x: 960, y: 60,  w: 212, h: 58, icon: "🏰", title: "Attila", sub: "the game engine" },
+  twase:      { lane: "attila", x: 960, y: 170, w: 212, h: 58, icon: "🔌", title: "TWASE", sub: "loads the mod scripts" },
+  reader:     { lane: "attila", x: 960, y: 270, w: 212, h: 58, icon: "👁️", title: "state_reader.lua", sub: "watches, never changes" },
+  writer:     { lane: "attila", x: 960, y: 370, w: 212, h: 58, icon: "🛠️", title: "state_writer.lua", sub: "carries out orders" },
+  dll:        { lane: "attila", x: 960, y: 490, w: 212, h: 58, icon: "🧩", title: "state_writer.dll", sub: "native helpers & hooks" },
+};
+
+// [id, from, to, label, routing] — routing: "h" horizontal sides, "v" vertical sides, or custom
+const EDGES = [
+  ["e_play", "player", "attila", "you play and click End Turn", "top"],
+  ["e_setup", "player", "launcher", "pick factions, models, Play/Attach", "v"],
+  ["e_start", "launcher", "worker", "starts a session", "v"],
+  ["e_run", "worker", "watcher", "runs the watcher", "h"],
+  ["e_chatin", "overlay", "worker", "your message", "v"],
+  ["e_held", "watcher", "briefing", "turn is held", "v"],
+  ["e_hold", "watcher", "command", "hold / release turn", "h"],
+  ["e_world", "state_json", "briefing", "reads the world", "h"],
+  ["e_mem2plan", "memory", "planner", "what it remembers", "v"],
+  ["e_brief2plan", "briefing", "planner", "situation", "v"],
+  ["e_prompt", "planner", "providers", "prompt", "v"],
+  ["e_orders", "providers", "validator", "JSON orders", "v"],
+  ["e_replan", "validator", "providers", "what happened → steps 2–3", "replan"],
+  ["e_cmds", "validator", "command", "legal orders", "h"],
+  ["e_receipts", "result", "validator", "what happened", "h"],
+  ["e_remember", "validator", "memory", "memory update", "remember"],
+  ["e_strat", "strategy", "providers", "deep-thinking call", "v"],
+  ["e_stratmem", "strategy", "memory", "plan stored", "v"],
+  ["e_dipask", "diplomacy", "providers", "decide / reply", "v"],
+  ["e_dipfiles", "dipfiles", "diplomacy", "requests & replies", "h"],
+  ["e_chatfile", "overlay", "dipfiles", "chat thread", "bottom"],
+  ["e_load", "attila", "twase", "loads at startup", "v"],
+  ["e_twase_reader", "twase", "reader", "auto-load", "v"],
+  ["e_dump", "reader", "state_json", "writes snapshot", "h"],
+  ["e_poll", "command", "writer", "polled every second", "h"],
+  ["e_results", "writer", "result", "writes receipts", "h"],
+  ["e_cm", "writer", "attila", "game commands", "rightside"],
+  ["e_native", "writer", "dll", "native calls", "v"],
+  ["e_hook", "dll", "attila", "hooks & checks", "rightside2"],
+  ["e_offer", "dll", "dipfiles", "AI offer captured", "h"],
+];
+
+const DETAILS = {
+  player: {
+    lane: "launcher", title: "You",
+    what: "You play your own faction normally. When you click End Turn, the AI factions take their turns — and the ones you gave to an LLM are played by an AI model instead of Attila's built-in AI.",
+    hood: ["Your turn is never touched: the bridge only acts on the factions in your roster.",
+           "Battles, dilemmas and offers aimed at you still pop up for you to decide (unless you turn on auto battle / auto diplomacy).",
+           "Press F9 at any time to talk to an LLM faction's court."],
+    analogy: "You are the only human at a table of board-game players — some opponents are run by the game, some by an AI you chose.",
+  },
+  launcher: {
+    lane: "launcher", title: "Launcher app", files: ["campaign_data/launcher/app.py", "campaign_data/launcher/profiles.py"],
+    what: "The desktop window where you choose which factions the LLM plays, which AI model each one uses, and how it should behave. Then you either launch Attila with a save or attach to a game that is already open.",
+    hood: ["Profiles store your roster, models, personalities and settings (Settings / Advanced, with ⓘ tooltips).",
+           "Check Preflight verifies the game folder, mod list, bridge scripts, the DLL and that each AI app (or Ollama) is reachable.",
+           "Scan Running Game reads the open campaign so only real, living factions can be added.",
+           "Install Bridge copies the scripts and DLL into Attila (and TWASE if missing) — Uninstall.exe removes everything again."],
+    analogy: "The team sheet before a match: who plays, in which position, with which tactics.",
+  },
+  worker: {
+    lane: "launcher", title: "Session worker", files: ["campaign_data/launcher/worker.py"],
+    what: "A background process that owns the running session, so the window stays responsive and nothing is left half-done if something breaks.",
+    hood: ["Talks to the launcher over JSON lines (stdin/stdout): start, pause, resume, stop, chat.",
+           "Skips factions that are already eliminated, and stops the session if every LLM faction dies.",
+           "Applies your profile settings (memory limits, Ollama context…) for the session, then restores them.",
+           "Fail-safe: on stop or error it releases any held turn so Attila is never left frozen; at the end it frees Ollama models from GPU memory."],
+    analogy: "The stage manager: you don't see them, but they make sure every scene starts and ends cleanly.",
+  },
+  overlay: {
+    lane: "launcher", title: "F9 Diplomatic Court", files: ["campaign_data/launcher/overlay.py"],
+    what: "A small always-on-top window you open with F9 while playing, to write to an LLM faction's ruler and read their replies — in character.",
+    hood: ["Uses a global hotkey (F9 by default, changeable) and needs Attila in borderless/windowed mode to appear on top.",
+           "Messages to eliminated factions are blocked; their court shows as † eliminated.",
+           "Replies arrive between turns or while the faction is thinking, and you get a gentle notification."],
+    analogy: "Sending an envoy with a letter — and getting a letter back.",
+  },
+  watcher: {
+    lane: "brain", title: "Turn watcher", files: ["ai_agent/faction_ai/watch_turns.py"],
+    what: "The conductor. It waits for Attila to reach one of your LLM factions, pauses that faction's turn, lets the AI plan and act, and then lets the game continue.",
+    hood: ["Arms a 'hold' for each LLM faction at FactionTurnStart: army movement is frozen and End Turn is disabled for that faction.",
+           "Attila's own AI still does the boring parts (research, upkeep) — the LLM takes over armies, building, recruiting and diplomacy.",
+           "Locks Attila's native outgoing diplomacy for LLM factions so only the LLM decides their treaties.",
+           "Detects save reloads and rewinds; on any error it releases the turn safely (fail-safe recovery)."],
+    analogy: "A referee who blows the whistle, lets one team huddle, and restarts play when they're ready.",
+  },
+  briefing: {
+    lane: "brain", title: "Briefing", files: ["ai_agent/faction_ai/briefing.py", "ai_agent/faction_ai/terrain_map.py"],
+    what: "Turns the huge raw game snapshot into a compact report from the faction's point of view: its cities, armies, money, neighbours, wars and threats.",
+    hood: ["Only what matters: nearby enemies and neutrals, wars at longer range, diplomacy partners further out.",
+           "Adds text maps of the terrain, siege odds, possible reinforcements and what can be built in each slot.",
+           "Optionally adds the faction's in-game lore and ruler traits so the AI stays in character.",
+           "Large empires use hybrid mode: border and crisis provinces in detail, calm interior summarised."],
+    analogy: "An intelligence officer's morning report instead of the entire library.",
+  },
+  memory: {
+    lane: "brain", title: "Faction memory", files: ["ai_agent/faction_ai/memory.py"],
+    what: "Each LLM faction keeps a small diary between turns: what it did, key events, lessons and promises. A new turn starts a fresh conversation, so this diary is how it remembers.",
+    hood: ["Turn history, milestones (captured cities, wars, peace), lessons, diplomacy notes and combat history — sizes set in Memory & chat limits.",
+           "Saved after every turn; reloading an older save rewinds memory to match.",
+           "The strategic plan is stored here too and guides every normal turn."],
+    analogy: "A general's campaign journal, read before every council of war.",
+  },
+  planner: {
+    lane: "brain", title: "Planner", files: ["ai_agent/faction_ai/planner.py", "ai_agent/faction_ai/run_turn.py"],
+    what: "Combines personality + memory + briefing into one prompt that asks for this turn's orders as strict JSON.",
+    hood: ["The personality prompt (e.g. 'Legend of Total War') sets the faction's character.",
+           "Lists exactly which order types exist and their rules, so the model answers in a format the game can use.",
+           "Turn planning modes: current (plan live), building shortlist (fewer options, fewer tokens) or split turn (prepare while another faction plays)."],
+    analogy: "The briefing letter handed to a commander, ending with 'reply with your orders on this form'.",
+  },
+  strategy: {
+    lane: "brain", title: "Strategic plan", files: ["ai_agent/faction_ai/planner.py (strategic review)"],
+    what: "Every few turns the faction stops to think about the big picture — goals, which wars to fight, whom to befriend — with a deeper-thinking model.",
+    hood: ["Runs every 3 turns by default (or after big shocks), usually in the background while you play your turn.",
+           "Uses its own model and thinking level (Strategy model / Strategy thinking in Settings).",
+           "The resulting plan is stored in memory and steers the quick turn-by-turn decisions."],
+    analogy: "A quarterly strategy meeting versus the daily stand-up.",
+  },
+  providers: {
+    lane: "brain", title: "AI model", files: ["ai_agent/agy_agent", "ai_agent/codex_agent", "ai_agent/claude_agent", "ai_agent/ollama_agent"],
+    what: "Where the thinking happens. Each faction can use a different AI app and model. Click a chip to see how that app is used.",
+    hood: ["All four keep one conversation per turn, so steps 2 and 3 of a turn only send a short 'here is what happened' update instead of everything again.",
+           "The app's coding tools are switched off — the model only reads and answers.",
+           "Model output is treated as data (JSON orders), never as code to run."],
+    analogy: "The commander's mind — you choose which mind each faction gets.",
+  },
+  chip_agy: {
+    lane: "brain", title: "agy (Antigravity)", files: ["ai_agent/agy_agent/client.py"],
+    what: "Google's Antigravity CLI, using your existing login.",
+    hood: ["Runs as a lightweight 'game agent' with no tools and a short system prompt (far fewer tokens).",
+           "Streams JSON in and out of one process per turn, kept alive between steps.",
+           "Thinking level is part of the model name (…-low / …-high)."],
+  },
+  chip_codex: {
+    lane: "brain", title: "codex", files: ["ai_agent/codex_agent/client.py"],
+    what: "OpenAI's Codex CLI, using your existing login.",
+    hood: ["Starts without coding tools, project files or plugins, in an empty folder.",
+           "Keeps a conversation thread so follow-up steps continue it.",
+           "Reasoning effort maps to the Thinking setting."],
+  },
+  chip_claude: {
+    lane: "brain", title: "claude (Claude Code)", files: ["ai_agent/claude_agent/client.py"],
+    what: "Anthropic's Claude Code CLI, using your subscription login (an API key is ignored unless you allow it).",
+    hood: ["Print mode with tools off, a short system prompt and no project settings, skills or plugins.",
+           "One streaming process per turn keeps the conversation.",
+           "Model aliases (sonnet, opus, haiku) always resolve to the newest model."],
+  },
+  chip_ollama: {
+    lane: "brain", title: "ollama (local models)", files: ["ai_agent/ollama_agent/client.py"],
+    what: "Free models running on your own PC through the Ollama app — no login, no quota.",
+    hood: ["Talks to Ollama's local server (127.0.0.1:11434) and asks for strict JSON.",
+           "Always uses one fixed context size per model (Ollama context, 32K by default) so the model is never reloaded between turns; prompts that don't fit are reported, never silently cut.",
+           "The model stays loaded during the session and is freed from GPU memory when you stop.",
+           "Thinking 'none' is fastest (~10 s per turn with a 9B model on an RTX 5070); low/high think first and take longer."],
+  },
+  validator: {
+    lane: "brain", title: "Order checker", files: ["ai_agent/faction_ai/executor.py", "ai_agent/faction_ai/run_turn.py"],
+    what: "Checks every order against the real game state before anything is sent: does that army exist, can it move, is that building allowed here, is there enough gold?",
+    hood: ["Impossible orders are rejected with a reason (e.g. 'army is in MUSTER stance — set DEFAULT first').",
+           "Up to 3 steps per turn: after orders run it reads the receipts, and if something worth a second look happened (an attack, a new army, a failed build, a rejected deal) the model gets a short update in the same conversation and sends more orders. Set with 'Re-plans per turn' (default 3; 1 = no follow-ups).",
+           "Successful results and lessons are written back to memory."],
+    analogy: "A quartermaster who refuses to sign orders for an army that doesn't exist.",
+  },
+  diplomacy: {
+    lane: "brain", title: "Diplomacy & chat", files: ["ai_agent/faction_ai/diplomatic_chat.py", "ai_agent/faction_ai/planner.py"],
+    what: "Handles everything social: your chat messages, offers from other factions to an LLM faction, and the LLM faction's own proposals.",
+    hood: ["Simple free offers (trade, non-aggression, military access) can be answered instantly by rules — no AI call.",
+           "Everything else goes to the model with the faction's attitude, memory and recent talks.",
+           "Attila's diplomacy can't trade cities; claims made in chat are treated as unverified."],
+    analogy: "The faction's chancellery: letters in, decisions and replies out.",
+  },
+  state_json: {
+    lane: "files", title: "state.json", files: ["state_reader/state.json"],
+    what: "A snapshot of the whole campaign written by the reader script: factions, regions, armies, characters, treaties and more.",
+    hood: ["Written on request (a unique ID in request.txt) so Python always knows the snapshot is fresh.",
+           "Only active factions are listed (at least one region or army), which is how eliminated factions are detected.",
+           "Plain files are the whole bridge: no network, no memory hacking of game data."],
+  },
+  command: {
+    lane: "files", title: "command.json", files: ["state_writer/command.json"],
+    what: "The inbox Attila reads: Python writes orders here (move, attack, build, recruit, diplomacy, hold/release turn).",
+    hood: ["Every command has a unique ID and a turn phase saying when it should run (immediately, at turn start, before turn end…).",
+           "Queued commands wait inside the game until their moment comes."],
+  },
+  result: {
+    lane: "files", title: "results", files: ["state_writer/result.json", "state_writer/results/<id>.json"],
+    what: "The receipts: for each command the game writes what happened — executed, rejected, and why.",
+    hood: ["Python waits for the matching command ID, so it never confuses old and new results.",
+           "Receipts feed the order checker's follow-up step and the turn report in the launcher."],
+  },
+  dipfiles: {
+    lane: "files", title: "chat & offer files", files: ["sessions/<profile>/chat/", "state_writer/diplomacy_request.json / diplomacy_response.json"],
+    what: "Message files for diplomacy: your chat threads, and requests from the game when an AI faction makes an offer to an LLM faction.",
+    hood: ["Chat threads are stored per profile and per faction, with the turn number.",
+           "Offer requests carry the exact terms; the answer goes back as a response file the DLL hands to Attila."],
+  },
+  attila: {
+    lane: "attila", title: "Attila (game engine)", files: ["Attila.exe", "empire.retail.dll"],
+    what: "The real game. It runs the campaign, battles and its own AI for every faction not given to an LLM.",
+    hood: ["Mods and saves are never overwritten: the bridge only adds its own scripts next to them.",
+           "Works with MK 1212 AD, vanilla ATTILA, Dawnless Days and other mods (Attach works with any mod).",
+           "Live campaign tests always use a disposable save copy."],
+  },
+  twase: {
+    lane: "attila", title: "TWASE", files: ["winmm.dll", "TWASE/TWASE.dll", "TWASE/config.ini"],
+    what: "The open-source Total War: ATTILA Script Extender. It lets Attila load extra Lua scripts without touching any mod pack.",
+    hood: ["winmm.dll is a small loader Windows picks up from the game folder; it starts TWASE.dll.",
+           "With auto_load_mods = true it loads every data/campaigns/<campaign>/mods/*/scripting.lua.",
+           "Installed automatically by Install Bridge if missing, and removed by the uninstaller only if this app installed it."],
+    analogy: "A power strip that lets you plug extra devices into the same socket.",
+  },
+  reader: {
+    lane: "attila", title: "state_reader.lua", files: ["data/campaigns/<campaign>/mods/state_reader/scripting.lua"],
+    what: "A read-only observer inside the game. When asked, it collects the campaign state and writes state.json.",
+    hood: ["Never changes the game — it only reads.",
+           "A few engine getters that crash after battles are deliberately never called.",
+           "Can dump everything, or focus on the factions that matter this turn to stay fast."],
+    analogy: "A scout who reports back but never fights.",
+  },
+  writer: {
+    lane: "attila", title: "state_writer.lua", files: ["data/campaigns/<campaign>/mods/state_writer/scripting.lua"],
+    what: "The executor inside the game. It reads command.json, runs each order through Attila's own scripting API, and writes the receipts.",
+    hood: ["Polls command.json once per second and at key turn events (turn start, before end turn…).",
+           "Uses the official campaign API (cm:move_to, cm:attack, building, recruiting, diplomacy…).",
+           "Strictly data-driven: it only runs known action types from JSON — never code from the model."],
+    analogy: "The officer who turns written orders into marching soldiers.",
+  },
+  dll: {
+    lane: "attila", title: "state_writer.dll", files: ["state_writer/native/state_writer.cpp → state_writer.dll"],
+    what: "A small native helper for things Lua alone can't do, loaded by the writer script.",
+    hood: ["Checks the exact game version (empire.retail.dll fingerprint) before enabling anything, so it won't break other builds.",
+           "Catches AI-to-LLM diplomacy offers (a hook on Attila's AI response) so the LLM can decide them.",
+           "Read-only trade checks (can these two factions trade?) without flashing the diplomacy screen.",
+           "Built from open source in state_writer/native/; it never touches the internet."],
+    analogy: "A specialist engineer the officer calls when the standard toolkit isn't enough.",
+  },
+};
+
+const TURN_STEPS = [
+  { title: "You end your turn", nodes: ["player", "attila"], edges: ["e_play"],
+    text: "You click End Turn. Attila starts processing the other factions one by one." },
+  { title: "Attila reaches an LLM faction", nodes: ["attila", "writer", "watcher"], edges: ["e_cm"],
+    text: "At that faction's FactionTurnStart, the writer script finds the 'hold' the watcher armed earlier." },
+  { title: "The turn is held", nodes: ["watcher", "command", "writer", "attila"], edges: ["e_hold", "e_poll", "e_cm"],
+    text: "Its armies are frozen and End Turn is disabled for it. Attila's own AI still handles research and upkeep — but movement, building and diplomacy wait for the LLM." },
+  { title: "Read the world", nodes: ["reader", "state_json", "briefing"], edges: ["e_dump", "e_world", "e_held"],
+    text: "The reader script writes a fresh snapshot of the campaign to state.json, and Python reads it." },
+  { title: "Build the briefing", nodes: ["briefing", "memory", "planner"], edges: ["e_brief2plan", "e_mem2plan"],
+    text: "The snapshot becomes a compact report from the faction's point of view, combined with its memory, strategic plan and personality." },
+  { title: "Ask the AI model", llm: 1, nodes: ["planner", "providers"], edges: ["e_prompt"],
+    text: "The prompt goes to the faction's chosen app and model (agy, codex, claude or a local Ollama model). It answers with JSON orders and a short explanation. This is step 1 — the model may get up to 3 steps in this turn." },
+  { title: "Check the orders", llm: 1, nodes: ["providers", "validator"], edges: ["e_orders"],
+    text: "Every order is checked against the real game state. Impossible ones are rejected with a reason instead of being sent." },
+  { title: "Carry them out", llm: 1, nodes: ["validator", "command", "writer", "attila", "result"], edges: ["e_cmds", "e_poll", "e_cm", "e_results", "e_receipts"],
+    text: "Legal orders go into command.json and Attila carries them out immediately — armies arrive, battles are fought, cities can fall — and receipts come back." },
+  { title: "Steps 2 and 3: look again", llm: 23, nodes: ["validator", "providers", "result", "command", "writer"], edges: ["e_receipts", "e_replan", "e_orders", "e_cmds"],
+    text: "Because Attila resolves orders instantly, step 1 can change the situation. If something worth a second look happened, the model gets a short update ('here is what happened') in the same conversation and sends more orders. This repeats up to 3 steps per turn (Settings → Re-plans per turn).",
+    more: ["Triggers: an attack was launched, a new army was raised, a building was dismantled (rebuild the slot), a build or repair failed, a meaningful deal was rejected, or orders were rejected for real reasons.",
+           "Example: Austria captured Venice in step 1 — in step 2 a second army moved in to support.",
+           "Example: step 1 dismantles a building, step 2 builds a military one in the freed slot.",
+           "An army that already moved or attacked in step 1 can't be sent somewhere else in step 2, unless something new happened (new enemy, battle, stuck).",
+           "Nothing worth a second look? The turn ends after step 1 — peaceful turns stay fast and cheap."] },
+  { title: "Remember", nodes: ["validator", "memory"], edges: ["e_remember"],
+    text: "The turn summary, lessons and promises are saved to the faction's memory for next turn." },
+  { title: "Release the turn", nodes: ["watcher", "command", "writer", "attila"], edges: ["e_hold", "e_poll", "e_cm"],
+    text: "Movement is unfrozen and the turn ends. Attila moves on to the next faction — another LLM faction repeats these steps, and eventually it's your turn again." },
+];
+
+const FLOWS = [
+  { title: "You talk to a court (F9)", blurb: "Your letter, the ruler's reply.",
+    steps: [
+      { nodes: ["player", "overlay"], edges: [], text: "Press F9 in game and write to an LLM faction's ruler." },
+      { nodes: ["overlay", "worker", "dipfiles"], edges: ["e_chatin", "e_chatfile"], text: "The message is saved to that faction's chat thread." },
+      { nodes: ["dipfiles", "diplomacy", "providers", "memory"], edges: ["e_dipfiles", "e_dipask"], text: "The faction reads it with its memory and attitude toward you, and the model writes an in-character reply." },
+      { nodes: ["providers", "diplomacy", "dipfiles", "overlay"], edges: ["e_dipask", "e_dipfiles", "e_chatfile", "e_chatin"], text: "The reply lands in the chat thread and appears in the overlay. Eliminated factions can't receive messages." },
+    ] },
+  { title: "An AI faction makes an offer", blurb: "Attila's AI proposes a deal to an LLM faction.",
+    steps: [
+      { nodes: ["attila", "dll"], edges: ["e_hook"], text: "An Attila-controlled faction proposes something (trade, peace, alliance…) to an LLM faction." },
+      { nodes: ["dll", "dipfiles"], edges: ["e_offer"], text: "The DLL's hook catches Attila's AI response and writes the exact terms as a request." },
+      { nodes: ["dipfiles", "diplomacy"], edges: ["e_dipfiles"], text: "Simple free offers (trade, non-aggression, access) can be answered instantly by rules — no AI call needed." },
+      { nodes: ["diplomacy", "providers"], edges: ["e_dipask"], text: "Anything else goes to the model, which decides based on attitude, interests and memory." },
+      { nodes: ["diplomacy", "dipfiles", "dll", "attila"], edges: ["e_dipfiles", "e_offer", "e_hook"], text: "The answer goes back through the DLL to Attila, which accepts or declines the deal." },
+    ] },
+  { title: "Strategic plan", blurb: "The big picture every few turns.",
+    steps: [
+      { nodes: ["briefing", "memory", "strategy"], edges: ["e_stratmem"], text: "Every 3 turns (or after a shock) the faction steps back to plan its goals." },
+      { nodes: ["strategy", "providers"], edges: ["e_strat"], text: "A deeper-thinking call — usually in the background while you play your own turn." },
+      { nodes: ["strategy", "memory", "planner"], edges: ["e_stratmem", "e_mem2plan"], text: "The plan is stored in memory and guides every normal turn until the next review." },
+    ] },
+];
+
+/* ------------------------------------------------------------- rendering */
+const svg = document.getElementById("map");
+const panel = document.getElementById("panel");
+const NS = "http://www.w3.org/2000/svg";
+const laneColor = id => LANES.find(l => l.id === id).color;
+const el = (tag, attrs = {}, parent) => {
+  const node = document.createElementNS(NS, tag);
+  for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
+  if (parent) parent.appendChild(node);
+  return node;
+};
+
+function center(n) { return { x: n.x + n.w / 2, y: n.y + n.h / 2 }; }
+
+function edgePath(fromId, toId, route) {
+  const a = NODES[fromId], b = NODES[toId];
+  const ca = center(a), cb = center(b);
+  if (route === "top") {
+    const y = 24, x1 = a.x + 16, x2 = b.x + b.w - 18;
+    return `M ${x1} ${a.y} C ${x1} ${y}, ${x1 + 20} ${y}, ${x1 + 60} ${y} L ${x2 - 60} ${y} C ${x2 - 20} ${y}, ${x2} ${y}, ${x2} ${b.y}`;
+  }
+  if (route === "bottom") {
+    const y = 652;
+    return `M ${ca.x} ${a.y + a.h} C ${ca.x} ${y}, ${ca.x + 60} ${y}, ${ca.x + 160} ${y} L ${cb.x - 80} ${y} C ${cb.x - 20} ${y}, ${cb.x} ${y}, ${cb.x} ${b.y + b.h}`;
+  }
+  if (route === "rightside" || route === "rightside2") {
+    const x = route === "rightside" ? 1180 : 1190;
+    return `M ${a.x + a.w} ${ca.y} C ${x} ${ca.y}, ${x} ${ca.y}, ${x} ${ca.y - 30} L ${x} ${cb.y + 30} C ${x} ${cb.y}, ${x} ${cb.y}, ${b.x + b.w} ${cb.y}`;
+  }
+  if (route === "replan") {
+    // loop from the order checker's left side, through the empty space, back up into the AI model
+    const ex = a.x - 120;
+    return `M ${a.x} ${a.y + 34} C ${ex + 30} ${a.y + 34}, ${ex} ${a.y + 20}, ${ex} ${b.y + b.h}`;
+  }
+  if (route === "remember") {
+    // validator (right column) -> gap above diplomacy -> left corridor -> memory's left side
+    const gy = a.y + a.h + 16, cx = 307;
+    return `M ${a.x + 40} ${a.y + a.h} C ${a.x + 40} ${gy}, ${a.x + 30} ${gy}, ${a.x + 10} ${gy} L ${cx + 14} ${gy} C ${cx} ${gy}, ${cx} ${gy - 14}, ${cx} ${gy - 28} L ${cx} ${cb.y + 14} C ${cx} ${cb.y}, ${cx + 4} ${cb.y}, ${b.x} ${cb.y}`;
+  }
+  if (route === "v") {
+    const down = cb.y > ca.y;
+    const y1 = down ? a.y + a.h : a.y, y2 = down ? b.y : b.y + b.h;
+    const x1 = Math.max(a.x + 20, Math.min(a.x + a.w - 20, cb.x));
+    const x2 = Math.max(b.x + 20, Math.min(b.x + b.w - 20, ca.x));
+    const my = (y1 + y2) / 2;
+    return `M ${x1} ${y1} C ${x1} ${my}, ${x2} ${my}, ${x2} ${y2}`;
+  }
+  const right = cb.x > ca.x;
+  const x1 = right ? a.x + a.w : a.x, x2 = right ? b.x : b.x + b.w;
+  const mx = (x1 + x2) / 2;
+  return `M ${x1} ${ca.y} C ${mx} ${ca.y}, ${mx} ${cb.y}, ${x2} ${cb.y}`;
+}
+
+function render() {
+  const defs = el("defs", {}, svg);
+  const marker = el("marker", { id: "arrow", viewBox: "0 0 10 10", refX: "9", refY: "5", markerWidth: "7", markerHeight: "7", orient: "auto-start-reverse" }, defs);
+  el("path", { d: "M 0 0 L 10 5 L 0 10 z", fill: "#6b7a89" }, marker);
+  const markerOn = el("marker", { id: "arrow-on", viewBox: "0 0 10 10", refX: "9", refY: "5", markerWidth: "7", markerHeight: "7", orient: "auto-start-reverse" }, defs);
+  el("path", { d: "M 0 0 L 10 5 L 0 10 z", fill: "#d9ad55" }, markerOn);
+
+  for (const lane of LANES) {
+    el("rect", { class: "lane-bg", x: lane.x, y: 6, width: lane.w, height: 660, fill: lane.color, "fill-opacity": "0.06", stroke: lane.color, "stroke-opacity": "0.25" }, svg);
+    const t = el("text", { class: "lane-title", x: lane.x + lane.w / 2, y: 50, "text-anchor": "middle", fill: lane.color }, svg);
+    t.textContent = lane.title;
+  }
+
+  const edgeLayer = el("g", { id: "edges" }, svg);
+  const labelSpecs = [];
+  for (const [id, from, to, label, route] of EDGES) {
+    const g = el("g", { class: "edge", id }, edgeLayer);
+    const d = edgePath(from, to, route);
+    el("path", { class: "line", d, "marker-end": "url(#arrow)" }, g);
+    const probe = el("path", { d, fill: "none", stroke: "transparent", "stroke-width": "14" }, g);
+    el("title", {}, g).textContent = label;  // hover tooltip on every arrow
+    g.addEventListener("mouseenter", () => document.querySelector(`.edge-label[data-edge="${id}"]`)?.classList.add("show"));
+    g.addEventListener("mouseleave", () => {
+      const t = document.querySelector(`.edge-label[data-edge="${id}"]`);
+      if (t && !g.classList.contains("active")) t.classList.remove("show");
+    });
+    const len = probe.getTotalLength();
+    // Short hops between neighbouring blocks get only the tooltip: a label would sit on the blocks.
+    if (len >= 90) labelSpecs.push({ id, label, route, mid: probe.getPointAtLength(len / 2) });
+  }
+
+  const nodeLayer = el("g", { id: "nodes" }, svg);
+  for (const [id, n] of Object.entries(NODES)) {
+    const g = el("g", { class: "node" + (n.compact ? " compact" : ""), id: "n_" + id, tabindex: "0", role: "button", "aria-label": n.title }, nodeLayer);
+    el("rect", { class: "box", x: n.x, y: n.y, width: n.w, height: n.h, rx: 11, stroke: laneColor(n.lane) }, g);
+    const pad = n.compact ? 30 : 42;
+    const icon = el("text", { class: "icon", x: n.x + (n.compact ? 9 : 14), y: n.y + 35 }, g);
+    icon.textContent = n.icon;
+    const title = el("text", { class: "title", x: n.x + pad, y: n.y + (n.chips ? 26 : 25) }, g);
+    title.textContent = n.title;
+    if (n.sub) {
+      const sub = el("text", { class: "sub", x: n.x + pad, y: n.y + 43 }, g);
+      sub.textContent = n.sub;
+    }
+    if (n.chips) {
+      const sub = el("text", { class: "sub", x: n.x + 120, y: n.y + 26 }, g);
+      sub.textContent = "click an app to look inside";
+      n.chips.forEach((chip, i) => {
+        const cg = el("g", { class: "chip", id: "chip_" + chip, tabindex: "0", role: "button", "aria-label": chip }, g);
+        const cx = n.x + 42 + i * 98;
+        el("rect", { x: cx, y: n.y + 40, width: 88, height: 30, rx: 8 }, cg);
+        const ct = el("text", { x: cx + 44, y: n.y + 60, "text-anchor": "middle" }, cg);
+        ct.textContent = chip;
+        cg.addEventListener("click", ev => { ev.stopPropagation(); showDetails("chip_" + chip); });
+        cg.addEventListener("keydown", ev => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); ev.stopPropagation(); showDetails("chip_" + chip); } });
+      });
+    }
+    g.addEventListener("click", () => showDetails(id));
+    g.addEventListener("keydown", ev => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); showDetails(id); } });
+  }
+  // Labels sit above the blocks so they are never hidden; a dark halo keeps them readable.
+  const labelLayer = el("g", { id: "edge-labels" }, svg);
+  for (const { id, label, route, mid } of labelSpecs) {
+    // Labels on the vertical lines along the right edge run vertically beside the line.
+    const side = String(route).startsWith("rightside");
+    const attrs = side
+      ? { x: mid.x - 5, y: mid.y, "text-anchor": "middle", transform: `rotate(-90 ${mid.x - 5} ${mid.y})` }
+      : { x: mid.x, y: mid.y - 6, "text-anchor": "middle" };
+    const text = el("text", { class: "edge-label", "data-edge": id, ...attrs }, labelLayer);
+    text.textContent = label;
+  }
+  el("g", { id: "pulses" }, svg);
+}
+
+/* ------------------------------------------------------------- highlight */
+let pulseTimer = null;
+function highlight(nodeIds = [], edgeIds = []) {
+  svg.classList.toggle("dim", nodeIds.length > 0 || edgeIds.length > 0);
+  document.querySelectorAll(".node").forEach(n => n.classList.toggle("active", nodeIds.includes(n.id.slice(2))));
+  document.querySelectorAll(".edge").forEach(e => {
+    const on = edgeIds.includes(e.id);
+    e.classList.toggle("active", on);
+    e.querySelector("path.line").setAttribute("marker-end", on ? "url(#arrow-on)" : "url(#arrow)");
+  });
+  document.querySelectorAll(".edge-label").forEach(t => t.classList.toggle("show", edgeIds.includes(t.dataset.edge)));
+  animatePulses(edgeIds);
+}
+
+function animatePulses(edgeIds) {
+  if (pulseTimer) cancelAnimationFrame(pulseTimer);
+  const layer = document.getElementById("pulses");
+  layer.innerHTML = "";
+  const paths = edgeIds.map(id => document.querySelector(`#${id} path.line`)).filter(Boolean);
+  if (!paths.length || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  const dots = paths.map(() => el("circle", { r: 5, class: "pulse" }, layer));
+  const start = performance.now();
+  const per = 1100;
+  const tick = now => {
+    const t = (now - start);
+    paths.forEach((p, i) => {
+      const local = ((t - i * (per / 2.2)) % (per * paths.length * 0.6 + per)) / per;
+      const len = p.getTotalLength();
+      const f = Math.min(Math.max(local, 0), 1);
+      const pt = p.getPointAtLength(f * len);
+      dots[i].setAttribute("cx", pt.x);
+      dots[i].setAttribute("cy", pt.y);
+      dots[i].setAttribute("opacity", local >= 0 && local <= 1 ? 1 : 0);
+    });
+    pulseTimer = requestAnimationFrame(tick);
+  };
+  pulseTimer = requestAnimationFrame(tick);
+}
+
+/* ----------------------------------------------------------------- panel */
+const esc = s => String(s).replace(/[&<>]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
+
+function detailsHTML(id) {
+  const d = DETAILS[id];
+  const color = laneColor(d.lane);
+  const icon = id.startsWith("chip_") ? "🤖" : NODES[id].icon;
+  let html = `<div class="kicker" style="color:${color}">${esc(LANES.find(l => l.id === d.lane).title)}</div>`;
+  html += `<h2><span>${icon}</span>${esc(d.title)}</h2>`;
+  html += `<p>${esc(d.what)}</p>`;
+  if (d.hood) html += `<h3>Under the hood</h3><ul>${d.hood.map(h => `<li>${esc(h)}</li>`).join("")}</ul>`;
+  if (d.files) html += `<h3>Where it lives</h3><ul>${d.files.map(f => `<li><code>${esc(f)}</code></li>`).join("")}</ul>`;
+  if (d.analogy) html += `<div class="analogy">${esc(d.analogy)}</div>`;
+  return html;
+}
+
+let mode = "map", stepIndex = 0, flowIndex = 0, playTimer = null;
+
+function showDetails(id) {
+  document.querySelectorAll(".node, .chip").forEach(n => n.classList.remove("selected"));
+  const target = id.startsWith("chip_") ? document.getElementById(id) : document.getElementById("n_" + id);
+  if (target) target.classList.add("selected");
+  if (mode === "map") {
+    const related = EDGES.filter(e => e[1] === id || e[2] === id || (id.startsWith("chip_") && (e[1] === "providers" || e[2] === "providers")));
+    const nodeIds = new Set([id.startsWith("chip_") ? "providers" : id]);
+    related.forEach(e => { nodeIds.add(e[1]); nodeIds.add(e[2]); });
+    highlight([...nodeIds], related.map(e => e[0]));
+    panel.innerHTML = detailsHTML(id) + `<p style="margin-top:16px;color:var(--muted);font-size:13px">Highlighted: everything this block talks to. Hover an arrow to read what flows along it.</p>`;
+  } else {
+    panel.innerHTML = detailsHTML(id) + `<div class="stepper"><button class="primary" id="backToSteps">← Back to the walkthrough</button></div>`;
+    document.getElementById("backToSteps").onclick = () => (mode === "turn" ? showStep(stepIndex) : showFlowStep(flowIndex, flowStep));
+  }
+}
+
+function introMap() {
+  highlight();
+  document.querySelectorAll(".node, .chip").forEach(n => n.classList.remove("selected"));
+  panel.innerHTML = `
+    <div class="kicker" style="color:var(--gold)">Start here</div>
+    <h2>The big picture</h2>
+    <p>Two worlds talk to each other through plain files:</p>
+    <ul>
+      <li><b style="color:var(--launcher)">The launcher</b> on your PC, where you set everything up.</li>
+      <li><b style="color:var(--brain)">The AI brain</b> — Python that reads the game, asks an AI model and checks its answers.</li>
+      <li><b style="color:var(--attila)">Inside Attila</b> — small scripts loaded by TWASE that read the world and carry out orders.</li>
+    </ul>
+    <p>They never share memory or a network connection: the brain writes orders into <code>command.json</code>, the game writes the world into <code>state.json</code> and receipts back.</p>
+    <h3>Try this</h3>
+    <ul>
+      <li>Click any block — e.g. <b>Turn watcher</b> or <b>state_writer.dll</b>.</li>
+      <li>Click an app inside <b>AI model</b> (agy, codex, claude, ollama).</li>
+      <li>Open <b>One AI turn</b> above for the full story, step by step.</li>
+    </ul>
+    <div class="analogy">Think of it as a chess game played by post: the board (Attila) and the players (AI models) never meet — letters (files) carry every move.</div>`;
+}
+
+function stepperHTML(index, total, onLabel) {
+  const dots = Array.from({ length: total }, (_, i) => `<button aria-label="Step ${i + 1}" data-i="${i}" class="${i === index ? "on" : ""}"></button>`).join("");
+  return `<div class="dots">${dots}</div>
+    <div class="stepper">
+      <button id="prev" aria-label="Previous step">←</button>
+      <button id="play" class="primary">${playTimer ? "❚❚ Pause" : "▶ " + onLabel}</button>
+      <button id="next" aria-label="Next step">→</button>
+      <span class="count">${index + 1} / ${total}</span>
+    </div>`;
+}
+
+function showStep(i) {
+  stepIndex = (i + TURN_STEPS.length) % TURN_STEPS.length;
+  const s = TURN_STEPS[stepIndex];
+  highlight(s.nodes, s.edges);
+  const badges = s.llm ? `<div class="llm-steps"><span class="lbl">Model steps this turn:</span>${
+    [1, 2, 3].map(n => s.llm === 1
+      ? `<span class="pill ${n === 1 ? "on" : ""}">Step ${n}</span>`
+      : `<span class="pill ${n === 1 ? "done" : "maybe"}">Step ${n}${n === 1 ? " ✓" : ""}</span>`).join("")
+  }${s.llm === 1 ? "" : `<span class="note">(2 and 3 only if needed)</span>`}</div>` : "";
+  const more = s.more ? `<ul>${s.more.map(m => `<li>${esc(m)}</li>`).join("")}</ul>` : "";
+  panel.innerHTML = `
+    <div class="kicker" style="color:var(--gold)">One AI turn · ${stepIndex + 1} of ${TURN_STEPS.length}</div>
+    <h2>${esc(s.title)}</h2>
+    ${stepperHTML(stepIndex, TURN_STEPS.length, "Play")}
+    ${badges}
+    <p>${esc(s.text)}</p>
+    ${more}
+    <p style="color:var(--muted);font-size:13px;margin-top:14px">Tip: click any highlighted block to look under the hood, then come back.</p>`;
+  bindStepper(() => showStep(stepIndex - 1), () => showStep(stepIndex + 1), n => showStep(n), () => togglePlay(() => showStep(stepIndex + 1), () => showStep(stepIndex)));
+}
+
+let flowStep = 0;
+function showFlowStep(fi, si) {
+  flowIndex = fi;
+  const flow = FLOWS[fi];
+  flowStep = (si + flow.steps.length) % flow.steps.length;
+  const s = flow.steps[flowStep];
+  highlight(s.nodes, s.edges);
+  const list = FLOWS.map((f, i) => `<button data-flow="${i}" class="${i === fi ? "on" : ""}"><strong>${esc(f.title)}</strong><span>${esc(f.blurb)}</span></button>`).join("");
+  panel.innerHTML = `
+    <div class="kicker" style="color:var(--gold)">Diplomacy &amp; chat</div>
+    <h2>${esc(flow.title)}</h2>
+    ${stepperHTML(flowStep, flow.steps.length, "Play")}
+    <p>${esc(s.text)}</p>
+    <h3>Other flows</h3>
+    <div class="flows">${list}</div>`;
+  panel.querySelectorAll("[data-flow]").forEach(b => b.onclick = () => { stopPlay(); showFlowStep(+b.dataset.flow, 0); });
+  bindStepper(() => showFlowStep(flowIndex, flowStep - 1), () => showFlowStep(flowIndex, flowStep + 1), n => showFlowStep(flowIndex, n),
+              () => togglePlay(() => showFlowStep(flowIndex, flowStep + 1), () => showFlowStep(flowIndex, flowStep)));
+}
+
+function bindStepper(prev, next, jump, play) {
+  document.getElementById("prev").onclick = () => { stopPlay(); prev(); };
+  document.getElementById("next").onclick = () => { stopPlay(); next(); };
+  document.getElementById("play").onclick = play;
+  panel.querySelectorAll(".dots button").forEach(b => b.onclick = () => { stopPlay(); jump(+b.dataset.i); });
+}
+
+function togglePlay(advance, redraw) {
+  if (playTimer) { stopPlay(); redraw(); return; }
+  playTimer = setInterval(advance, 3800);
+  redraw();
+}
+function stopPlay() { if (playTimer) { clearInterval(playTimer); playTimer = null; } }
+
+function setMode(next) {
+  stopPlay();
+  mode = next;
+  document.querySelectorAll(".modes button").forEach(b => b.setAttribute("aria-selected", String(b.dataset.mode === next)));
+  document.querySelectorAll(".node, .chip").forEach(n => n.classList.remove("selected"));
+  if (next === "map") introMap();
+  else if (next === "turn") showStep(0);
+  else showFlowStep(0, 0);
+}
+
+document.querySelectorAll(".modes button").forEach(b => b.onclick = () => setMode(b.dataset.mode));
+svg.addEventListener("click", ev => {
+  if (mode === "map" && !ev.target.closest(".node, .chip, .edge")) introMap();
+});
+document.addEventListener("keydown", ev => {
+  if (ev.target.closest && ev.target.closest(".node, .chip") && (ev.key === "Enter" || ev.key === " ")) return;
+  if (ev.key === "Escape") { setMode("map"); return; }
+  if (ev.key === "ArrowRight" || ev.key === "ArrowLeft") {
+    const dir = ev.key === "ArrowRight" ? 1 : -1;
+    stopPlay();
+    if (mode === "map") { setMode("turn"); return; }
+    if (mode === "turn") showStep(stepIndex + dir);
+    else showFlowStep(flowIndex, flowStep + dir);
+  }
+});
+
+function openFromHash() {
+  const h = decodeURIComponent(location.hash.slice(1));
+  let m;
+  if ((m = h.match(/^turn-(\d+)$/))) { setMode("turn"); showStep(+m[1] - 1); }
+  else if ((m = h.match(/^flow-(\d+)(?:-(\d+))?$/))) { setMode("diplomacy"); showFlowStep(+m[1] - 1, (+m[2] || 1) - 1); }
+  else if ((m = h.match(/^node-([\w]+)$/)) && DETAILS[m[1]]) { setMode("map"); showDetails(m[1]); }
+  else setMode("map");
+}
+window.addEventListener("hashchange", openFromHash);
+
+render();
+openFromHash();
+</script>
+</body>
+</html>

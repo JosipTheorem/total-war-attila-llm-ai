@@ -2,7 +2,7 @@
 
 This document describes the active workspace layout under `<REPO_ROOT>`, how components talk to the running game (`<ATTILA_GAME_ROOT>`, e.g., Medieval Kingdoms 1212 AD, Vanilla ATTILA, or Dawnless Days), and what is verified offline vs. live in-game. (Player-facing setup and usage docs live under [`docs/humans/`](../humans/GETTING_STARTED.md).)
 
-For project rules and constraints, always read [AGENTS.md](../../AGENTS.md), [HOW_TO_RUN_LIVE_TESTS.md](HOW_TO_RUN_LIVE_TESTS.md), and [ATTILA_LLM_AI_AGENT_BRIEF.md](../../ATTILA_LLM_AI_AGENT_BRIEF.md) first. Standard live campaign testing runs directly through Windows Python (`launch_continue` + `watch_turns` + `end_turn`) in silent background 5-turn blocks — never via Computer Use or `.bat` files on Windows (see [HOW_TO_RUN_LIVE_TESTS.md](HOW_TO_RUN_LIVE_TESTS.md)).
+For project rules and constraints, always read [AGENTS.md](../../AGENTS.md) and [HOW_TO_RUN_LIVE_TESTS.md](HOW_TO_RUN_LIVE_TESTS.md) first. Standard live campaign testing runs directly through Windows Python (`launch_continue` + `watch_turns` + `end_turn`) in silent background 5-turn blocks — never via Computer Use or `.bat` files on Windows (see [HOW_TO_RUN_LIVE_TESTS.md](HOW_TO_RUN_LIVE_TESTS.md)).
 
 ---
 

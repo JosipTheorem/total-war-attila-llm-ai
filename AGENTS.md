@@ -5,7 +5,7 @@
 - Read `README.md`, `docs/agents/architecture.md`, `docs/agents/HOW_TO_RUN_LIVE_TESTS.md`, and `docs/agents/experiment-log.md` before expanding scope.
 - Use simple Python modules and explicit names. Avoid empty future architecture.
 - Runtime code must use Python 3.11+ stdlib + Tkinter only (no third-party `pip` runtime dependencies; `lupa` is optional for Lua unit tests).
-- Keep the original brief (`ATTILA_LLM_AI_AGENT_BRIEF.md`) unchanged. Update `docs/agents/experiment-log.md` with actual live results.
+- Update `docs/agents/experiment-log.md` with actual live results.
 - Distinguish documented APIs, offline tests and real in-game tests. Never invent
   telemetry, costs, reachability, faction keys, model availability or passing results.
 

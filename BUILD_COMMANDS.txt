@@ -1,0 +1,20 @@
+How to build the ATTILA LLM AI release (run in PowerShell)
+==========================================================
+
+cd "C:\Users\dujme\Desktop\total_war_smart_ai"
+python -m unittest discover -s tests
+python build_release.py --version 1.1.0
+
+Result:
+  release\ATTILA_LLM_AI_v1.1.0.zip   <- send this file to others
+  dist\ATTILA LLM AI\                <- the unzipped app folder (ATTILA LLM AI.exe + Uninstall.exe)
+
+Change 1.1.0 to whatever version number you want in the zip name.
+
+Optional flags for build_release.py:
+  --twase-dir "<folder>"   use TWASE from this folder (must contain winmm.dll and TWASE\)
+  --no-twase               build without bundling TWASE
+
+One-time setup on a new PC (only if .venv_build does not exist yet):
+  python -m venv .venv_build
+  .venv_build\Scripts\python -m pip install pyinstaller

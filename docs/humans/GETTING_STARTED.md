@@ -42,3 +42,7 @@ Give rival factions in **Total War: ATTILA** real AI brains — and talk directl
 ---
 
 **Next:** [User Guide](USER_GUIDE.md) · [FAQ](FAQ.md)
+
+---
+
+**Curious how it works?** Open [`HOW_IT_WORKS.html`](HOW_IT_WORKS.html) in your browser for an interactive map of the whole system — click any block to look under the hood, or step through one AI turn.
