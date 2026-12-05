@@ -20,6 +20,16 @@ Works with Codex (`codex`), Claude Code (`claude`) and Antigravity (`agy`) using
 - **Mods and vanilla:** an MK 1212 AD preset, plus **Attach to Running Game** for vanilla ATTILA, DLCs, Dawnless Days and other mods.
 - **Safe by design:** your mods, saves and game files are never overwritten, and a full uninstaller removes everything again.
 
+### What the AI controls (and what it doesn't)
+
+| The LLM decides | Attila's own AI still handles |
+|---|---|
+| **Armies:** moving, attacking armies and settlements, stances, recruiting, sieges, raising, merging, transferring and disbanding units, appointing generals | Tax levels |
+| **Cities:** constructing, repairing and dismantling buildings | Governors and province management |
+| **Diplomacy:** war, peace, deals and treaties it proposes, and answers to offers from other factions | Edicts, research, agents (spies, champions, priests), character skills, family and politics |
+
+During an LLM faction's turn, Attila's own AI still runs its normal phase for that faction, but its armies are frozen and its outgoing diplomacy is locked, so army movement and treaties are decided by the LLM only. The native phase can still spend some gold on its own management.
+
 ---
 
 ## Explore
@@ -61,6 +71,7 @@ Works with Codex (`codex`), Claude Code (`claude`) and Antigravity (`agy`) using
 ## Known Limitations
 
 - **Ollama support is new.** It has been tested with real turn prompts outside the game, but not yet in a full in-game campaign.
+- **Partial control:** taxes, governors, edicts, research, agents and character skills stay with Attila's own AI (see [What the AI controls](#what-the-ai-controls-and-what-it-doesnt)).
 - **Speed:** every AI faction thinks during the AI turns, so more factions means longer waits. 1–5 factions are recommended for comfortable play (the hard limit is 100).
 - **Windows only.**
 
@@ -155,6 +166,12 @@ Limits of the bundled build:
 - **Size:** tens of MB, because the interpreter, standard library and Tcl/Tk are included.
 - **Antivirus:** PyInstaller exes are sometimes flagged because malware uses the same packer. Code-signing the exe reduces that.
 - **AI apps aren't bundled.** Users still need their own signed-in `agy`/`codex`/`claude` or a running Ollama. The app only finds and calls them.
+
+---
+
+## License
+
+[MIT](LICENSE): free to use, modify and share, including in other projects, as long as the copyright notice stays included. Bundled third-party software keeps its own license (see `THIRD_PARTY_NOTICES.txt`).
 
 ---
 
