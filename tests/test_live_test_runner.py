@@ -1,0 +1,84 @@
+"""Offline tests for campaign_data/live_test/run_live_test.py (nothing is launched)."""
+
+from __future__ import annotations
+
+import importlib.util
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+_spec = importlib.util.spec_from_file_location("run_live_test", REPO_ROOT / "campaign_data" / "live_test" / "run_live_test.py")
+rlt = importlib.util.module_from_spec(_spec)
+assert _spec.loader is not None
+sys.modules["run_live_test"] = rlt  # dataclasses need the module registered before it runs
+_spec.loader.exec_module(rlt)
+
+
+class LiveTestRunnerTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        root = Path(self.tmp.name)
+        self.save_dir = root / "saves"
+        self.game_root = root / "game"
+        self.save_dir.mkdir()
+        self.game_root.mkdir()
+        (self.game_root / "Attila.exe").write_bytes(b"")
+        (self.save_dir / "AI_VANILLA_AKSUM.save").write_bytes(b"save")
+
+    def plan(self, *argv: str):
+        return rlt.build_plan(rlt.parse_args(list(argv)), save_dir=self.save_dir, game_root=self.game_root)
+
+    def test_preset_resolves_without_problems(self) -> None:
+        plan = self.plan("--world", "vanilla", "--fresh")
+        self.assertEqual(plan.problems, [])
+        self.assertEqual(plan.player_faction, "att_fact_axum")
+        self.assertEqual(len(plan.factions), 4)
+        self.assertEqual(plan.used_mods, "empty")
+        self.assertEqual(plan.ai.agent, rlt.config.AGENT)
+        self.assertEqual(plan.disposable_save.parent, self.save_dir)
+        self.assertNotEqual(plan.disposable_save.name, "AI_VANILLA_AKSUM.save")  # the base save is never played
+
+    def test_overrides_and_app_default_model(self) -> None:
+        plan = self.plan("--world", "vanilla", "--factions", "att_fact_a, att_fact_b", "--agent", "claude",
+                         "--thinking", "low", "--max-steps", "1", "--label", "mine")
+        self.assertEqual(plan.factions, ("att_fact_a", "att_fact_b"))
+        self.assertEqual((plan.ai.agent, plan.ai.model, plan.ai.thinking), ("claude", None, "low"))
+        self.assertEqual(plan.max_steps, 1)
+        self.assertEqual(plan.run_dir.name, "mine")
+
+    def test_problems_are_reported(self) -> None:
+        plan = self.plan("--world", "vanilla", "--base-save", "missing.save", "--agent", "ollama",
+                         "--factions", "att_fact_axum", "--used-mods", "nope.txt")
+        joined = " | ".join(plan.problems)
+        for expected in ("Base save not found", "needs --model", "cannot also be an LLM faction", "--used-mods file"):
+            self.assertIn(expected, joined)
+
+    def test_fresh_and_restore_latest_are_exclusive(self) -> None:
+        with self.assertRaises(SystemExit):
+            rlt.parse_args(["--world", "vanilla", "--fresh", "--restore-latest"])
+
+    def test_dry_run_launches_nothing(self) -> None:
+        ready = self.plan("--world", "vanilla")
+        with mock.patch.object(rlt, "build_plan", return_value=ready), \
+             mock.patch.object(rlt, "run") as run, mock.patch.object(rlt.subprocess, "Popen") as popen:
+            self.assertEqual(rlt.main(["--world", "vanilla", "--dry-run"]), 0)
+        run.assert_not_called()
+        popen.assert_not_called()
+
+    def test_refuses_when_attila_is_already_running(self) -> None:
+        plan = self.plan("--world", "vanilla")
+        plan.run_dir = Path(self.tmp.name) / "run"
+        with mock.patch.object(rlt.lc_mod, "is_attila_running", return_value=True), \
+             mock.patch.object(rlt, "_kill_attila") as kill, mock.patch.object(rlt.subprocess, "Popen") as popen:
+            self.assertEqual(rlt.run(plan, kill_running=False), 2)
+        kill.assert_not_called()
+        popen.assert_not_called()
+        self.assertFalse(plan.run_dir.exists())  # nothing touched
+
+
+if __name__ == "__main__":
+    unittest.main()

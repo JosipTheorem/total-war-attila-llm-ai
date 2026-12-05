@@ -89,7 +89,25 @@ Common verified base saves in `%APPDATA%\The Creative Assembly\Attila\save_games
 
 ### Step 3 — Run One 5-Turn Block Directly in Windows Python
 
-**Option A — Use an existing proven runner directly (fastest):**
+**Option A — The public runner in this repository (start here):**
+
+`campaign_data/live_test/run_live_test.py` does the whole procedure in one process: protected backups, disposable save, silent launch, `watch_turns` + `end_turn`, logs, snapshots, checkpoints and the mandatory teardown. It refuses to start while Attila is already running (unless `--kill-running`), and `--dry-run` checks everything without launching.
+
+```powershell
+# Check the plan first (game folder, base save, factions, AI app) - launches nothing
+python campaign_data/live_test/run_live_test.py --world vanilla --fresh --turns 5 --dry-run
+
+# 5-turn block from the base save, then continue from the latest checkpoint
+python campaign_data/live_test/run_live_test.py --world vanilla --fresh --turns 5
+python campaign_data/live_test/run_live_test.py --world vanilla --restore-latest --turns 5
+
+# Your own save, factions and AI app
+python campaign_data/live_test/run_live_test.py --world mk1212 --fresh --turns 2 --base-save "My Campaign.save" --player-faction mk_fact_sicily --factions mk_fact_venice,mk_fact_milan --agent codex --thinking medium
+```
+
+Presets (`--world vanilla|mk1212|lotr`) use the base saves from the project's own tests (`AI_VANILLA_AKSUM.save`, `AI_TEST.save`, `AI_LOTR_TEST.save`); copy a save under that name or override with `--base-save`, `--player-faction` and `--factions`. Results go to `campaign_data/live_test/runs/<label>/` (not tracked by git).
+
+**Option B — Older benchmark runners (maintainer's machine only, not in the public repository):**
 
 ```powershell
 # 5-turn MK 1212 AD block (5 watched factions, fresh start)
@@ -108,7 +126,7 @@ python campaign_data/speed_bench/run_bench.py --label my_test --turns 2
 python campaign_data/run_universality_smoke.py --world iberia --turns 2
 ```
 
-**Option B — Minimal canonical Python harness pattern (for a new targeted test):**
+**Option C — Minimal canonical Python harness pattern (for a new targeted test):**
 
 Keep new harnesses **simple and self-contained** like `stress100/run_stress100.py`, `speed_bench/run_bench.py`, and `map_abc_test/run_abc_bench.py`. Do **not** import or monkey-patch `run_legend40.py` (that file has one-off Sicily Lua byte-patching and parked-DLL logic specific to one historical run).
 
@@ -208,6 +226,8 @@ After each 5-turn block finishes, inspect the generated files in the run directo
 - `turn_logs.jsonl` — per-turn, per-faction `thought_summary`, `valid_orders`, `rejected_orders`, `state_writer_acks_summary` (check for any `ok: false`), `followup_triggers`, `held_seconds`, and `error`.
 - `snapshots/turn_NNN.json` — ground-truth campaign outcomes from `state_reader` (owned regions, treasury, recurring `net_income`, mobile unit counts, public order, active wars/treaties).
 - `watch.log` & `prompts/` (when `ATTILA_PROMPT_DUMP_DIR` is set) — exact prompts sent to the models and full watcher timeline.
+- `turn-audit.jsonl` (written by `run_live_test.py`) — per step: the exact prompt, the model's reply, validated and rejected orders, game receipts and follow-up triggers (the same data used for `docs/examples/`).
+- `turn-timing.jsonl` — per-phase timings and model calls, with token usage when the AI app reports it.
 
 ### Step 5 — Mandatory Teardown & Verification
 
@@ -262,9 +282,12 @@ Waiting on a long run: start it with `run_in_background`, then wait for `pending
 
 ## Reference Map of Existing Runners in `campaign_data/`
 
+Only `live_test/run_live_test.py` and `run_universality_smoke.py` are in the public repository; the other runners below live on the maintainer's machine.
+
 | Script | Type | Recommended For |
 |---|---|---|
-| `campaign_data/stress100/run_stress100.py` | Clean Hydrogen-style 5-turn block runner | **Best reference template** for MK 1212 AD multi-faction 5-turn runs |
+| `campaign_data/live_test/run_live_test.py` | Public, configurable, resumable runner (presets + overrides, `--dry-run`, prompt/reply audit log) | **Start here** for any live test |
+| `campaign_data/stress100/run_stress100.py` | Clean Hydrogen-style 5-turn block runner | Reference template for MK 1212 AD multi-faction 5-turn runs |
 | `campaign_data/vanilla_roman100/run_vanilla_roman100.py` | Clean Hydrogen-style 5-turn block runner | **Best reference template** for Vanilla ATTILA WRE/ERE runs |
 | `campaign_data/speed_bench/run_bench.py` | Clean 2-turn A/B benchmark | Fast before/after timing & accuracy checks |
 | `campaign_data/map_abc_test/run_abc_bench.py` | Clean 3-turn A/B/C single-faction benchmark | Controlled single-faction prompt/map comparisons |

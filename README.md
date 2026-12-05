@@ -94,7 +94,7 @@ Measured in real test campaigns (Nov–Dec 2026) on one Windows PC. Your numbers
 
 **Added latency:** LLM factions take their turns one after another, so each one adds its turn time to your End Turn wait. About 70–90% of that is the model thinking; the rest (median ~3–6 s per faction turn) is reading the game state and carrying out the orders.
 
-**Tokens per LLM faction turn** (counted with agy, the only app that reports tokens; the other apps get the same prompts)
+**Tokens per LLM faction turn** (counted with agy)
 
 - **Step 1:** ~16k input + ~2k output tokens (the full briefing, ~38k characters).
 - **Steps 2–3** (only when something worth a second look happened, about half of all turns): ~3k new input tokens each (the rest is read from cache) + ~2.5k output.
@@ -115,6 +115,31 @@ Measured in real test campaigns (Nov–Dec 2026) on one Windows PC. Your numbers
 ## For Developers
 
 - [AGENTS.md](AGENTS.md) · [Architecture](docs/agents/architecture.md) · [Live Testing Guide](docs/agents/HOW_TO_RUN_LIVE_TESTS.md) · [Experiment Log](docs/agents/experiment-log.md)
+
+### Let an AI coding agent test, play and analyze by itself
+
+The project is set up so an AI coding agent (Claude Code, Codex, …) can run the real game, play turns and check the results without anyone clicking:
+
+1. **[AGENTS.md](AGENTS.md)** is read automatically by coding agents. It holds the project rules: stdlib-only code, safety rules for live tests, and where things live.
+2. **[docs/agents/HOW_TO_RUN_LIVE_TESTS.md](docs/agents/HOW_TO_RUN_LIVE_TESTS.md)** is the step-by-step guide the agent follows:
+   - **Launch silently:** Attila starts in the background straight into a *disposable copy* of a save (`launch_continue`). No screen, mouse or screenshots are used; everything goes through the bridge files.
+   - **Play:** `watch_turns` lets real AI models play the LLM factions, while `end_turn` ends the observer's turns and answers popups. Tests run in 5-turn blocks.
+   - **Analyze:** after each block the agent reads the results: per-turn logs (prompts, model replies, accepted and rejected orders, game receipts, timings) and campaign snapshots from `state_reader` (regions, treasury, wars).
+   - **Clean up:** close Attila and restore your `auto_save.save`, `Quick Save.save` and `used_mods.txt`, verified by checksum.
+3. **[docs/agents/experiment-log.md](docs/agents/experiment-log.md)** is where the agent records what it actually measured. It never records invented results.
+
+**Try it yourself (or let your agent do it):**
+
+```powershell
+# Offline tests (no game needed)
+python -m unittest discover -s tests -v
+
+# Live test: check the plan first, then play 5 real turns silently and collect the results
+python campaign_data/live_test/run_live_test.py --world vanilla --fresh --turns 5 --dry-run
+python campaign_data/live_test/run_live_test.py --world vanilla --fresh --turns 5
+```
+
+[`campaign_data/live_test/run_live_test.py`](campaign_data/live_test/run_live_test.py) has presets for vanilla, MK 1212 AD and Dawnless Days, and you can point it at your own save, factions and AI app (`--base-save`, `--player-faction`, `--factions`, `--agent`, `--model`, `--thinking`). It refuses to start while Attila is already open, and writes everything to `campaign_data/live_test/runs/<label>/`: per-turn logs, exact prompts and replies, timings, campaign snapshots and resume checkpoints.
 
 ### Project layout
 

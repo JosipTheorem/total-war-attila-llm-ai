@@ -51,6 +51,8 @@ campaign_data/launcher/commands.txt
 campaign_data/*
 !campaign_data/launcher/
 !campaign_data/run_universality_smoke.py
+!campaign_data/live_test/
+campaign_data/live_test/runs/
 
 # ---------- Legacy gpt_tools archive ----------
 gpt_tools/
