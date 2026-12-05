@@ -1,5 +1,7 @@
 # Total War: ATTILA LLM AI
 
+This is a mod for Total War: Attila that lets LLMs play the campaign. No battles yet. Total War: Attila has many great and amazing mods, but the native AI sometimes ruins the immersion and acts passive or bland. This is an attempt to bring strategic depth to AI factions as well as add personality that can be fine-tuned to one's liking. The project is still not complete, and the LLM context might still not be designed in the best way to make it as smart and efficient as possible. That is why any help and contribution to this project is very welcome. I hope that you will find some fun in it, because that is what it was designed for.
+
 Let AI models play rival factions in **Total War: ATTILA**. They plan their turns, move armies, build, recruit and make deals, and you can talk to their rulers in-game with **`F9`**.
 
 Works with Codex (`codex`), Claude Code (`claude`) and Antigravity (`agy`) using your existing login, or with free local models through **Ollama**.
