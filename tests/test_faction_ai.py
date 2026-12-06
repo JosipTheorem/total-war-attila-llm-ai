@@ -2781,22 +2781,59 @@ class TestSmartCampaignFeatures(unittest.TestCase):
         self.assertEqual(rejected, [])
         self.assertEqual(valid[0]["offer_gold"], 200)
 
-    def test_pending_ai_battle_without_visible_panel_is_not_clicked(self) -> None:
-        snapshot = {"pending_battle": {"is_active": True}, "blocking_ui": []}
+    def _clear_popups(self, snapshot: dict, probe_snaps: list[dict]) -> tuple[str | None, mock.Mock, int]:
+        seq = iter(probe_snaps)
+        probes = {"n": 0}
+
+        def probe(_t: float):
+            probes["n"] += 1
+            return next(seq, probe_snaps[-1]), {}
+
         with mock.patch.object(wt.et_mod, "respond_battle_popup") as respond:
             _, blocker = wt._clear_configured_popups(
                 snapshot,
                 auto_diplomacy=None,
                 auto_battle="autoresolve",
-                probe_fn=None,
+                probe_fn=probe,
                 respond_diplomacy_fn=mock.Mock(),
                 command_path=Path("unused-command"),
                 result_path=Path("unused-result"),
                 poll_interval_s=0.0,
                 sleep_fn=lambda _seconds: None,
             )
-        self.assertEqual(blocker, "pending_battle_active")
+        return blocker, respond, probes["n"]
+
+    def test_pending_ai_battle_without_visible_panel_is_not_clicked_and_does_not_block(self) -> None:
+        # An LLM faction attacking another AI's force: Attila reports a pending battle but shows no panel.
+        # The watcher must neither stop for the rest of the campaign nor sleep while polling native turns.
+        panel_less = {"pending_battle": {"is_active": True}, "blocking_ui": []}
+        blocker, respond, probes = self._clear_popups(panel_less, [panel_less])
+        self.assertIsNone(blocker)
         respond.assert_not_called()
+        self.assertEqual(probes, 0)
+
+    def test_pending_battle_with_panel_is_still_answered(self) -> None:
+        with_panel = {"pending_battle": {"is_active": True}, "blocking_ui": [{"id": "popup_pre_battle"}]}
+        done = {"pending_battle": {"is_active": False}, "blocking_ui": []}
+        blocker, respond, _ = self._clear_popups(with_panel, [done])
+        self.assertIsNone(blocker)
+        respond.assert_called_once()
+
+    def test_interactive_wait_does_not_hang_on_panel_less_ai_battle(self) -> None:
+        panel_less = {"pending_battle": {"is_active": True}, "blocking_ui": []}
+        probes = {"n": 0}
+
+        def probe(_t: float):
+            probes["n"] += 1
+            return panel_less, {}
+
+        cleared, _snap, err = wt._wait_for_interactive_popup_clear(
+            panel_less, faction_key="mk_fact_france", probe_fn=probe, command_path=Path("c"), result_path=Path("r"),
+            poll_interval_s=1.5, check_running=False, is_running_fn=lambda: True, sleep_fn=lambda _s: None,
+        )
+        self.assertTrue(cleared)
+        self.assertIsNone(err)
+        self.assertLessEqual(probes["n"], int(wt.PANEL_LESS_BATTLE_INTERACTIVE_WAIT_S / 1.5) + 1)
 
     def test_two_controlled_factions_rearm_and_release_in_engine_order(self) -> None:
         scotland = "mk_fact_scotland"

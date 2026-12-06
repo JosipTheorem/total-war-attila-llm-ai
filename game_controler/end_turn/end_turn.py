@@ -546,6 +546,11 @@ def wait_for_next_turn(
                         ai_blocker_streak += 1
                         time.sleep(min(poll_interval_s, max(0.1, deadline - time.monotonic())))
                         continue
+                if blocker == "pending_battle_active" and auto_battle and not (snap.get("blocking_ui") or []):
+                    # AI-versus-AI battle with no panel (the click attempts above found nothing to answer):
+                    # Attila resolves it itself, sometimes after 1-2 minutes. Keep waiting under the overall timeout.
+                    time.sleep(min(poll_interval_s, max(0.1, deadline - time.monotonic())))
+                    continue
                 ai_blocker_streak += 1
                 if ai_blocker_streak >= 2:
                     out = {

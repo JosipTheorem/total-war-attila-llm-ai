@@ -125,6 +125,15 @@ TRADE_PROBE_INTERVAL_TURNS: int = 5
 SPECULATIVE_PREPLAN_ENABLED: bool = False
 # Instant (<1ms) policy fast-path for free routine trade/NAP/access offers without waking the LLM.
 FAST_POLICY_DIPLOMACY_ENABLED: bool = True
+# When a free peace offer is refused, Python sends one paid peace offer of this size without another model
+# call (0 = off). It is skipped if the treasury would fall below the reserve, if the model already offered
+# gold to that faction this turn, or if a paid offer of at least this size was refused in the last few turns.
+AUTO_PEACE_FALLBACK_GOLD: int = 1000
+AUTO_PEACE_FALLBACK_RESERVE: int = 500
+AUTO_PEACE_FALLBACK_MAX_PER_TURN: int = 2
+AUTO_PEACE_FALLBACK_COOLDOWN_TURNS: int = 3
+# Skip the extra same-turn model call when its ONLY reason is a refused deal (results reach memory anyway).
+SKIP_DEAL_ONLY_FOLLOWUP: bool = True
 # Named multi-turn land movement goals (enter_settlement, rally_with, stage_near_settlement).
 DIRECTED_MOVEMENT_ENABLED: bool = True
 # Straight-line screening radius for potential relief. Terrain and movement determine actual reach.

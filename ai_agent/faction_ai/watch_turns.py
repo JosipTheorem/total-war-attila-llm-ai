@@ -1071,6 +1071,8 @@ def _wait_for_interactive_popup_clear(
     wait_step = min(max(float(poll_interval_s or 0.5), 0.1), 1.5)
     stuck_ai_siege_polls = 1 if _is_non_interactive_ai_siege_popup(cur_snap, faction_key) else 0
     ai_siege_clears = 0
+    panel_less_polls = 0
+    panel_less_limit = max(1, int(round(PANEL_LESS_BATTLE_INTERACTIVE_WAIT_S / wait_step)))
     while blocker:
         if check_cancel is not None:
             check_cancel()
@@ -1125,6 +1127,11 @@ def _wait_for_interactive_popup_clear(
             stuck_ai_siege_polls += 1
         else:
             stuck_ai_siege_polls = 0
+        # A pending AI-versus-AI battle never shows a panel for the human to answer; do not wait on it forever.
+        panel_less_polls = panel_less_polls + 1 if _is_panel_less_pending_battle(cur_snap) else 0
+        if panel_less_polls >= panel_less_limit:
+            _log(f"Interactive mode: pending battle for {faction_key} has no battle panel; continuing.")
+            break
     _log(f"Interactive mode: popup cleared; resuming {faction_key} turn.")
     return True, cur_snap, None
 
@@ -1366,6 +1373,21 @@ def _probe(
     )
 
 
+PANEL_LESS_BATTLE_INTERACTIVE_WAIT_S = 9.0
+
+
+def _is_panel_less_pending_battle(snap: dict[str, Any] | None) -> bool:
+    """True when Attila reports a pending battle but shows no UI for it.
+
+    That happens when an LLM faction attacks a force of another AI faction: no human takes part, so no
+    pre-battle panel opens and the engine resolves the fight itself once the turn continues.
+    """
+    if not isinstance(snap, dict):
+        return False
+    pb = snap.get("pending_battle") or {}
+    return bool(isinstance(pb, dict) and pb.get("is_active") is True and not (snap.get("blocking_ui") or []))
+
+
 def _clear_configured_popups(
     snap: dict[str, Any],
     *,
@@ -1392,6 +1414,8 @@ def _clear_configured_popups(
             # AI-versus-AI battles also set pending_battle and can resolve
             # before a player-facing panel ever appears.
             if not any(panel.get("id") in BATTLE_POPUP_IDS for panel in snap.get("blocking_ui") or []):
+                if _is_panel_less_pending_battle(snap):
+                    popup = None  # AI-vs-AI battle: nothing to answer and no reason to stop the watcher
                 break
             if check_cancel is not None:
                 check_cancel()
@@ -2669,6 +2693,10 @@ def watch_turns(
                                     settle_state["done"] = True
                                     return None
                                 return err_status or "game_exited"
+                            if blocker is None and _is_panel_less_pending_battle(snap_c):
+                                # Own attack started an AI-vs-AI battle: stop re-planning this turn (as before),
+                                # but the watcher keeps running and releases the hold normally.
+                                return "pending_battle_active"
                             if blocker is None:
                                 if verify_hold and not matches_held_turn(snap_c, faction_key, held_turn_num):
                                     raise RuntimeError("Could not verify the held faction after early diplomacy.")

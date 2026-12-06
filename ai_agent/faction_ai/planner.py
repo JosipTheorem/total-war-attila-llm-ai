@@ -293,6 +293,22 @@ def _compact_our_faction_for_prompt(our: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+CITY_EXPOSURE_RULES = (
+    "- City exposure (`exposure_1t` on a city, `holds_city` on an army): visible enemies within about one turn "
+    "outnumber that city's garrison on its own. `held_by` / `holds_city` names the army whose departure would leave the "
+    "city to its garrison. This is information, not an order, and it is recomputed every turn: attacking the "
+    "threatening army itself, swapping in another army, or leaving because the enemy is heading elsewhere or the gain is "
+    "worth the risk are all valid. If you move a `holds_city` army away, say in thought_summary why the risk is acceptable."
+)
+
+
+def has_city_exposure(briefing: dict[str, Any]) -> bool:
+    return any(
+        isinstance(r, dict) and r.get("exposure_1t")
+        for r in ((briefing.get("our_faction") or {}).get("regions") or [])
+    )
+
+
 def has_damaged_buildings(briefing: dict[str, Any]) -> bool:
     """Return True only when at least one owned region currently has a damaged building slot."""
     return any(
@@ -720,6 +736,8 @@ def build_turn_prompt(
 
     if briefing.get("directed_movement"):
         rules_text += "\n" + DIRECTED_MOVEMENT_RULES
+    if has_city_exposure(briefing):
+        rules_text += "\n" + CITY_EXPOSURE_RULES
     if briefing.get("early_diplomacy"):
         rules_text += "\n" + EARLY_DIPLOMACY_RULES
 

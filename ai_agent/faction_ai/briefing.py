@@ -791,6 +791,71 @@ def _add_defending_reinforcements(
             target["defender_units_if_candidates_join"] = primary + defending_support
 
 
+CITY_EXPOSURE_RATIO = 1.25
+CITY_EXPOSURE_MIN_ENEMY_UNITS = 6
+CITY_DEFENDER_RADIUS = 2.5
+
+
+def _annotate_city_exposure(
+    own_regions: list[dict[str, Any]],
+    own_armies: list[dict[str, Any]],
+    hostile_land_armies: list[dict[str, Any]],
+    garrisons: dict[str, Any],
+    region_by_key: dict[str, Any],
+) -> None:
+    """Mark own cities whose garrison ALONE could not hold against visible enemies within one turn.
+
+    Adds `exposure_1t` to the city and `holds_city` to each own army standing in it. This states the
+    counterfactual the old `threatened` flag hid (it ignores enemies beyond 16 tiles and is switched off
+    while an own army is present). It is recomputed every turn from visible armies only and never blocks
+    an order: the prompt rule says attacking the threat, swapping armies or accepting the risk are valid.
+    """
+    if not hostile_land_armies:
+        return
+    land_armies = [
+        a for a in own_armies
+        if not (a.get("is_navy") or a.get("is_at_sea")) and a.get("x") is not None and a.get("y") is not None
+    ]
+    for reg in own_regions:
+        rk = str(reg.get("key") or "")
+        rx, ry = reg.get("x"), reg.get("y")
+        if not rk or rx is None or ry is None:
+            continue
+        near = []
+        for ha in hostile_land_armies:
+            if ha.get("x") is None or ha.get("y") is None:
+                continue
+            d = _distance(rx, ry, ha["x"], ha["y"])
+            if d <= config.THREAT_1TURN_RADIUS and int(ha.get("unit_count") or 0) > 0:
+                near.append((d, ha))
+        enemy_units = sum(int(ha.get("unit_count") or 0) for _, ha in near)
+        if enemy_units < CITY_EXPOSURE_MIN_ENEMY_UNITS:
+            continue
+        gar_units = int(reg.get("garrison_unit_count") or 0)
+        gar_power = _estimate_combat_power(
+            {"land_garrison": garrisons.get(rk) or {}, "garrison_unit_count": gar_units}, is_region=True
+        ) * (1.15 if _region_has_walls(region_by_key.get(rk) or {}) else 1.0)
+        enemy_power = sum(_estimate_combat_power(ha, is_region=False) for _, ha in near)
+        if enemy_power <= CITY_EXPOSURE_RATIO * max(100.0, gar_power):
+            continue
+        holders = [
+            a for a in land_armies
+            if (a.get("in_settlement") and str(a.get("region_key") or "") == rk)
+            or _distance(a["x"], a["y"], rx, ry) <= CITY_DEFENDER_RADIUS
+        ]
+        d0, h0 = min(near, key=lambda item: item[0])
+        exposure: dict[str, Any] = {
+            "enemy_units": enemy_units,
+            "garrison_units": gar_units,
+            "nearest": f"{h0.get('name') or h0.get('cqi')} {int(h0.get('unit_count') or 0)}u@{round(d0, 1)}t",
+        }
+        if holders:
+            exposure["held_by"] = [a.get("cqi") for a in holders]
+        reg["exposure_1t"] = exposure
+        for a in holders:
+            a["holds_city"] = {"region_key": rk, "enemy_units": enemy_units, "garrison_units": gar_units}
+
+
 def _region_has_walls(reg: dict[str, Any]) -> bool:
     """Return True if a settlement's buildings indicate walls/fortifications requiring siege engines."""
     for slot in reg.get("slots") or []:
@@ -2514,6 +2579,8 @@ def build_briefing(
         )
         if own_reg_entry.get("under_siege") or rk in hostile_in_regions or (nearby_enemy_close and rk not in own_armies_in_region):
             own_reg_entry["threatened"] = True
+
+    _annotate_city_exposure(own_regions, own_armies, hostile_land_armies, garrisons, region_by_key)
 
     # Native CAI-style 1-turn danger zone check for each of our own land armies:
     # compares actual combat power (health + quality + nearby/containing own settlement garrison & walls).

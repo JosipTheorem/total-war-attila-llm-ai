@@ -890,6 +890,11 @@ def apply_memory_update(
                 "max_gold": max(int(prev_rec.get("max_gold") or 0), int(do.get("offer_gold") or 0)),
                 "fails": int(prev_rec.get("fails") or 0) + 1,
             }
+            if do.get("auto_fallback"):
+                # Make it explicit to the model that Python already tried this paid offer for it.
+                declined[deal_key]["note"] = (
+                    f"automatic {int(do.get('offer_gold') or 0)}-gold peace offer after your free peace offer, refused on turn {turn}"
+                )
             pending_human = [d for d in pending_human if d.get("target") != tgt]
         elif do.get("dispatched_to_human"):
             pending_human = [d for d in pending_human if d.get("target") != tgt]

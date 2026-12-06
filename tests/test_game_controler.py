@@ -705,6 +705,52 @@ class TestEndTurn(unittest.TestCase):
             ["respond_dilemma", "end_turn", "respond_battle", "respond_battle"],
         )
 
+    def test_panel_less_ai_battle_is_waited_out_not_interrupting(self) -> None:
+        calls: list[dict] = []
+        pending = self._snap(turn=5, is_player_turn=False, state="inactive", pending_battle_active=True)
+        snaps = [self._snap(turn=5, is_player_turn=True, state="active")] + [pending] * 80 + [
+            self._snap(turn=6, is_player_turn=True, state="active")
+        ]
+        idx = {"n": 0}
+
+        def _probe(_t: float):
+            i = min(idx["n"], len(snaps) - 1)
+            idx["n"] += 1
+            return snaps[i], {}
+
+        def _exec(cmd: dict):
+            calls.append(cmd["actions"][0])
+            act = cmd["actions"][0]["type"]
+            return {"command_id": cmd["command_id"], "status": "executed",
+                    "actions": [{"type": act, "ok": True, "message": act}]}
+
+        with mock.patch.object(et.time, "sleep", return_value=None):
+            res = et.run_end_turn(confirm_warning=True, auto_battle="autoresolve", verify_state_reader=False,
+                                  check_running=False, probe_fn=_probe, execute_fn=_exec, poll_interval_s=0.01)
+        self.assertEqual(res["status"], "completed")  # waited out instead of interrupted_during_ai_turn
+        self.assertEqual(calls[0]["type"], "end_turn")
+
+    def test_panel_less_ai_battle_still_interrupts_without_auto_battle(self) -> None:
+        snaps = [self._snap(turn=5, is_player_turn=True, state="active")] + [
+            self._snap(turn=5, is_player_turn=False, state="inactive", pending_battle_active=True)
+        ] * 5
+        idx = {"n": 0}
+
+        def _probe(_t: float):
+            i = min(idx["n"], len(snaps) - 1)
+            idx["n"] += 1
+            return snaps[i], {}
+
+        def _exec(cmd: dict):
+            act = cmd["actions"][0]["type"]
+            return {"command_id": cmd["command_id"], "status": "executed", "actions": [{"type": act, "ok": True}]}
+
+        with mock.patch.object(et.time, "sleep", return_value=None):
+            res = et.run_end_turn(confirm_warning=True, verify_state_reader=False, check_running=False,
+                                  probe_fn=_probe, execute_fn=_exec, poll_interval_s=0.01)
+        self.assertEqual(res["status"], "interrupted_during_ai_turn")
+        self.assertEqual(res["reason"], "pending_battle_active")
+
     def test_read_campaign_state_handles_compact_and_unaligned_request_id(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             sr_dir = Path(td)

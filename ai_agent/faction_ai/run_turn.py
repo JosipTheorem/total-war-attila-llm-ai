@@ -1139,9 +1139,72 @@ def _collect_deal_outcomes(
                     "rejected_by_target": rejected_by_target,
                     "unavailable": unavailable_blocked,
                     "dispatched_to_human": dispatched_to_human,
+                    **({"auto_fallback": True} if matched.get("auto_fallback") else {}),
                 }
             )
     return outcomes
+
+
+def _auto_peace_fallback_orders(
+    step_deals: list[dict[str, Any]],
+    step_acks: list[dict[str, Any]],
+    step_valid: list[dict[str, Any]],
+    briefing: dict[str, Any],
+    memory: dict[str, Any],
+    turn_num: int,
+    already_tried: set[str],
+) -> list[dict[str, Any]]:
+    """Paid peace offers to send automatically after free peace offers were refused (no model call)."""
+    gold = int(config.AUTO_PEACE_FALLBACK_GOLD or 0)
+    if gold <= 0:
+        return []
+    treasury: int | None = None
+    for ack in step_acks:
+        t = ((ack.get("after") or {}).get("faction") or {}).get("treasury")
+        if isinstance(t, int) and not isinstance(t, bool):
+            treasury = t
+    if treasury is None:
+        t = (briefing.get("our_faction") or {}).get("treasury")
+        treasury = int(t) if isinstance(t, (int, float)) else 0
+    paid_targets = {
+        str(o.get("target_faction_key"))
+        for o in step_valid
+        if o.get("type") == "propose_deal" and int(o.get("offer_gold") or 0) > 0
+    }
+    declined = memory.get("declined_deals") or {}
+    orders: list[dict[str, Any]] = []
+    for d in step_deals:
+        tgt = str(d.get("target") or "")
+        if (
+            not tgt
+            or not d.get("rejected_by_target")
+            or [str(a) for a in (d.get("actions") or [])] != ["peace"]
+            or int(d.get("offer_gold") or 0) or int(d.get("demand_gold") or 0)
+            or tgt in already_tried or tgt in paid_targets
+        ):
+            continue
+        recently_refused_paid = any(
+            str(key).startswith(f"{tgt}:")
+            and "peace" in str(key).split(":", 1)[1].split(",")
+            and isinstance(rec, dict)
+            and int(rec.get("max_gold") or 0) >= gold
+            and turn_num - int(rec.get("last_turn") or 0) < int(config.AUTO_PEACE_FALLBACK_COOLDOWN_TURNS)
+            for key, rec in declined.items()
+        )  # any action order (peace,payments / payments,peace / peace with gold)
+        if recently_refused_paid:
+            continue
+        if len(already_tried) >= int(config.AUTO_PEACE_FALLBACK_MAX_PER_TURN):
+            break
+        if treasury - gold < int(config.AUTO_PEACE_FALLBACK_RESERVE):
+            break
+        treasury -= gold
+        already_tried.add(tgt)
+        orders.append({
+            "type": "propose_deal", "target_faction_key": tgt, "actions": ["peace", "payments"],
+            "offer_gold": gold, "demand_gold": 0, "auto_fallback": True,
+            "reason": f"automatic fallback after a free peace offer was refused ({gold} gold)",
+        })
+    return orders
 
 
 def _prepare_offline_retry_briefing(
@@ -2245,6 +2308,11 @@ def _assess_step_and_build_delta(
     if non_dup_rejected:
         triggers.append("validation_rejected")
 
+    if config.SKIP_DEAL_ONLY_FOLLOWUP and triggers == ["deal_followup"]:
+        # Measured: 20 of 36 deal-only follow-up calls produced no orders. Refused free peace already gets an
+        # automatic paid offer (AUTO_PEACE_FALLBACK_GOLD); every result reaches memory as declined_deals.
+        triggers = []
+
     if not triggers:
         return [], {}
 
@@ -2795,6 +2863,7 @@ def run_faction_turn(
     acks: list[dict[str, Any]] = []
     immediate_results: list[dict[str, Any]] = []
     unrecorded_deal_outcomes: list[dict[str, Any]] = []
+    auto_peace_tried: set[str] = set()
     new_locked_slots: dict[str, str] = {}
     new_busy_slots: set[str] = set()
     turn_constructing_slots: set[str] = (
@@ -3365,6 +3434,30 @@ def run_faction_turn(
                     ):
                         step_busy.add(f"{rep['region_key']}:{rep['slot_index']}")
                 step_deals = _collect_deal_outcomes(step_acks, step_valid)
+
+            if execute and step_deals:
+                fb_orders = _auto_peace_fallback_orders(
+                    step_deals, step_acks, valid_orders + step_valid, current_briefing, memory, turn_num,
+                    auto_peace_tried,
+                )  # earlier steps count too: never auto-pay after the model already offered gold this turn
+                fb_valid, _fb_rejected = validate_orders(fb_orders, current_briefing) if fb_orders else ([], [])
+                for o in fb_valid:
+                    o["auto_fallback"] = True
+                if fb_valid:
+                    fb_batches = build_state_writer_batches(fb_valid, faction_key, mid_turn=mid_turn)
+                    fb_options = {"before_write": publish_order} if publish_order is not None else {}
+                    with timing.measure("auto_peace_fallback", step=step) as span:
+                        span["offers"] = [o.get("target_faction_key") for o in fb_valid]
+                        fb_acks = submit_batches(fb_batches, timing=timing, timing_step=step, **fb_options)
+                    fb_deals = _collect_deal_outcomes(fb_acks, fb_valid)
+                    if audit is not None:
+                        audit("auto_peace_fallback", step=step, valid_orders=fb_valid, receipts=fb_acks,
+                              deal_outcomes=fb_deals)
+                    step_valid = step_valid + fb_valid
+                    step_batches = step_batches + fb_batches
+                    step_acks = step_acks + fb_acks
+                    step_imm = step_imm + _extract_immediate_results(fb_acks)
+                    step_deals = step_deals + fb_deals
 
             valid_orders.extend(step_valid)
             rejected_orders.extend(step_rejected)
