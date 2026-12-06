@@ -18,7 +18,7 @@ STATE_WRITER_DIR = app_paths.state_writer_dir()
 import write as sw_write  # noqa: E402
 from . import config
 from .terrain_map import (
-    TerrainMap, check_cross_sea_embark, nearby_land_move, route_move_waypoints,
+    TerrainMap, check_cross_sea_embark, nearby_land_move, nearest_boarding_tile, route_move_waypoints,
     snap_outside_hostile_ring,
 )
 from .telemetry import TurnTiming
@@ -1267,6 +1267,29 @@ def validate_orders(
             ix, iy = int(round(x)), int(round(y))
             if ix < 0 or iy < 0 or ix > 2000 or iy > 2000:
                 rejected.append({"order": order, "reason": f"coordinates ({ix}, {iy}) out of bounds"})
+                continue
+            if (
+                land_army and target_city is None and terrain_map is not None
+                and order.get("embark") is True and not terrain_map.is_open_sea(ix, iy)
+            ):
+                # Live 6 Dec 2026: Venice twice asked to board ships on Crete's cliff tiles; the move was silently
+                # snapped to land and reported "arrived", so the model never learned why it was still ashore.
+                here = (int(round(army["x"])), int(round(army["y"]))) if (
+                    _is_number(army.get("x")) and _is_number(army.get("y"))
+                ) else None
+                tile = terrain_map.classify(ix, iy)
+                kind = (
+                    "a mountain or cliff (impassable)" if tile == "#"
+                    else "a river or inland water, not open sea" if terrain_map.is_water(ix, iy)
+                    else "land"
+                )
+                board = nearest_boarding_tile(terrain_map, here, (ix, iy)) if here else None
+                hint = (
+                    f' The nearest sea tile this army can board from is ({board[0]}, {board[1]}); resend move_army with "embark": true there.'
+                    if board else " No reachable sea tile was found nearby; move the army to the coast first."
+                )
+                rejected.append({"order": order, "reason": (
+                    f"({ix}, {iy}) is {kind}, so the army cannot board ships there.{hint}")})
                 continue
             if (
                 land_army and target_city is None and terrain_map is not None

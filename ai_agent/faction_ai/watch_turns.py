@@ -1528,6 +1528,7 @@ def watch_turns(
         raise ValueError(f"Faction is configured twice: {primary_faction}")
     primary_memory = memory_file or default_memory_path(primary_faction)
     profiles = {primary_faction: (prompt_file, primary_memory), **additional_factions}
+    config.LLM_CONTROLLED_FACTIONS = set(profiles)  # read by the neutral-army warning in briefing.py
     if player_faction_key in profiles:
         raise ValueError("The player faction cannot also be controlled by the watcher")
     if len({path.resolve() for _, path in profiles.values()}) != len(profiles):

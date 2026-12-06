@@ -856,6 +856,102 @@ def _annotate_city_exposure(
             a["holds_city"] = {"region_key": rk, "enemy_units": enemy_units, "garrison_units": gar_units}
 
 
+NEUTRAL_THREAT_MIN_UNITS = 15
+NEUTRAL_THREAT_RADIUS = 25.0
+
+
+def _annotate_neutral_threats(
+    own_regions: list[dict[str, Any]],
+    own_armies: list[dict[str, Any]],
+    other_factions: list[dict[str, Any]],
+    garrisons: dict[str, Any],
+    region_by_key: dict[str, Any],
+    *,
+    war_keys: set[str],
+    protected_keys: set[str],
+    attitudes: dict[str, Any],
+    llm_keys: set[str] | None = None,
+    player_key: str | None = None,
+) -> None:
+    """Flag big armies of factions we are NOT at war with (and have no pact with) that could strike a city.
+
+    Live 6 Dec 2026: Wales' 20-unit army stood 22 -> 11 tiles from Edinburgh (7-unit garrison) for three turns
+    while neutral; Scotland moved both armies to Ireland, Wales declared war and took Edinburgh the same turn.
+    Kept rare on purpose (~2% of city-turns in 793 captured ones): army >= 15 units, within about one turn,
+    stronger than the garrison alone, no NAP/alliance/military access/vassal tie (a trade agreement does not
+    exempt), and for native-AI factions an attitude below NEUTRAL_THREAT_MAX_ATTITUDE (LLM courts and the
+    human player are flagged at any attitude). Written as `neutral_threat_1t` (a possible threat, not an order) so factions do not turn passive.
+    """
+    land_armies = [
+        a for a in own_armies
+        if not (a.get("is_navy") or a.get("is_at_sea")) and a.get("x") is not None and a.get("y") is not None
+    ]
+    candidates: list[tuple[str, dict[str, Any]]] = []
+    for fac in other_factions:
+        fk = str(fac.get("key") or "")
+        if not fk or fk in war_keys or fk in protected_keys or "rebel" in fk.lower() or fac.get("relation") == "at_war":
+            continue
+        unbound = fk in (llm_keys or set()) or (player_key is not None and fk == player_key)
+        att = attitudes.get(fk)
+        if (
+            not unbound
+            and isinstance(att, (int, float)) and not isinstance(att, bool)
+            and att >= config.NEUTRAL_THREAT_MAX_ATTITUDE
+        ):
+            continue  # a friendly native AI rarely attacks out of the blue
+        for na in fac.get("nearby_armies") or []:
+            if (
+                isinstance(na, dict) and not (na.get("is_navy") or na.get("is_at_sea"))
+                and na.get("x") is not None and na.get("y") is not None
+                and int(na.get("unit_count") or 0) >= NEUTRAL_THREAT_MIN_UNITS
+            ):
+                candidates.append((fk, na))
+    if not candidates:
+        return
+    for reg in own_regions:
+        rk = str(reg.get("key") or "")
+        rx, ry = reg.get("x"), reg.get("y")
+        if not rk or rx is None or ry is None:
+            continue
+        gar_units = int(reg.get("garrison_unit_count") or 0)
+        gar_power = _estimate_combat_power(
+            {"land_garrison": garrisons.get(rk) or {}, "garrison_unit_count": gar_units}, is_region=True
+        ) * (1.15 if _region_has_walls(region_by_key.get(rk) or {}) else 1.0)
+        threats = []
+        for fk, na in candidates:
+            d = _distance(rx, ry, na["x"], na["y"])
+            if d <= NEUTRAL_THREAT_RADIUS and _estimate_combat_power(na, is_region=False) > CITY_EXPOSURE_RATIO * max(100.0, gar_power):
+                threats.append((d, fk, na))
+        if not threats:
+            continue
+        threats.sort(key=lambda item: item[0])
+        holders = [
+            a for a in land_armies
+            if (a.get("in_settlement") and str(a.get("region_key") or "") == rk)
+            or _distance(a["x"], a["y"], rx, ry) <= CITY_DEFENDER_RADIUS
+        ]
+        entries = []
+        for d, fk, na in threats[:2]:
+            entry = {
+                "faction": fk,
+                "army": f"{na.get('name') or na.get('cqi')} {int(na.get('unit_count') or 0)}u@{round(d, 1)}t",
+            }
+            att = attitudes.get(fk)
+            if isinstance(att, (int, float)) and not isinstance(att, bool):
+                entry["att"] = format_attitude_tag(att)
+            if player_key is not None and fk == player_key:
+                entry["controlled_by"] = "human"  # attitude does not bind a human player
+            elif fk in (llm_keys or set()):
+                entry["controlled_by"] = "llm"  # attitude does not bind another LLM court
+            entries.append(entry)
+        info: dict[str, Any] = {"armies": entries, "garrison_units": gar_units}
+        if holders:
+            info["held_by"] = [a.get("cqi") for a in holders]
+        reg["neutral_threat_1t"] = info
+        for a in holders:
+            a.setdefault("guards_city", {"region_key": rk, "possible_threat": entries[0]["faction"]})
+
+
 def _region_has_walls(reg: dict[str, Any]) -> bool:
     """Return True if a settlement's buildings indicate walls/fortifications requiring siege engines."""
     for slot in reg.get("slots") or []:
@@ -2581,6 +2677,16 @@ def build_briefing(
             own_reg_entry["threatened"] = True
 
     _annotate_city_exposure(own_regions, own_armies, hostile_land_armies, garrisons, region_by_key)
+    protected_keys = (
+        ally_set | nap_set | def_ally_set | mil_ally_set | vassal_set | overlord_set
+        | set(own.get("military_access_with") or [])
+    )
+    _annotate_neutral_threats(
+        own_regions, own_armies, other_factions, garrisons, region_by_key,
+        war_keys=war_set, protected_keys=protected_keys, attitudes=attitudes,
+        llm_keys=set(config.LLM_CONTROLLED_FACTIONS) - {faction_key},
+        player_key=player_key,
+    )
 
     # Native CAI-style 1-turn danger zone check for each of our own land armies:
     # compares actual combat power (health + quality + nearby/containing own settlement garrison & walls).

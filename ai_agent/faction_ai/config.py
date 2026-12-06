@@ -134,6 +134,11 @@ AUTO_PEACE_FALLBACK_MAX_PER_TURN: int = 2
 AUTO_PEACE_FALLBACK_COOLDOWN_TURNS: int = 3
 # Skip the extra same-turn model call when its ONLY reason is a refused deal (results reach memory anyway).
 SKIP_DEAL_ONLY_FOLLOWUP: bool = True
+# Neutral-army warning: native-AI factions are flagged only below this attitude toward us. LLM-controlled and
+# human factions are flagged at any attitude (attitude is the native AI's disposition and does not bind them).
+NEUTRAL_THREAT_MAX_ATTITUDE: int = 5
+# Runtime only: filled by watch_turns with the factions it controls (not a user setting).
+LLM_CONTROLLED_FACTIONS: set[str] = set()
 # Named multi-turn land movement goals (enter_settlement, rally_with, stage_near_settlement).
 DIRECTED_MOVEMENT_ENABLED: bool = True
 # Straight-line screening radius for potential relief. Terrain and movement determine actual reach.

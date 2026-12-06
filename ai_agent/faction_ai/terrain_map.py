@@ -1239,6 +1239,39 @@ def _segment_clear(
     return True
 
 
+def nearest_boarding_tile(
+    tmap: TerrainMap,
+    start_xy: tuple[int, int],
+    near_xy: tuple[int, int],
+    max_radius: int = 10,
+) -> tuple[int, int] | None:
+    """Open-sea tile closest to `near_xy` that touches land the army at `start_xy` can walk to (None if none)."""
+    if not (0 <= start_xy[0] < tmap.width and 0 <= start_xy[1] < tmap.height):
+        return None
+    start = snap_passable_tile(tmap, start_xy, max_radius=1)
+    nx, ny = near_xy
+    for radius in range(0, max_radius + 1):
+        ring = [
+            (nx + dx, ny + dy)
+            for dx in range(-radius, radius + 1)
+            for dy in range(-radius, radius + 1)
+            if max(abs(dx), abs(dy)) == radius
+        ]
+        ring.sort(key=lambda p: (math.hypot(p[0] - nx, p[1] - ny), math.hypot(p[0] - start[0], p[1] - start[1])))
+        for wx, wy in ring:
+            if not (0 <= wx < tmap.width and 0 <= wy < tmap.height) or not tmap.is_open_sea(wx, wy):
+                continue
+            if any(
+                tmap.is_land_passable(lx, ly) and not tmap.is_water(lx, ly)
+                and find_land_path(tmap, start, (lx, ly), margin=12, max_expansions=800) is not None
+                for lx in range(wx - 1, wx + 2)
+                for ly in range(wy - 1, wy + 2)
+                if (lx, ly) != (wx, wy)
+            ):
+                return (wx, wy)
+    return None
+
+
 def check_cross_sea_embark(
     tmap: TerrainMap,
     start_xy: tuple[int, int],

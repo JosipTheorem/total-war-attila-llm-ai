@@ -132,3 +132,90 @@ class DealOnlyFollowupTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NeutralThreatTests(unittest.TestCase):
+    """Edinburgh case (6 Dec 2026): neutral Wales, 20 units, 11-24 tiles from a 7-unit garrison."""
+
+    def _run(self, fac_key="mk_fact_wales", units=20, dist=21.9, gar=7, protected=(), war=(), relation="neutral",
+             att=-17, llm=(), player=None):
+        regs = [{"key": "edinburgh", "x": 118, "y": 632, "garrison_unit_count": gar}]
+        arms = [{"cqi": 41, "x": 118, "y": 632, "unit_count": 8, "region_key": "edinburgh", "in_settlement": True}]
+        others = [{"key": fac_key, "relation": relation,
+                   "nearby_armies": [{"cqi": 35, "name": "Llywelyn", "x": 118 - dist, "y": 632, "unit_count": units}]}]
+        br._annotate_neutral_threats(regs, arms, others, {"edinburgh": {"unit_count": gar}}, {"edinburgh": {}},
+                                     war_keys=set(war), protected_keys=set(protected), attitudes={fac_key: att},
+                                     llm_keys=set(llm), player_key=player)
+        return regs[0].get("neutral_threat_1t"), arms[0].get("guards_city")
+
+    def test_edinburgh_case_is_flagged_with_holder_and_attitude(self) -> None:
+        info, guard = self._run()
+        self.assertEqual(info["armies"][0]["faction"], "mk_fact_wales")
+        self.assertIn("20u@21.9t", info["armies"][0]["army"])
+        self.assertIn("att", info["armies"][0])
+        self.assertEqual(info["held_by"], [41])
+        self.assertEqual(guard["region_key"], "edinburgh")
+
+    def test_not_flagged_when_pact_war_small_far_or_garrison_strong(self) -> None:
+        self.assertEqual(self._run(protected={"mk_fact_wales"}), (None, None))   # NAP / alliance / access
+        self.assertEqual(self._run(war={"mk_fact_wales"}), (None, None))         # at war: exposure_1t covers it
+        self.assertEqual(self._run(units=14), (None, None))                      # below 15 units
+        self.assertEqual(self._run(dist=30.0), (None, None))                     # beyond ~one turn
+        self.assertEqual(self._run(gar=20), (None, None))                        # garrison can hold alone
+        self.assertEqual(self._run(fac_key="mk_fact_rebels"), (None, None))      # rebels are handled elsewhere
+
+    def test_trade_agreement_alone_does_not_exempt(self) -> None:
+        info, _ = self._run(relation="trading")
+        self.assertIsNotNone(info)
+
+    def test_neutral_threat_adds_no_rule_paragraph(self) -> None:
+        brief = {"turn": 5, "our_faction": {"key": "f", "regions": [{"key": "edinburgh", "neutral_threat_1t": {
+            "armies": [{"faction": "w", "army": "L 20u@11t"}], "garrison_units": 7}}], "armies": []}}
+        text = pl.build_turn_prompt("p", {}, brief)
+        self.assertIn("neutral_threat_1t", text)          # the briefing field is still shown
+        self.assertNotIn("Possible threat", text)
+        self.assertNotIn("City exposure", text)
+
+
+class NeutralThreatAttitudeTests(NeutralThreatTests):
+    def test_friendly_native_ai_is_not_flagged_but_friendly_llm_or_human_is(self) -> None:
+        self.assertEqual(self._run(att=10), (None, None))                      # native AI, friendly
+        self.assertIsNotNone(self._run(att=4)[0])                              # native AI, below +5
+        info, _ = self._run(att=40, llm={"mk_fact_wales"})                     # LLM court: attitude ignored
+        self.assertEqual(info["armies"][0]["controlled_by"], "llm")
+        info, _ = self._run(att=40, player="mk_fact_wales")                    # human player: attitude ignored
+        self.assertEqual(info["armies"][0]["controlled_by"], "human")
+
+
+class EmbarkOntoNonSeaTests(unittest.TestCase):
+    """Venice on Crete, 6 Dec 2026: "embark" onto cliff tiles was silently snapped to land for two turns."""
+
+    CACHE = ROOT / "ai_agent" / "faction_ai" / "cache" / "terrain_main_attila_b20a9eafb3.twmap"
+
+    def setUp(self) -> None:
+        if not self.CACHE.is_file():
+            self.skipTest("MK 1212 terrain cache not present")
+        from ai_agent.faction_ai import executor as ex
+        from ai_agent.faction_ai import terrain_map as tm
+        self.ex, self.tm = ex, tm
+        self.tmap = tm.load_terrain_bin(self.CACHE)
+        self.brief = {"turn": 5, "our_faction": {
+            "key": "mk_fact_venice", "treasury": 5000,
+            "regions": [{"key": "att_reg_mediterraneus_orientalis_gortyna", "name": "Candia", "x": 483, "y": 274}],
+            "armies": [{"cqi": 118, "name": "Jacopo", "x": 483, "y": 274, "unit_count": 14, "stance": "DEFAULT",
+                        "can_move": True, "movement_remaining_pct": 100,
+                        "region_key": "att_reg_mediterraneus_orientalis_gortyna"}]}, "notable_factions": []}
+
+    def test_embark_onto_cliff_is_refused_with_nearest_boarding_tile(self) -> None:
+        valid, rejected = self.ex.validate_orders(
+            [{"type": "move_army", "cqi": 118, "x": 490, "y": 270, "embark": True}], self.brief, terrain_map=self.tmap)
+        self.assertEqual(valid, [])
+        self.assertIn("cliff", rejected[0]["reason"])
+        self.assertIn("(490, 269)", rejected[0]["reason"])
+
+    def test_embark_onto_real_sea_and_plain_land_moves_still_pass(self) -> None:
+        for order in ({"type": "move_army", "cqi": 118, "x": 501, "y": 271, "embark": True},
+                      {"type": "move_army", "cqi": 118, "x": 489, "y": 272}):
+            valid, rejected = self.ex.validate_orders([order], self.brief, terrain_map=self.tmap)
+            self.assertEqual(rejected, [], order)
+            self.assertEqual(len(valid), 1)
