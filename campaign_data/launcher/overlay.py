@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ctypes
 from ctypes import wintypes
+import os
 import sys
 import threading
 import time
@@ -96,16 +97,20 @@ def find_attila_hwnd() -> int:
         by_title: list[int] = []
         EnumWindowsProc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 
+        own_pid = os.getpid()
+
         def _enum(hwnd: int, _lparam: int) -> bool:
             if not user32.IsWindowVisible(hwnd):
                 return True
             buf = ctypes.create_unicode_buffer(256)
             user32.GetWindowTextW(hwnd, buf, 256)
             title = buf.value.strip()
-            if title in ("ATTILA LLM AI", "ATTILA Smart AI"):
+            if title.startswith(("ATTILA LLM AI", "ATTILA Smart AI")):
                 return True
             pid = wintypes.DWORD()
             user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            if int(pid.value) == own_pid:
+                return True
             exe = _process_image_name(int(pid.value))
             if exe == "attila.exe":
                 by_exe.append(int(hwnd))

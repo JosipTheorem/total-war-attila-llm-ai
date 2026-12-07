@@ -17,4 +17,4 @@ Optional flags for build_release.py:
 
 One-time setup on a new PC (only if .venv_build does not exist yet):
   python -m venv .venv_build
-  .venv_build\Scripts\python -m pip install pyinstaller
+  .venv_build\Scripts\python -m pip install pyinstaller pywebview

@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ATTILA LLM AI — Diplomatic Court</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body class="overlay-body">
+  <div class="overlay-shell">
+    <header class="overlay-header">
+      <div class="brand overlay-drag-title pywebview-drag-region">
+        <img class="brand-icon" style="width: 28px; height: 28px;" src="../assets/app_icon.png" alt="">
+        <div>
+          <h2 id="ov-title" class="panel-heading" style="font-size: 15px;">Diplomatic Court</h2>
+        </div>
+      </div>
+      <div class="btn-group">
+        <button id="ov-borderless" class="btn btn-secondary btn-sm" type="button">Borderless</button>
+        <button id="ov-hide" class="btn btn-secondary btn-sm" type="button">Hide (Esc)</button>
+      </div>
+    </header>
+
+    <div id="ov-courts" class="overlay-courts"></div>
+    <div id="ov-hint" class="chat-hint-bar">Launch or attach to a campaign to open court chat.</div>
+    <div id="ov-messages" class="chat-messages"></div>
+
+    <div class="chat-composer">
+      <textarea id="ov-input" class="input chat-input overlay-textarea" rows="1" placeholder="Write to this court… (Enter to send, Shift+Enter for newline)"></textarea>
+      <button id="ov-send" class="btn btn-primary" type="button">Send</button>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      "use strict";
+      const $ = (id) => document.getElementById(id);
+      let lastMsgSig = "";
+      let lastCourtSig = "";
+      let lastSentSeq = 0;
+      let pendingDraft = "";
+
+      function api() {
+        return window.pywebview.api;
+      }
+
+      function applyOverlayState(st, focusInput) {
+        if (!st) return;
+        $("ov-title").textContent = st.court_title || "Diplomatic Court";
+        $("ov-hide").textContent = st.hotkey && st.hotkey !== "Off" ? `Hide (${st.hotkey} / Esc)` : "Hide (Esc)";
+
+        const hint = $("ov-hint");
+        hint.textContent = st.hint || "";
+        hint.className = st.awaiting ? "chat-hint-bar awaiting" : "chat-hint-bar";
+
+        const inp = $("ov-input");
+        inp.disabled = !st.can_send;
+        $("ov-send").disabled = !st.can_send;
+
+        if (typeof st.chat_sent_seq === "number" && st.chat_sent_seq > lastSentSeq) {
+          lastSentSeq = st.chat_sent_seq;
+          if (pendingDraft && inp.value.trim() === pendingDraft) {
+            inp.value = "";
+          }
+          pendingDraft = "";
+        }
+
+        const cSig = JSON.stringify({ c: st.courts, sel: st.selected_court });
+        if (cSig !== lastCourtSig) {
+          lastCourtSig = cSig;
+          const wrap = $("ov-courts");
+          wrap.innerHTML = "";
+          for (const c of st.courts || []) {
+            const btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = "overlay-court-pill" + (c.key === st.selected_court ? " selected" : "") + (c.dead ? " dead" : "");
+            btn.textContent = c.unread > 0 ? `${c.label} (${c.unread})` : c.label;
+            btn.addEventListener("click", async () => {
+              await api().select_court(c.key);
+              const fresh = await api().get_overlay_state();
+              applyOverlayState(fresh, false);
+            });
+            wrap.appendChild(btn);
+          }
+        }
+
+        const mSig = JSON.stringify({ sel: st.selected_court, m: st.messages });
+        if (mSig !== lastMsgSig) {
+          lastMsgSig = mSig;
+          const box = $("ov-messages");
+          box.innerHTML = "";
+          if (!st.messages || !st.messages.length) {
+            const empty = document.createElement("div");
+            empty.className = "feed-empty";
+            empty.textContent = "Messages with this court will appear here.";
+            box.appendChild(empty);
+          } else {
+            for (const msg of st.messages) {
+              const fromCourt = msg.sender === st.selected_court;
+              const bubble = document.createElement("div");
+              bubble.className = `chat-bubble ${fromCourt ? "from-ai" : "from-player"}`;
+              const hdr = document.createElement("div");
+              hdr.className = "chat-bubble-header";
+              const who = fromCourt ? "AI Court" : "You";
+              const when = msg.turn !== undefined && msg.turn !== null ? `  ·  Turn ${msg.turn}` : "";
+              hdr.textContent = `${who}${when}`;
+              const body = document.createElement("div");
+              body.className = "chat-bubble-body";
+              body.textContent = msg.text || "";
+              bubble.append(hdr, body);
+              box.appendChild(bubble);
+            }
+          }
+          box.scrollTop = box.scrollHeight;
+        }
+
+        if (focusInput && st.can_send) {
+          setTimeout(() => inp.focus(), 30);
+        }
+      }
+
+      window.__applyOverlayState = applyOverlayState;
+
+      async function send() {
+        const inp = $("ov-input");
+        const text = inp.value.trim();
+        if (!text) return;
+        pendingDraft = text;
+        const res = await api().send_chat(text);
+        if (res && res.ok) {
+          const fresh = await api().get_overlay_state();
+          applyOverlayState(fresh, false);
+        } else {
+          pendingDraft = "";
+          if (res && res.error) {
+            $("ov-hint").textContent = res.error;
+          }
+        }
+      }
+
+      async function boot() {
+        $("ov-hide").addEventListener("click", () => api().hide_overlay());
+        $("ov-borderless").addEventListener("click", async () => {
+          const res = await api().apply_borderless();
+          const fresh = await api().get_overlay_state();
+          applyOverlayState(fresh, false);
+          if (res && res.message) $("ov-hint").textContent = res.message;
+        });
+        $("ov-send").addEventListener("click", send);
+        $("ov-input").addEventListener("keydown", (e) => {
+          if (e.key === "Enter" && !e.shiftKey) {
+            e.preventDefault();
+            send();
+          }
+        });
+        document.addEventListener("keydown", (e) => {
+          if (e.key === "Escape") {
+            e.preventDefault();
+            api().hide_overlay();
+          }
+        });
+        try {
+          const st = await api().get_overlay_state();
+          applyOverlayState(st, false);
+        } catch (_e) {}
+      }
+
+      if (window.pywebview && window.pywebview.api) {
+        boot();
+      } else {
+        window.addEventListener("pywebviewready", boot, { once: true });
+      }
+    })();
+  </script>
+</body>
+</html>

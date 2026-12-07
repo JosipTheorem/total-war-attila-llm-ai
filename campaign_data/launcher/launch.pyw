@@ -5,7 +5,11 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from campaign_data.launcher.app import main
+import app_paths
+
+app_paths.ensure_runtime_sys_paths()
+
+from campaign_data.launcher.web_app import main
 
 
 if __name__ == "__main__":

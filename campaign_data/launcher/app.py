@@ -3557,6 +3557,12 @@ def main() -> None:
     if not getattr(config, "DEBUG_KEEP_BRIDGE_RESULTS", False):
         threading.Thread(target=_prune_old_bridge_results, name="prune-results", daemon=True).start()
     root = tk.Tk()
+    icon_path = app_paths.bundle_root() / "campaign_data" / "launcher" / "assets" / "app_icon.ico"
+    if icon_path.is_file():
+        try:
+            root.iconbitmap(default=str(icon_path))
+        except tk.TclError:
+            pass
     Launcher(root)
     root.mainloop()
 

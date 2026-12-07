@@ -400,6 +400,12 @@ def main(argv: list[str] | None = None) -> int:
             schedule_install_dir_removal(folder)
         return 0
     root = tk.Tk()
+    icon_path = app_paths.bundle_root() / "campaign_data" / "launcher" / "assets" / "app_icon.ico"
+    if icon_path.is_file():
+        try:
+            root.iconbitmap(default=str(icon_path))
+        except tk.TclError:
+            pass
     UninstallApp(root)
     root.mainloop()
     return 0

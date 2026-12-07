@@ -14,6 +14,8 @@ APP_NAME = "ATTILA LLM AI"
 
 HIDDEN_IMPORTS = (
     "campaign_data.launcher.app",
+    "campaign_data.launcher.web_app",
+    "campaign_data.launcher.campaign_slots",
     "campaign_data.launcher.worker",
     "campaign_data.launcher.profiles",
     "campaign_data.launcher.overlay",
@@ -114,11 +116,70 @@ def _detect_twase_source(explicit: Path | None) -> Path | None:
     return None
 
 
+def _parse_version_tuple(version: str) -> tuple[int, int, int, int]:
+    parts: list[int] = []
+    for token in str(version).split("."):
+        digits = "".join(ch for ch in token if ch.isdigit())
+        if digits:
+            parts.append(int(digits))
+        if len(parts) == 4:
+            break
+    while len(parts) < 4:
+        parts.append(0)
+    return (parts[0], parts[1], parts[2], parts[3])
+
+
+def _write_version_file(
+    path: Path,
+    *,
+    version: str,
+    file_description: str,
+    internal_name: str,
+    original_filename: str,
+) -> Path:
+    ver_tuple = _parse_version_tuple(version)
+    ver_str = ".".join(str(n) for n in ver_tuple)
+    text = f"""# UTF-8
+VSVersionInfo(
+  ffi=FixedFileInfo(
+    filevers={ver_tuple!r},
+    prodvers={ver_tuple!r},
+    mask=0x3F,
+    flags=0x0,
+    OS=0x40004,
+    fileType=0x1,
+    subtype=0x0,
+    date=(0, 0)
+  ),
+  kids=[
+    StringFileInfo([
+      StringTable(
+        '040904B0',
+        [
+          StringStruct('CompanyName', 'Total War: ATTILA LLM AI'),
+          StringStruct('FileDescription', {file_description!r}),
+          StringStruct('FileVersion', {ver_str!r}),
+          StringStruct('InternalName', {internal_name!r}),
+          StringStruct('OriginalFilename', {original_filename!r}),
+          StringStruct('ProductName', {APP_NAME!r}),
+          StringStruct('ProductVersion', {ver_str!r}),
+        ]
+      )
+    ]),
+    VarFileInfo([VarStruct('Translation', [1033, 1200])])
+  ]
+)
+"""
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version", default="1.0.0", help="Release version suffix for zip filename.")
     parser.add_argument("--twase-dir", type=Path, default=None, help="Directory holding winmm.dll and TWASE/.")
     parser.add_argument("--no-twase", action="store_true", help="Build without bundling TWASE binaries.")
+    parser.add_argument("--tk-only", action="store_true", help="Build without requiring pywebview in the build Python.")
     args = parser.parse_args(argv)
 
     py = _find_pyinstaller_python()
@@ -142,6 +203,10 @@ def main(argv: list[str] | None = None) -> int:
         str(REPO_ROOT / "game_controler" / "start_game_continue"),
         str(REPO_ROOT / "game_controler" / "end_turn"),
     ]
+    icon_path = REPO_ROOT / "campaign_data" / "launcher" / "assets" / "app_icon.ico"
+    assets_dir = REPO_ROOT / "campaign_data" / "launcher" / "assets"
+    web_dir = REPO_ROOT / "campaign_data" / "launcher" / "web"
+    icon_arg = str(icon_path) if icon_path.is_file() else None
     data_pairs = [
         (REPO_ROOT / "state_writer" / "scripting.lua", "state_writer"),
         (REPO_ROOT / "state_reader" / "scripting.lua", "state_reader"),
@@ -151,6 +216,10 @@ def main(argv: list[str] | None = None) -> int:
         (REPO_ROOT / "README.md", "."),
         (REPO_ROOT / "THIRD_PARTY_NOTICES.txt", "."),
     ]
+    if assets_dir.is_dir():
+        data_pairs.append((assets_dir, "campaign_data/launcher/assets"))
+    if web_dir.is_dir():
+        data_pairs.append((web_dir, "campaign_data/launcher/web"))
     if has_twase:
         data_pairs.append((twase_stage, "third_party/twase"))
 
@@ -171,16 +240,42 @@ def main(argv: list[str] | None = None) -> int:
     ]
 
     build_dir.mkdir(parents=True, exist_ok=True)
+    ver_main = _write_version_file(
+        build_dir / "version_info_main.txt",
+        version=args.version,
+        file_description="ATTILA LLM AI Campaign Launcher",
+        internal_name="attila_llm_ai",
+        original_filename=f"{APP_NAME}.exe",
+    )
+    ver_uninst = _write_version_file(
+        build_dir / "version_info_uninstall.txt",
+        version=args.version,
+        file_description="ATTILA LLM AI Uninstaller",
+        internal_name="uninstall_entry",
+        original_filename="Uninstall.exe",
+    )
     spec_path = build_dir / "ATTILA_LLM_AI.spec"
     spec_text = f"""# -*- mode: python ; coding: utf-8 -*-
+from PyInstaller.utils.hooks import collect_all
+
 pathex = {pathex!r}
+extra_datas = []
+extra_binaries = []
+extra_hidden = []
+if not {bool(args.tk_only)!r}:
+    for _pkg in ("webview", "pythonnet", "clr_loader", "bottle", "proxy_tools"):
+        _d, _b, _h = collect_all(_pkg)
+        extra_datas += _d
+        extra_binaries += _b
+        extra_hidden += _h
+    extra_hidden += ["clr", "webview.platforms.winforms", "webview.platforms.edgechromium"]
 
 a_main = Analysis(
     [{str(REPO_ROOT / 'attila_llm_ai.py')!r}],
     pathex=pathex,
-    binaries=[],
-    datas={datas_py!r},
-    hiddenimports={list(HIDDEN_IMPORTS)!r},
+    binaries=extra_binaries,
+    datas={datas_py!r} + extra_datas,
+    hiddenimports={list(HIDDEN_IMPORTS)!r} + extra_hidden,
     hookspath=[],
     hooksconfig={{}},
     runtime_hooks=[],
@@ -219,6 +314,8 @@ exe_main = EXE(
     upx=False,
     console=False,
     disable_windowed_traceback=False,
+    icon={icon_arg!r},
+    version={str(ver_main)!r},
 )
 
 pyz_uninst = PYZ(a_uninst.pure)
@@ -234,6 +331,8 @@ exe_uninst = EXE(
     upx=False,
     console=False,
     disable_windowed_traceback=False,
+    icon={icon_arg!r},
+    version={str(ver_uninst)!r},
 )
 
 coll = COLLECT(

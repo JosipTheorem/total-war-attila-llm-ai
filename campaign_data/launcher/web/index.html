@@ -1,0 +1,700 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ATTILA LLM AI</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="app-header">
+      <div class="header-top">
+        <div class="brand">
+          <img class="brand-icon" src="../assets/app_icon.png" alt="ATTILA LLM AI">
+          <div class="brand-text">
+            <h1 class="brand-title">ATTILA LLM AI</h1>
+          </div>
+        </div>
+        <div class="header-right">
+          <div id="header-controls" class="session-controls hidden">
+            <button id="hdr-pause" class="btn btn-secondary" type="button">Pause AI</button>
+            <button id="hdr-stop" class="btn btn-danger" type="button">Stop AI</button>
+            <button id="hdr-recover" class="btn btn-warning hidden" type="button">Recover Controls</button>
+          </div>
+          <button id="btn-open-settings" class="btn btn-secondary" type="button">
+            <span class="btn-glyph">⚙</span> Settings / Advanced…
+          </button>
+        </div>
+      </div>
+
+      <div class="header-status-row">
+        <span id="header-phase-badge" class="badge badge-neutral">Idle</span>
+        <div id="header-notice" class="notice-text tone-muted"></div>
+      </div>
+    </header>
+
+    <!-- Main Navigation Tabs -->
+    <nav class="tab-bar" role="tablist">
+      <button class="tab-btn active" data-tab="play" role="tab" aria-selected="true" type="button">Play</button>
+      <button class="tab-btn" data-tab="prompts" role="tab" aria-selected="false" type="button">Prompts</button>
+      <button class="tab-btn" data-tab="live" role="tab" aria-selected="false" type="button">Campaign Feed</button>
+      <button class="tab-btn" data-tab="chat" role="tab" aria-selected="false" type="button">
+        Diplomacy Chat <span id="chat-tab-badge" class="tab-unread hidden">0</span>
+      </button>
+    </nav>
+
+    <!-- Main Content Views -->
+    <main class="tab-panels">
+      <!-- ==================== TAB 1: PLAY ==================== -->
+      <section id="tab-play" class="tab-panel active">
+        <div class="play-layout">
+          <!-- Step 1 Card -->
+          <div class="card">
+            <div class="card-header">
+              <span class="step-num">1</span>
+              <div>
+                <h2 class="card-title">Choose profile &amp; connection source</h2>
+                <p class="card-hint">
+                  To launch Attila from here, pick a save (your current mod list is used). Attila already open on any mod? Skip the save: Scan Running Game, then Attach.
+                </p>
+              </div>
+            </div>
+
+            <div class="profile-grid">
+              <div class="field-group">
+                <label class="field-label" for="sel-profile">Setup Profile</label>
+                <div class="field-inline">
+                  <select id="sel-profile" class="input select-input"></select>
+                  <button id="btn-save-profile" class="btn btn-secondary" type="button">Save</button>
+                  <button id="btn-save-profile-as" class="btn btn-secondary" type="button">Save As…</button>
+                </div>
+              </div>
+
+              <div class="field-group">
+                <label class="field-label" for="sel-save">Save (Launch only)</label>
+                <div class="field-inline">
+                  <select id="sel-save" class="input select-input"></select>
+                  <button id="btn-refresh-saves" class="btn btn-secondary" type="button">Refresh</button>
+                </div>
+              </div>
+            </div>
+
+            <div id="profile-hint" class="subtle-hint"></div>
+
+            <div class="readiness-row">
+              <span id="badge-attila" class="badge badge-neutral">Attila: Checking…</span>
+              <span id="badge-mods" class="badge badge-neutral">Active mods: —</span>
+              <span id="badge-ready" class="badge badge-neutral">Checking setup…</span>
+              <button id="btn-fix-bridge" class="btn btn-primary btn-sm hidden" type="button">Fix / Install Bridge</button>
+              <button id="btn-enable-vanilla" class="btn btn-secondary btn-sm hidden" type="button">Allow Vanilla / Empty Mods</button>
+            </div>
+
+            <div id="mismatch-warning" class="warn-banner hidden"></div>
+          </div>
+
+          <!-- Step 2 Card -->
+          <div class="card card-grow">
+            <div class="card-header">
+              <span class="step-num">2</span>
+              <div>
+                <h2 class="card-title">Factions controlled by the LLM</h2>
+                <p class="card-hint">
+                  Add the factions the LLM should play. Double-click one to change its personality or AI model.
+                </p>
+              </div>
+            </div>
+
+            <div class="table-wrap roster-wrap">
+              <table class="data-table" id="roster-table">
+                <thead>
+                  <tr>
+                    <th style="width: 32%;">Faction</th>
+                    <th style="width: 24%;">Prompt</th>
+                    <th style="width: 26%;">AI Model</th>
+                    <th style="width: 18%;">Open Game Status</th>
+                  </tr>
+                </thead>
+                <tbody id="roster-body"></tbody>
+              </table>
+            </div>
+
+            <div class="roster-add-row">
+              <label class="field-label inline-label" for="input-add-faction">Search faction</label>
+              <div class="autocomplete-wrap">
+                <input id="input-add-faction" class="input" type="text" placeholder="Type faction name or key…" autocomplete="off">
+                <div id="faction-dropdown" class="autocomplete-list hidden"></div>
+              </div>
+              <button id="btn-add-faction" class="btn btn-secondary" type="button">Add Faction</button>
+              <button id="btn-pick-n-factions" class="btn btn-secondary" type="button">Pick N Factions…</button>
+              <button id="btn-scan-game" class="btn btn-secondary" type="button">Scan Running Game</button>
+            </div>
+
+            <div class="roster-actions-row">
+              <div class="btn-group">
+                <button id="btn-edit-faction" class="btn btn-secondary btn-sm" type="button">Edit Faction</button>
+                <button id="btn-remove-faction" class="btn btn-secondary btn-sm" type="button">Remove</button>
+                <button id="btn-move-up" class="btn btn-secondary btn-sm btn-icon" title="Move Up" type="button">↑</button>
+                <button id="btn-move-down" class="btn btn-secondary btn-sm btn-icon" title="Move Down" type="button">↓</button>
+                <button id="btn-randomize-prompts" class="btn btn-secondary btn-sm" type="button">Randomize Prompts</button>
+              </div>
+
+              <label class="checkbox-label">
+                <input id="chk-include-lore" type="checkbox">
+                <span>Include faction lore &amp; ruler profile</span>
+              </label>
+
+              <div class="roster-actions-right">
+                <button id="btn-remove-invalid" class="btn btn-danger btn-sm hidden" type="button">Remove Invalid</button>
+                <button id="btn-open-memory" class="btn btn-secondary btn-sm" type="button">AI Memory…</button>
+              </div>
+            </div>
+
+            <div id="choice-status" class="subtle-hint"></div>
+          </div>
+
+          <!-- Step 3 Card -->
+          <div class="card card-launch">
+            <div class="card-header">
+              <span class="step-num">3</span>
+              <div>
+                <h2 class="card-title">Start ATTILA LLM AI</h2>
+                <p class="card-hint">
+                  Play (Launch Attila) opens Attila with the selected save. Attach connects to a campaign that is already open (any mod).
+                </p>
+              </div>
+            </div>
+
+            <div class="launch-row">
+              <button id="btn-start" class="btn btn-launch" type="button">Play (Launch Attila)</button>
+              <button id="btn-attach" class="btn btn-attach" type="button">Attach to Running Game</button>
+              <div id="play-controls" class="session-controls hidden">
+                <button id="play-pause" class="btn btn-secondary btn-lg" type="button">Pause AI</button>
+                <button id="play-stop" class="btn btn-danger btn-lg" type="button">Stop AI</button>
+                <button id="play-recover" class="btn btn-warning btn-lg hidden" type="button">Recover Controls</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== TAB 2: PROMPTS ==================== -->
+      <section id="tab-prompts" class="tab-panel">
+        <div class="split-layout">
+          <aside class="card sidebar-pane prompt-sidebar">
+            <h2 class="card-title">Prompt Library</h2>
+            <p class="card-hint">View, edit, or create AI personalities. Universal prompts work on any mod.</p>
+
+            <div class="filter-row">
+              <input id="input-prompt-filter" class="input" type="text" placeholder="Filter prompts…" autocomplete="off">
+            </div>
+
+            <div class="table-wrap prompt-list-wrap">
+              <table class="data-table compact-table">
+                <thead>
+                  <tr>
+                    <th>Prompt</th>
+                    <th style="width: 80px;">Type</th>
+                  </tr>
+                </thead>
+                <tbody id="prompt-list-body"></tbody>
+              </table>
+            </div>
+
+            <div class="sidebar-footer">
+              <div class="btn-group">
+                <button id="btn-prompt-new" class="btn btn-secondary btn-sm" type="button">+ New</button>
+                <button id="btn-prompt-dup" class="btn btn-secondary btn-sm" type="button">Duplicate</button>
+              </div>
+              <button id="btn-prompt-del" class="btn btn-danger btn-sm" type="button">Delete</button>
+            </div>
+          </aside>
+
+          <div class="card editor-pane">
+            <div class="editor-header">
+              <div>
+                <div class="editor-title-row">
+                  <h2 id="prompt-editor-title" class="panel-heading">Select a prompt to view or edit</h2>
+                  <span id="prompt-dirty-badge" class="badge badge-warning hidden">Unsaved *</span>
+                </div>
+                <div id="prompt-editor-meta" class="subtle-hint"></div>
+              </div>
+            </div>
+
+            <textarea id="prompt-textarea" class="code-editor" spellcheck="false" placeholder="Select a prompt from the library…"></textarea>
+
+            <div class="editor-footer">
+              <div class="btn-group">
+                <button id="btn-prompt-save" class="btn btn-primary" type="button">Save Prompt (Ctrl+S)</button>
+                <button id="btn-prompt-revert" class="btn btn-secondary" type="button">Revert</button>
+              </div>
+              <button id="btn-prompt-assign" class="btn btn-secondary" type="button">Assign to Faction</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== TAB 3: CAMPAIGN FEED ==================== -->
+      <section id="tab-live" class="tab-panel">
+        <div class="feed-layout">
+          <div class="card feed-strip">
+            <div class="feed-strip-top">
+              <span id="feed-turn-display" class="turn-pill">Turn —</span>
+              <span id="feed-phase-badge" class="badge badge-neutral">Idle</span>
+            </div>
+            <div class="feed-courts-row">
+              <span class="subtle-label">Watched courts</span>
+              <div id="feed-court-pills" class="court-pills"></div>
+            </div>
+          </div>
+
+          <div class="card card-grow feed-card">
+            <div class="feed-toolbar">
+              <div>
+                <h2 class="panel-heading">Turn activity</h2>
+                <p class="card-hint">Follow what each court does between your turns.</p>
+              </div>
+              <div class="feed-toolbar-right">
+                <label class="checkbox-label">
+                  <input id="chk-show-technical" type="checkbox">
+                  <span>Show technical details</span>
+                </label>
+                <button id="btn-clear-feed" class="btn btn-secondary btn-sm" type="button">Clear Feed</button>
+              </div>
+            </div>
+
+            <div id="feed-list" class="feed-list"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== TAB 4: DIPLOMACY CHAT ==================== -->
+      <section id="tab-chat" class="tab-panel">
+        <div class="split-layout">
+          <aside class="card sidebar-pane chat-sidebar">
+            <h2 class="card-title">AI courts</h2>
+            <p class="card-hint">Choose who to write to.</p>
+            <div id="chat-court-list" class="court-list"></div>
+          </aside>
+
+          <div class="card chat-pane">
+            <div class="chat-header">
+              <div>
+                <h2 id="chat-court-title" class="panel-heading">Diplomacy Chat</h2>
+                <div id="chat-hint" class="chat-hint-bar">Launch or attach to a campaign to open court chat.</div>
+              </div>
+              <div class="chat-header-actions">
+                <button id="btn-borderless" class="btn btn-secondary btn-sm" type="button">Borderless Attila</button>
+                <button id="btn-toggle-overlay" class="btn btn-secondary btn-sm" type="button">Pop-out Overlay</button>
+                <label class="checkbox-label">
+                  <input id="chk-chat-sound" type="checkbox" checked>
+                  <span>Sound alert</span>
+                </label>
+              </div>
+            </div>
+
+            <div id="chat-messages" class="chat-messages"></div>
+
+            <div class="chat-composer">
+              <input id="input-chat-msg" class="input chat-input" type="text" placeholder="Write a diplomatic message…" autocomplete="off">
+              <button id="btn-send-chat" class="btn btn-primary" type="button">Send</button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- ==================== MODAL: SETTINGS / ADVANCED ==================== -->
+  <div id="modal-settings" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal modal-xl">
+      <div class="modal-header">
+        <div>
+          <h2 class="panel-heading">Settings / Advanced</h2>
+          <p class="card-hint">Game folders, the default AI for your factions, and how the AI plays. Hover any ⓘ for a short explanation — the defaults are good for most campaigns.</p>
+        </div>
+        <button class="modal-close" data-close-modal="modal-settings" type="button" aria-label="Close">✕</button>
+      </div>
+
+      <div class="modal-body settings-body">
+        <!-- Game and saves -->
+        <div class="settings-section">
+          <h3 class="section-legend">Game and saves</h3>
+          <div class="settings-grid-2">
+            <div class="setting-field full-span">
+              <label class="field-label">Attila folder <span class="info-mark" data-help="game_root">ⓘ</span></label>
+              <div class="field-inline">
+                <input id="set-game_root" class="input" type="text">
+                <button class="btn btn-secondary btn-sm" data-browse="game_root" type="button">Browse…</button>
+              </div>
+            </div>
+            <div class="setting-field full-span">
+              <label class="field-label">Saves folder <span class="info-mark" data-help="save_dir">ⓘ</span></label>
+              <div class="field-inline">
+                <input id="set-save_dir" class="input" type="text">
+                <button class="btn btn-secondary btn-sm" data-browse="save_dir" type="button">Browse…</button>
+              </div>
+            </div>
+            <div class="setting-field">
+              <label class="field-label">Campaign folder <span class="info-mark" data-help="campaign_folder">ⓘ</span></label>
+              <input id="set-campaign_folder" class="input" type="text">
+            </div>
+            <div class="setting-field">
+              <label class="field-label">Your faction (blank = auto) <span class="info-mark" data-help="player">ⓘ</span></label>
+              <input id="set-player" class="input" type="text" list="human-factions-datalist">
+              <datalist id="human-factions-datalist"></datalist>
+            </div>
+          </div>
+        </div>
+
+        <div class="settings-columns">
+          <!-- Default AI for factions -->
+          <div class="settings-section">
+            <h3 class="section-legend">Default AI for factions</h3>
+            <div class="form-stack">
+              <div class="form-row">
+                <label class="field-label">Quick pick <span class="info-mark" data-help="quick_pick">ⓘ</span></label>
+                <select id="set-quick_pick" class="input select-input"></select>
+              </div>
+              <div class="form-row">
+                <label class="field-label">AI app <span class="info-mark" data-help="agent">ⓘ</span></label>
+                <select id="set-agent" class="input select-input"></select>
+              </div>
+              <div class="form-row">
+                <label class="field-label">Model <span class="info-mark" data-help="model">ⓘ</span></label>
+                <div class="combo-wrap">
+                  <select id="set-model-select" class="input select-input"></select>
+                  <input id="set-model-input" class="input hidden" type="text" placeholder="Model name">
+                </div>
+              </div>
+              <div class="form-row">
+                <label class="field-label">Thinking <span class="info-mark" data-help="thinking">ⓘ</span></label>
+                <select id="set-thinking" class="input select-input"></select>
+              </div>
+              <div class="form-row">
+                <label class="field-label">Ollama context <span class="info-mark" data-help="ollama_num_ctx">ⓘ</span></label>
+                <select id="set-ollama_num_ctx" class="input select-input"></select>
+              </div>
+              <div class="form-row">
+                <label class="field-label">Personality <span class="info-mark" data-help="prompt">ⓘ</span></label>
+                <select id="set-prompt" class="input select-input"></select>
+              </div>
+              <div class="form-row">
+                <label class="field-label">Strategy model <span class="info-mark" data-help="emperor_preset">ⓘ</span></label>
+                <select id="set-emperor_preset" class="input select-input"></select>
+              </div>
+              <div class="btn-group mt-sm">
+                <button id="btn-refresh-models" class="btn btn-secondary btn-sm" type="button">Refresh models</button>
+                <button id="btn-why-missing" class="btn btn-secondary btn-sm" type="button">Why missing?</button>
+              </div>
+              <div id="settings-model-status" class="subtle-hint"></div>
+            </div>
+          </div>
+
+          <!-- How the AI plays -->
+          <div class="settings-section">
+            <h3 class="section-legend">How the AI plays</h3>
+            <div class="form-stack">
+              <div class="form-row">
+                <label class="field-label">Large empires <span class="info-mark" data-help="imperial_mode">ⓘ</span></label>
+                <select id="set-imperial_mode" class="input select-input"></select>
+              </div>
+              <div class="form-row">
+                <label class="field-label">Battles vs you <span class="info-mark" data-help="auto_battle">ⓘ</span></label>
+                <select id="set-auto_battle" class="input select-input">
+                  <option value="Off">Off</option>
+                  <option value="autoresolve">autoresolve</option>
+                  <option value="retreat">retreat</option>
+                </select>
+              </div>
+              <div class="form-row">
+                <label class="field-label">Offers to you <span class="info-mark" data-help="auto_diplomacy">ⓘ</span></label>
+                <select id="set-auto_diplomacy" class="input select-input">
+                  <option value="Off">Off</option>
+                  <option value="accept">accept</option>
+                  <option value="decline">decline</option>
+                </select>
+              </div>
+              <div class="form-row">
+                <label class="field-label">Turn planning <span class="info-mark" data-help="turn_planning">ⓘ</span></label>
+                <select id="set-turn_planning" class="input select-input"></select>
+              </div>
+              <div class="form-row">
+                <label class="field-label">Strategic plan <span class="info-mark" data-help="strategic_plan_interval">ⓘ</span></label>
+                <select id="set-strategic_plan_interval" class="input select-input">
+                  <option value="Off">Off</option>
+                  <option value="Every 3 turns">Every 3 turns</option>
+                  <option value="Every 5 turns">Every 5 turns</option>
+                  <option value="Every 7 turns">Every 7 turns</option>
+                </select>
+              </div>
+              <div class="form-row">
+                <label class="field-label">Strategy thinking <span class="info-mark" data-help="strategic_thinking">ⓘ</span></label>
+                <select id="set-strategic_thinking" class="input select-input">
+                  <option value="Match faction">Match faction</option>
+                  <option value="low">low</option>
+                  <option value="medium">medium</option>
+                  <option value="high">high</option>
+                </select>
+              </div>
+              <div class="form-row">
+                <label class="field-label">Re-plans per turn <span class="info-mark" data-help="max_steps">ⓘ</span></label>
+                <select id="set-max_steps" class="input select-input">
+                  <option value="1">1</option>
+                  <option value="2">2</option>
+                  <option value="3">3</option>
+                  <option value="4">4</option>
+                  <option value="5">5</option>
+                </select>
+              </div>
+              <div class="form-row">
+                <label class="field-label">Overlay hotkey <span class="info-mark" data-help="overlay_hotkey">ⓘ</span></label>
+                <select id="set-overlay_hotkey" class="input select-input"></select>
+              </div>
+            </div>
+
+            <div class="flags-grid">
+              <label class="checkbox-label"><input id="set-backup" type="checkbox"><span>Back up the save first <span class="info-mark" data-help="backup">ⓘ</span></span></label>
+              <label class="checkbox-label"><input id="set-interactive" type="checkbox"><span>Wait for my popups <span class="info-mark" data-help="interactive">ⓘ</span></span></label>
+              <label class="checkbox-label"><input id="set-allow_vanilla" type="checkbox"><span>Allow launch with no mods <span class="info-mark" data-help="allow_vanilla">ⓘ</span></span></label>
+              <label class="checkbox-label"><input id="set-lock_native_diplomacy" type="checkbox"><span>LLM decides diplomacy <span class="info-mark" data-help="lock_native_diplomacy">ⓘ</span></span></label>
+              <label class="checkbox-label"><input id="set-include_faction_lore" type="checkbox"><span>Faction lore &amp; ruler in prompt <span class="info-mark" data-help="include_faction_lore">ⓘ</span></span></label>
+              <label class="checkbox-label"><input id="set-directed_movement" type="checkbox"><span>Multi-turn army goals <span class="info-mark" data-help="directed_movement">ⓘ</span></span></label>
+              <label class="checkbox-label"><input id="set-parallel_fanout" type="checkbox"><span>Pre-plan while others play <span class="info-mark" data-help="parallel_fanout">ⓘ</span></span></label>
+              <label class="checkbox-label"><input id="set-fast_policy_diplomacy" type="checkbox"><span>Auto-answer simple offers <span class="info-mark" data-help="fast_policy_diplomacy">ⓘ</span></span></label>
+              <label class="checkbox-label"><input id="set-strategic_plan_async" type="checkbox"><span>Plan strategy during my turn <span class="info-mark" data-help="strategic_plan_async">ⓘ</span></span></label>
+              <label class="checkbox-label"><input id="set-borderless_attila" type="checkbox"><span>Borderless Attila (for overlay) <span class="info-mark" data-help="borderless_attila">ⓘ</span></span></label>
+              <label class="checkbox-label"><input id="set-debug_order_reasons" type="checkbox"><span>Debug: explain every order <span class="info-mark" data-help="debug_order_reasons">ⓘ</span></span></label>
+              <label class="checkbox-label"><input id="set-debug_keep_bridge_results" type="checkbox"><span>Debug: keep bridge result files <span class="info-mark" data-help="debug_keep_bridge_results">ⓘ</span></span></label>
+            </div>
+
+            <div class="mt-sm">
+              <button id="btn-open-memory-limits" class="btn btn-secondary btn-sm" type="button">
+                Memory &amp; chat limits… <span class="info-mark" data-help="memory_limits">ⓘ</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Bridge and preflight details -->
+        <div class="settings-section">
+          <h3 class="section-legend">Bridge and preflight details</h3>
+          <div class="preflight-toolbar">
+            <button id="btn-preflight-check" class="btn btn-secondary btn-sm" type="button">Check Preflight</button>
+            <button id="btn-preflight-install" class="btn btn-secondary btn-sm" type="button">Install Bridge</button>
+            <button id="btn-preflight-uninstall" class="btn btn-secondary btn-sm" type="button">Uninstall Bridge</button>
+            <span id="settings-preflight-detail" class="subtle-hint"></span>
+          </div>
+          <div id="settings-checklist" class="checklist-box"></div>
+        </div>
+      </div>
+
+      <div class="modal-footer modal-footer-between">
+        <div class="field-inline">
+          <label class="field-label inline-label" for="input-settings-profile-id">Profile ID</label>
+          <input id="input-settings-profile-id" class="input" style="width: 190px;" type="text">
+          <button id="btn-settings-save-profile" class="btn btn-secondary btn-sm" type="button">Save Profile</button>
+          <button id="btn-settings-delete-profile" class="btn btn-danger btn-sm" type="button">Delete</button>
+        </div>
+        <button class="btn btn-primary" data-close-modal="modal-settings" type="button">Done</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL: EDIT FACTION ==================== -->
+  <div id="modal-edit-faction" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal modal-lg">
+      <div class="modal-header">
+        <div>
+          <h2 id="ef-title" class="panel-heading">Edit Faction</h2>
+          <p class="card-hint">Pick a prompt, inspect its exact instructions, or set a custom AI model.</p>
+        </div>
+        <button class="modal-close" data-close-modal="modal-edit-faction" type="button" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-stack">
+          <div class="form-row">
+            <label class="field-label">Model + thinking</label>
+            <select id="ef-level" class="input select-input"></select>
+          </div>
+          <div class="form-row">
+            <label class="field-label">Prompt</label>
+            <select id="ef-prompt" class="input select-input"></select>
+          </div>
+        </div>
+
+        <div class="settings-section mt-md">
+          <h3 class="section-legend">Prompt preview</h3>
+          <pre id="ef-preview" class="preview-box"></pre>
+          <div class="btn-group mt-sm">
+            <button id="btn-ef-edit-prompts" class="btn btn-secondary btn-sm" type="button">Edit in Prompts</button>
+            <button id="btn-ef-dup-custom" class="btn btn-secondary btn-sm" type="button">Duplicate as Custom…</button>
+            <button id="btn-ef-view-lore" class="btn btn-secondary btn-sm" type="button">View Game Lore…</button>
+          </div>
+        </div>
+
+        <div id="ef-custom-box" class="settings-section mt-md hidden">
+          <h3 class="section-legend">Custom model</h3>
+          <div class="form-stack">
+            <div class="form-row">
+              <label class="field-label">Provider</label>
+              <select id="ef-provider" class="input select-input"></select>
+            </div>
+            <div class="form-row">
+              <label class="field-label">Model name</label>
+              <div class="combo-wrap">
+                <select id="ef-model-select" class="input select-input"></select>
+                <input id="ef-model-input" class="input hidden" type="text" placeholder="Model name">
+              </div>
+            </div>
+            <div class="form-row">
+              <label class="field-label">Thinking</label>
+              <select id="ef-thinking" class="input select-input"></select>
+            </div>
+            <label class="checkbox-label mt-xs">
+              <input id="ef-use-global" type="checkbox">
+              <span>Start from the profile's global AI settings</span>
+            </label>
+            <div id="ef-model-status" class="subtle-hint"></div>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary" data-close-modal="modal-edit-faction" type="button">Cancel</button>
+        <button id="btn-ef-apply" class="btn btn-primary" type="button">Apply</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL: PICK N FACTIONS ==================== -->
+  <div id="modal-pick-n" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal modal-md">
+      <div class="modal-header">
+        <div>
+          <h2 class="panel-heading">Pick AI Factions Automatically</h2>
+          <p id="pick-n-subtitle" class="card-hint"></p>
+        </div>
+        <button class="modal-close" data-close-modal="modal-pick-n" type="button" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-stack">
+          <div class="form-row">
+            <label class="field-label" for="pick-n-count">Number of AI factions</label>
+            <input id="pick-n-count" class="input" type="number" min="1" max="100" value="5" style="width: 110px;">
+          </div>
+          <div class="form-row">
+            <label class="field-label" for="pick-n-mode">Selection mode</label>
+            <select id="pick-n-mode" class="input select-input"></select>
+          </div>
+          <label class="checkbox-label mt-sm">
+            <input id="pick-n-random-prompts" type="checkbox" checked>
+            <span>Assign random general personality prompts (★ universal archetypes)</span>
+          </label>
+          <label class="checkbox-label">
+            <input id="pick-n-replace" type="checkbox" checked>
+            <span>Replace current watched roster</span>
+          </label>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary" data-close-modal="modal-pick-n" type="button">Cancel</button>
+        <button id="btn-pick-n-apply" class="btn btn-primary" type="button">Apply</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL: AI MEMORY ==================== -->
+  <div id="modal-memory" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal modal-lg">
+      <div class="modal-header">
+        <div>
+          <h2 id="mem-title" class="panel-heading">Saved AI Memory</h2>
+          <p class="card-hint">Inspect what each AI faction remembers across turns, or reset memory when starting a new campaign.</p>
+        </div>
+        <button class="modal-close" data-close-modal="modal-memory" type="button" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-row mb-sm">
+          <label class="field-label" for="mem-faction-select">Faction</label>
+          <select id="mem-faction-select" class="input select-input"></select>
+        </div>
+        <pre id="mem-content" class="preview-box preview-tall"></pre>
+      </div>
+      <div class="modal-footer modal-footer-between">
+        <div class="btn-group">
+          <button id="btn-mem-reset-one" class="btn btn-secondary btn-sm" type="button">Reset Selected Faction</button>
+          <button id="btn-mem-reset-all" class="btn btn-danger btn-sm" type="button">Reset All (New Campaign)</button>
+          <span id="mem-active-note" class="subtle-hint hidden">Stop AI to reset memory.</span>
+        </div>
+        <button class="btn btn-primary" data-close-modal="modal-memory" type="button">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL: MEMORY & CHAT LIMITS ==================== -->
+  <div id="modal-mem-limits" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal modal-md">
+      <div class="modal-header">
+        <div>
+          <h2 class="panel-heading">Memory &amp; chat limits</h2>
+          <p class="card-hint">Higher = the AI remembers more, but every prompt gets longer (more tokens).</p>
+        </div>
+        <button class="modal-close" data-close-modal="modal-mem-limits" type="button" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body">
+        <div id="mem-limits-rows" class="form-stack"></div>
+      </div>
+      <div class="modal-footer modal-footer-between">
+        <button id="btn-mem-limits-reset" class="btn btn-secondary btn-sm" type="button">Reset to defaults</button>
+        <div class="btn-group">
+          <button class="btn btn-secondary" data-close-modal="modal-mem-limits" type="button">Cancel</button>
+          <button id="btn-mem-limits-apply" class="btn btn-primary" type="button">Apply</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL: IN-GAME LORE ==================== -->
+  <div id="modal-lore" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal modal-md">
+      <div class="modal-header">
+        <div>
+          <h2 id="lore-title" class="panel-heading">In-Game Lore</h2>
+          <p id="lore-status-note" class="card-hint"></p>
+        </div>
+        <button class="modal-close" data-close-modal="modal-lore" type="button" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body">
+        <pre id="lore-content" class="preview-box preview-tall"></pre>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-primary" data-close-modal="modal-lore" type="button">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL: DIALOG (CONFIRM / INPUT / INFO) ==================== -->
+  <div id="modal-dialog" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal modal-sm">
+      <div class="modal-header">
+        <h2 id="dlg-title" class="panel-heading">Confirm</h2>
+        <button id="dlg-x" class="modal-close" type="button" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body">
+        <p id="dlg-message" class="dlg-message"></p>
+        <input id="dlg-input" class="input mt-sm hidden" type="text" autocomplete="off">
+      </div>
+      <div class="modal-footer">
+        <button id="dlg-cancel" class="btn btn-secondary" type="button">Cancel</button>
+        <button id="dlg-ok" class="btn btn-primary" type="button">OK</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Floating Tooltip -->
+  <div id="floating-tooltip" class="floating-tooltip hidden"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>
