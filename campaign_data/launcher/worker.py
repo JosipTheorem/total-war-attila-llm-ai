@@ -614,10 +614,21 @@ class SessionWorker:
         first = acts[0] if acts and isinstance(acts[0], dict) else {}
         return first
 
-    def _read_campaign_id(self) -> str | None:
-        first = self._saved_value_command({"type": "get_saved_value", "key": campaign_slots.CAMPAIGN_ID_KEY})
-        value = (first.get("return_value") or {}).get("value") if first.get("ok") else None
-        return value if isinstance(value, str) and value.strip() else None
+    def _read_campaign_id(self, attempts: int = 3, retry_delay_s: float = 2.0) -> str | None:
+        # A failed read would look like "no ID" and start a new slot, so retry a busy bridge first.
+        for attempt in range(1, attempts + 1):
+            try:
+                first = self._saved_value_command({"type": "get_saved_value", "key": campaign_slots.CAMPAIGN_ID_KEY})
+            except (OSError, TimeoutError):
+                if attempt == attempts:
+                    raise
+            else:
+                if first.get("ok") or attempt == attempts:
+                    value = (first.get("return_value") or {}).get("value") if first.get("ok") else None
+                    return value if isinstance(value, str) and value.strip() else None
+            self._check_cancel()
+            time.sleep(retry_delay_s)
+        return None
 
     def _write_campaign_id(self, campaign_id: str) -> bool:
         first = self._saved_value_command(

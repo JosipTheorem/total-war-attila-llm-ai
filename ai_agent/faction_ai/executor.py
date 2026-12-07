@@ -18,7 +18,8 @@ STATE_WRITER_DIR = app_paths.state_writer_dir()
 import write as sw_write  # noqa: E402
 from . import config
 from .terrain_map import (
-    TerrainMap, check_cross_sea_embark, nearby_land_move, nearest_boarding_tile, route_move_waypoints,
+    TerrainMap, check_cross_sea_embark, collect_astar_obstacles, find_land_path,
+    nearby_land_move, nearest_boarding_tile, route_move_waypoints,
     snap_outside_hostile_ring,
 )
 from .telemetry import TurnTiming
@@ -295,6 +296,63 @@ def _validate_candidate_choice(
         cost,
         None,
     )
+
+
+LONG_RANGE_ATTACK_STRAIGHT_DIST = 30.0
+LONG_RANGE_ATTACK_PATH_DIST = 35.0
+
+
+def _stage_long_range_attack_settlement(
+    terrain_map: TerrainMap,
+    briefing: dict[str, Any],
+    faction_key: str,
+    start: tuple[int, int],
+    target_xy: tuple[int, int],
+) -> tuple[tuple[int, int], list[tuple[int, int]]] | None:
+    """Route a beyond-1-turn land attack_settlement as A* move_to waypoints toward the
+    hostile staging ring instead of a raw cross-map cm:attack_region.
+
+    Returns `(stage_tile, waypoints)` when the target is beyond 1-turn strike range
+    (straight-line > 30 tiles or A* path length > 35 tiles) and a cached land route exists.
+    Returns None to keep the raw attack_region fallback when in range, when no free ring tile
+    exists, or when TerrainMap has no cached path (e.g. missing river crossing).
+    """
+    low, high = config.active_hostile_staging_ring(briefing.get("campaign_name"))
+    straight_dist = math.hypot(target_xy[0] - start[0], target_xy[1] - start[1])
+    if straight_dist <= high:
+        return None
+    blocked, zoc = collect_astar_obstacles(briefing, faction_key)
+    span = math.ceil(high)
+    candidates = sorted(
+        (
+            (target_xy[0] + dx, target_xy[1] + dy)
+            for dx in range(-span, span + 1)
+            for dy in range(-span, span + 1)
+            if low * low <= dx * dx + dy * dy <= high * high
+        ),
+        key=lambda tile: (math.dist(start, tile), math.dist(target_xy, tile)),
+    )
+    excluded = blocked | zoc | {target_xy}
+    free = [
+        p for p in candidates
+        if p not in excluded and terrain_map.is_land_passable(*p) and not terrain_map.is_water(*p)
+    ]
+    if not free:
+        return None
+    for tile in free[:8]:
+        path = find_land_path(terrain_map, start, tile, blocked=blocked, zoc=zoc)
+        if not path:
+            continue
+        path_len = sum(
+            math.hypot(path[i][0] - path[i - 1][0], path[i][1] - path[i - 1][1])
+            for i in range(1, len(path))
+        )
+        if straight_dist <= LONG_RANGE_ATTACK_STRAIGHT_DIST and path_len <= LONG_RANGE_ATTACK_PATH_DIST:
+            return None
+        wps = route_move_waypoints(terrain_map, briefing, faction_key, start, tile)
+        if wps:
+            return tile, wps
+    return None
 
 
 def _attack_support_error(
@@ -1324,7 +1382,7 @@ def validate_orders(
                 snap = snap_outside_hostile_ring(
                     terrain_map, briefing, str(own_key or ""),
                     (int(round(army["x"])), int(round(army["y"]))), (ix, iy),
-                    hostile_cities, config.HOSTILE_SETTLEMENT_STAGING_RING,
+                    hostile_cities, config.active_hostile_staging_ring(briefing.get("campaign_name")),
                 ) if hostile_cities else None
                 if snap is not None and snap[0] == (int(round(army["x"])), int(round(army["y"]))):
                     rejected.append({"order": order, "reason": (
@@ -1435,7 +1493,10 @@ def validate_orders(
                 bool(army.get("is_besieging")) and army.get("besieging_region_key") == reg_key
             )
             rc_check = target_region_coords.get(reg_key)
-            support_error = _attack_support_error(order, own_armies, army, rc_check, config.SETTLEMENT_SUPPORT_RADIUS)
+            support_error = _attack_support_error(
+                order, own_armies, army, rc_check,
+                config.active_settlement_support_radius(briefing.get("campaign_name")),
+            )
             if support_error:
                 rejected.append({"order": order, "reason": support_error})
                 continue
@@ -1465,6 +1526,26 @@ def validate_orders(
                                 f"across sea water (unembarked attack_settlement will not auto-embark); {embark_hint}, "
                                 "then attack once embarked or landed"
                             ),
+                        }
+                    )
+                    continue
+                staged = _stage_long_range_attack_settlement(
+                    terrain_map, briefing, str(own_key or ""), (ax_i, ay_i), (tx_i, ty_i)
+                )
+                if staged is not None:
+                    stage_tile, wps = staged
+                    seen_cqis.add(cqi)
+                    moved_or_attacked_cqis.add(cqi)
+                    valid.append(
+                        {
+                            "type": "move_army",
+                            "cqi": cqi,
+                            "x": int(stage_tile[0]),
+                            "y": int(stage_tile[1]),
+                            "requested_xy": [int(stage_tile[0]), int(stage_tile[1])],
+                            "waypoints": [[int(wx), int(wy)] for wx, wy in wps],
+                            "routed_from_attack_settlement": reg_key,
+                            "reason": order.get("reason", ""),
                         }
                     )
                     continue

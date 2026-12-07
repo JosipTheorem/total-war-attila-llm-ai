@@ -4,9 +4,8 @@ from __future__ import annotations
 
 import math
 
-from .config import (
-    HOSTILE_SETTLEMENT_STAGING_RING, REINFORCEMENT_CANDIDATE_RADIUS, SETTLEMENT_SUPPORT_RADIUS, THREAT_1TURN_RADIUS,
-)
+from . import config
+from .config import REINFORCEMENT_CANDIDATE_RADIUS, THREAT_1TURN_RADIUS
 from .executor import validate_orders
 from .terrain_map import TerrainMap, collect_astar_obstacles, exposed_move_tile, route_move_waypoints
 
@@ -36,10 +35,10 @@ def _region_targets(briefing: dict) -> dict[str, dict]:
     return targets
 
 
-def _reach(kind: str, target_owner: str | None, own_key: str) -> float:
+def _reach(kind: str, target_owner: str | None, own_key: str, campaign_name: str | None = None) -> float:
     """Distance at which a goal counts as staged: hostile cities refuse closer field moves."""
     if kind == "stage_near_settlement" and target_owner != own_key:
-        return SETTLEMENT_SUPPORT_RADIUS
+        return config.active_settlement_support_radius(campaign_name)
     return REINFORCEMENT_CANDIDATE_RADIUS
 
 
@@ -85,7 +84,7 @@ def current_goals(goals: dict, briefing: dict) -> dict:
         else:
             continue
         if (kind != "enter_settlement" and here and there
-                and math.dist(here, there) <= _reach(kind, goal.get("target_owner"), own["key"])):
+                and math.dist(here, there) <= _reach(kind, goal.get("target_owner"), own["key"], briefing.get("campaign_name"))):
             continue
         active[key] = goal
     return active
@@ -162,13 +161,13 @@ def resolve_orders(
         if not terrain or center is None or start is None:
             rejected.append({"order": order, "reason": "rally requires known army positions and a terrain map"})
             continue
-        reach = _reach(kind, goal.get("target_owner"), own_key)
+        reach = _reach(kind, goal.get("target_owner"), own_key, briefing.get("campaign_name"))
         if 0 < math.dist(start, center) <= reach and start not in zoc:
             rejected.append({"order": order, "reason": "army is already in the rally area"})
             continue
-        if reach == SETTLEMENT_SUPPORT_RADIUS:
-            # The game refuses field moves closer to a hostile city; this ring still joins its assault.
-            low, high = HOSTILE_SETTLEMENT_STAGING_RING
+        if kind == "stage_near_settlement" and goal.get("target_owner") != own_key:
+            # Inward-first adaptive ring: starts at (5.1, 5.8) and promotes to (7.28, 7.62) if the map's ZoC refuses.
+            low, high = config.active_hostile_staging_ring(briefing.get("campaign_name"))
         else:
             low, high = 2.0, 5.0
         span = math.ceil(high)
@@ -236,7 +235,8 @@ def support_staged(outcomes: list[dict], goals: dict, briefing: dict, engaged: s
             center = _xy(target)
             leads = armies.values()
             # The attacker reaches the city through its own attack order, so it need not stand in the ring.
-            support_radius, lead_radius = SETTLEMENT_SUPPORT_RADIUS, THREAT_1TURN_RADIUS
+            support_radius = config.active_settlement_support_radius(briefing.get("campaign_name"))
+            lead_radius = THREAT_1TURN_RADIUS
         elif kind == "rally_with" and goal["target_cqi"] in armies:
             lead = armies[goal["target_cqi"]]
             center = _xy(lead)
@@ -308,13 +308,27 @@ def outer_staging_retry(
     here = tuple(here)
     aimed = math.dist(city, tuple(order.get("requested_xy") or (order["x"], order["y"])))
     blocked, zoc = collect_astar_obstacles(briefing, own_key)
-    span = math.ceil(aimed + 3.0)
+    outer_low, outer_high = config.HOSTILE_SETTLEMENT_STAGING_RING_OUTER
+    if aimed < outer_low - 0.5:
+        config.promote_hostile_staging_ring(briefing.get("campaign_name"))
+        band_low, band_high = outer_low, outer_high
+    else:
+        band_low, band_high = aimed + 1.2, aimed + 3.0
+    span = math.ceil(band_high)
     options = [
         (city[0] + dx, city[1] + dy) for dx in range(-span, span + 1) for dy in range(-span, span + 1)
-        if aimed + 1.2 <= math.hypot(dx, dy) <= aimed + 3.0
+        if band_low <= math.hypot(dx, dy) <= band_high
     ]
     options = [t for t in options if t not in avoid | blocked | zoc and t != here and terrain.is_land_passable(*t)
                and not terrain.is_water(*t)]
+    if not options and band_high < aimed + 3.0:
+        span2 = math.ceil(aimed + 3.0)
+        options = [
+            (city[0] + dx, city[1] + dy) for dx in range(-span2, span2 + 1) for dy in range(-span2, span2 + 1)
+            if aimed + 1.2 <= math.hypot(dx, dy) <= aimed + 3.0
+        ]
+        options = [t for t in options if t not in avoid | blocked | zoc and t != here and terrain.is_land_passable(*t)
+                   and not terrain.is_water(*t)]
     if not options:
         return None
     tile = min(options, key=lambda t: (math.dist(here, t), math.dist(city, t)))

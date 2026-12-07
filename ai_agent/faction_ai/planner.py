@@ -294,11 +294,9 @@ def _compact_our_faction_for_prompt(our: dict[str, Any]) -> dict[str, Any]:
 
 
 CITY_EXPOSURE_RULES = (
-    "- City exposure (`exposure_1t` on a city, `holds_city` on an army): visible enemies within about one turn "
-    "outnumber that city's garrison on its own. `held_by` / `holds_city` names the army whose departure would leave the "
-    "city to its garrison. This is information, not an order, and it is recomputed every turn: attacking the "
-    "threatening army itself, swapping in another army, or leaving because the enemy is heading elsewhere or the gain is "
-    "worth the risk are all valid. If you move a `holds_city` army away, say in thought_summary why the risk is acceptable."
+    "- City exposure (`exposure_1t` on a city, `holds_city` on an army): information, not an order — visible "
+    "at-war enemies within ~1 turn can beat that garrison alone, and `holds_city` notes the local army covering it. "
+    "Weigh it normally against your plans."
 )
 
 
@@ -604,7 +602,7 @@ Rules:
 - Copy `cqi`, `region_key`, `slot_index`, `building_key`, `unit_key`, `target_faction_key` EXACTLY from briefing; never invent IDs.
 - Memory & strategy. You command the forces in the field. The Strategist gives you objectives based on an earlier campaign view. Use the latest briefing and confirmed order results to decide what is feasible this turn. Follow the strategic objective while its assumptions hold. If ownership, diplomacy, army readiness, a blocked approach, or a new threat changes what makes sense, adapt immediately. Explain the change in your turn summary and replace stale `current_goal` and `plan_notes` in `memory_update`. `prepare_war` means stage first and declare only once your armies are ready to strike. Check `declined_deals` before repeating rejected deals. Add lasting lessons after major outcomes or repeated failures.
 {economy_rule}
-- Reinforcements: `solo_ratio` is the attacker's own strength. `grp=` estimates support already near the target; `rally=` is potential after repositioning. For a direct fight at tight odds, first stage supporting armies within 6 tiles of the target (for a city: 7.3-7.6 tiles out, because the game refuses field moves closer to a hostile city and supporters within 7.6 tiles still join the assault). Wait for refreshed positions, then include their integer CQIs in the attack's optional `support_cqis` list. A move order alone does not confirm arrival. Check reinforcements and `1t_relief` before committing a weak force. `if_war_declared` estimates the fight if you open the war and reach the target. Check the approach separately. `1t_relief` is a rough estimate using a {config.THREAT_1TURN_RADIUS:g}-tile straight-line cutoff. Check visible `farther_relief` armies and the terrain before assuming time to hold or replenish.
+- Reinforcements: `solo_ratio` is the attacker's own strength. `grp=` estimates support already near the target; `rally=` is potential after repositioning. For a direct fight at tight odds, first stage supporting armies within ~5-6 tiles of the target (for a hostile city, prefer `stage_near_settlement` so they are placed on the closest valid staging ring). Wait for refreshed positions, then include their integer CQIs in the attack's optional `support_cqis` list. A move order alone does not confirm arrival. Check reinforcements and `1t_relief` before committing a weak force. `if_war_declared` estimates the fight if you open the war and reach the target. Check the approach separately. `1t_relief` is a rough estimate using a {config.THREAT_1TURN_RADIUS:g}-tile straight-line cutoff. Check visible `farther_relief` armies and the terrain before assuming time to hold or replenish.
 - Combat reporting & retreats: rely on `combat_updates`/`combat_history` for real results; writer ACK only means dispatched. Claim capture only after ownership changes. If an attacked enemy field army retreated without fighting and your attacker still has `can_move: true`, you can pursue and issue `attack_army` again on this SAME turn (retreated armies cannot retreat twice!). If recent `combat_history` has `stalled_attempts` on this army and target, change the approach, landfall, or target before retrying. If an embarked army cannot make progress, use a different viable landing or return to a safe shore.
 - At most ONE movement/attack/siege/hold order per `cqi`. Use `enter_settlement` with an owned city key to garrison it, and `move_army` to stage on a field tile. Check `movement_outcomes` for confirmed entry and remaining AP. Movement and attacks require `can_move: true` (unless already besieging with `siege.can_assault: true`).
 - Stances: `MUSTER` works in owned/allied territory (in settlement or open field); `SET_CAMP`/`AMBUSH`/`RAIDING` require open field (`RAIDING` only in non-owned regions). `MARCH` extends move range (`cannot_attack_in_march`). Armies in `MUSTER`/`RAIDING`/`SET_CAMP`/`AMBUSH` (`can_restore_move_via_default: true`) show `can_move: false` / `movement_remaining_pct: 0` until you issue `set_stance: DEFAULT`, which can restore movement for a same-turn `move_army`/`attack_*`. Do not pair movement with a new `SET_CAMP`, `AMBUSH`, or `RAIDING` order on the same army.
@@ -665,10 +663,9 @@ DIRECTED_MOVEMENT_RULES = (
     'march can resume if no new order is given. Issue hold, shelter, or a replacement order to stop it. '
     'Check actual positions and movement after staging. Name support_cqis only for armies already close '
     'enough to the battle and leave those armies in position. Shelter or use SET_CAMP when attrition warrants it. '
-    'The game refuses field moves close to a hostile city: about 7 tiles at some cities, 9 or more at others. '
-    'stage_near_settlement aims about 7.5 tiles out and steps farther out if the game refuses. A supporter '
-    'within 7.6 tiles of the city joined an assault; one 10 tiles away did not. Check the staged distance '
-    'before naming support_cqis. The attacker reaches the city through its own attack_settlement. Two attack '
+    'The game refuses field moves inside a hostile city ZoC (typically ~5 tiles, or ~7+ tiles on some maps). '
+    'stage_near_settlement starts on the closest ring (~5-6 tiles) and steps outward if the game refuses. Check '
+    'the staged distance before naming support_cqis. The attacker reaches the city through its own attack_settlement. Two attack '
     'orders on one city do not combine: attack with one army and keep the staged armies in place.'
 )
 EARLY_DIPLOMACY_RULES = (
@@ -860,8 +857,8 @@ def build_followup_prompt(
     if "support_staged" in triggers:
         tags.append(
             "SUPPORT STAGED: review the observed positions in `support_staged` and current combat odds. "
-            "An army counts as support only near the attack target itself (within 6 tiles of a field army, 7.6 "
-            "tiles of a city), not near the army it rallied to; check that distance before naming it in "
+            "An army counts as support only near the attack target itself (within ~6 tiles, or the active city "
+            "staging ring), not near the army it rallied to; check that distance before naming it in "
             "support_cqis. Support already in range can "
             "stay in its present position."
         )

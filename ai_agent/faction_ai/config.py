@@ -112,12 +112,48 @@ CHAT_HISTORY_TURNS: int = 2
 
 # Straight-line planning hint only. The game decides battle reinforcement eligibility (~5-6 tiles in Attila).
 REINFORCEMENT_CANDIDATE_RADIUS: float = 6.0
-# Hostile settlements (live probes, MK 1212 Philippopolis, 1 Dec 2026): the game refuses move_to within
-# ~7.1 tiles of the city (7.07 refused, 7.28 reached). A supporter 7.3 tiles from the city joined the
-# assault; one 10 tiles away did not. Staging therefore uses a 7.3-7.6 tile ring and settlement attacks
-# accept support out to 7.6 tiles. Measured on one walled city; other settlement types may differ.
-HOSTILE_SETTLEMENT_STAGING_RING: tuple[float, float] = (7.28, 7.62)
-SETTLEMENT_SUPPORT_RADIUS: float = 7.62
+# Hostile settlement staging uses a 2-tier adaptive ring so it works across mods with different ZoC sizes:
+# - Inner ring (default): 5.10-5.80 tiles (verified on Dawnless Days Minas Morgul, 7 Dec 2026: 5.10 reached and
+#   joined the assault for a 4.16x decisive victory, whereas 7.21/7.28 failed to join).
+# - Outer ring (auto-promoted on blocked/refused inner moves): 7.28-7.62 tiles (verified on MK 1212 Philippopolis,
+#   1 Dec 2026: 7.07 refused, 7.28 reached and joined the assault).
+HOSTILE_SETTLEMENT_STAGING_RING: tuple[float, float] = (5.10, 5.80)
+HOSTILE_SETTLEMENT_STAGING_RING_OUTER: tuple[float, float] = (7.28, 7.62)
+SETTLEMENT_SUPPORT_RADIUS: float = 6.0
+SETTLEMENT_SUPPORT_RADIUS_OUTER: float = 7.62
+_OUTER_STAGING_CAMPAIGNS: set[str] = set()
+
+
+def _staging_campaign_key(campaign_name: str | None) -> str:
+    return str(campaign_name or "default").strip().lower() or "default"
+
+
+def active_hostile_staging_ring(campaign_name: str | None = None) -> tuple[float, float]:
+    """Return the active (low, high) staging ring for this campaign (inner by default, outer if promoted)."""
+    if _staging_campaign_key(campaign_name) in _OUTER_STAGING_CAMPAIGNS:
+        return HOSTILE_SETTLEMENT_STAGING_RING_OUTER
+    return HOSTILE_SETTLEMENT_STAGING_RING
+
+
+def active_settlement_support_radius(campaign_name: str | None = None) -> float:
+    """Return the active settlement support radius matching the campaign's staging ring."""
+    if _staging_campaign_key(campaign_name) in _OUTER_STAGING_CAMPAIGNS:
+        return SETTLEMENT_SUPPORT_RADIUS_OUTER
+    return SETTLEMENT_SUPPORT_RADIUS
+
+
+def promote_hostile_staging_ring(campaign_name: str | None = None) -> tuple[float, float]:
+    """Promote a campaign from the inner ring to the outer ring after the engine refuses an inner-ring move."""
+    _OUTER_STAGING_CAMPAIGNS.add(_staging_campaign_key(campaign_name))
+    return HOSTILE_SETTLEMENT_STAGING_RING_OUTER
+
+
+def reset_hostile_staging_ring(campaign_name: str | None = None) -> None:
+    """Reset adaptive staging-ring promotion (for tests or fresh campaigns)."""
+    if campaign_name is None:
+        _OUTER_STAGING_CAMPAIGNS.clear()
+    else:
+        _OUTER_STAGING_CAMPAIGNS.discard(_staging_campaign_key(campaign_name))
 # Re-run the native trade-eligibility probe at most this often while trade inputs are unchanged.
 TRADE_PROBE_INTERVAL_TURNS: int = 5
 # Speculative Step-1 pre-planning & warm replan while earlier factions take their turns.

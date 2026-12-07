@@ -537,6 +537,7 @@ def _annotate_assault_odds(
     hostile_land_armies: list[dict[str, Any]] | None = None,
     terrain_map: TerrainMap | None = None,
     if_war_declared: bool = False,
+    campaign_name: str | None = None,
 ) -> None:
     """Estimate assault strength and visible relief for current or prospective targets."""
     own_land = [
@@ -598,8 +599,11 @@ def _annotate_assault_odds(
         best_cluster = 0.0
         best_support: list[int] = []
         best_dist = float("inf")
-        # Staged supporters cannot stand closer than ~7.3 tiles to a hostile city but still join within 7.62.
-        support_radius = config.SETTLEMENT_SUPPORT_RADIUS if is_reg else config.REINFORCEMENT_CANDIDATE_RADIUS
+        support_radius = (
+            config.active_settlement_support_radius(campaign_name)
+            if is_reg
+            else config.REINFORCEMENT_CANDIDATE_RADIUS
+        )
         for oa in near_own:
             d_t = _distance(oa["x"], oa["y"], tx, ty)
             solo_v = _estimate_combat_power(oa, is_region=False)
@@ -794,6 +798,7 @@ def _add_defending_reinforcements(
 CITY_EXPOSURE_RATIO = 1.25
 CITY_EXPOSURE_MIN_ENEMY_UNITS = 6
 CITY_DEFENDER_RADIUS = 2.5
+CITY_EXPOSURE_RADIUS = 22.0
 
 
 def _annotate_city_exposure(
@@ -826,7 +831,7 @@ def _annotate_city_exposure(
             if ha.get("x") is None or ha.get("y") is None:
                 continue
             d = _distance(rx, ry, ha["x"], ha["y"])
-            if d <= config.THREAT_1TURN_RADIUS and int(ha.get("unit_count") or 0) > 0:
+            if d <= CITY_EXPOSURE_RADIUS and int(ha.get("unit_count") or 0) > 0:
                 near.append((d, ha))
         enemy_units = sum(int(ha.get("unit_count") or 0) for _, ha in near)
         if enemy_units < CITY_EXPOSURE_MIN_ENEMY_UNITS:
@@ -2035,14 +2040,19 @@ def _format_army_siege(
 def _format_region_siege(probe: dict[str, Any] | None) -> dict[str, Any] | None:
     if not (isinstance(probe, dict) and probe.get("has_siege")):
         return None
-    return {
-        "can_assault": bool(probe.get("can_assault")),
+    can_assault = bool(probe.get("can_assault"))
+    queued_count = int(probe.get("queued_count") or len(probe.get("queued") or []))
+    out: dict[str, Any] = {
+        "can_assault": can_assault,
         "turns_besieged": probe.get("turns_besieged"),
         "turns_until_attrition": probe.get("turns_until_attrition"),
         "turns_until_surrender": probe.get("turns_until_surrender"),
         "completed": list(probe.get("completed") or []),
-        "queued_count": int(probe.get("queued_count") or len(probe.get("queued") or [])),
+        "queued_count": queued_count,
     }
+    if not can_assault and queued_count > 0:
+        out["can_assault_next_turn"] = True
+    return out
 
 
 def _compute_power_ranks(
@@ -2624,6 +2634,7 @@ def build_briefing(
             # Run embarkation routing for active wars. Pre-war odds assume forces can reach the target.
             terrain_map=terrain_map if is_hostile else None,
             if_war_declared=not is_hostile,
+            campaign_name=campaign_name,
         )
         if own_fleets:
             _annotate_naval_assault_odds(fac.get("nearby_regions") or [], own_fleets, naval_garrison_power)
