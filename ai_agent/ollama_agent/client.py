@@ -361,17 +361,33 @@ def _require_model(model: str | None) -> str:
 class OllamaSession:
     """Multi-step conversation kept client-side (Ollama's chat API is stateless)."""
 
-    def __init__(self, *, model: str | None = None, thinking: str | None = None, timeout: float = 60.0) -> None:
+    def __init__(
+        self,
+        *,
+        model: str | None = None,
+        thinking: str | None = None,
+        timeout: float = 60.0,
+        system_prompt: str | None = None,
+    ) -> None:
         if timeout <= 0:
             raise ValueError("timeout must be positive")
         self.model = model
         self.thinking = thinking
         self.timeout = _effective_timeout(timeout)
-        self.messages: list[dict[str, str]] = [{"role": "system", "content": SYSTEM_PROMPT}]
+        self.system_prompt = (
+            system_prompt.strip()
+            if isinstance(system_prompt, str) and system_prompt.strip()
+            else SYSTEM_PROMPT
+        )
+        self.messages: list[dict[str, str]] = [{"role": "system", "content": self.system_prompt}]
         self.num_ctx: int | None = None
         self.last_usage: dict[str, int] | None = None
         self.usage_log: list[dict[str, int]] = []
         self._closed = False
+
+    @property
+    def supports_custom_system_prompt(self) -> bool:
+        return True
 
     @property
     def is_alive(self) -> bool:
@@ -443,6 +459,7 @@ def send_message(
     thinking: str | None = None,
     timeout: float = 60.0,
     dry_run: bool = False,
+    system_prompt: str | None = None,
 ) -> str | dict[str, Any]:
     """Send one prompt to a local Ollama model and return the reply text."""
     if not isinstance(prompt, str) or not prompt.strip():
@@ -452,7 +469,7 @@ def send_message(
     if dry_run:
         return {"server": base_url(), "model": model, "thinking": thinking, "prompt": prompt,
                 "timeout": _effective_timeout(timeout)}
-    session = OllamaSession(model=model, thinking=thinking, timeout=timeout)
+    session = OllamaSession(model=model, thinking=thinking, timeout=timeout, system_prompt=system_prompt)
     try:
         return session.ask(prompt)
     finally:

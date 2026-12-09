@@ -78,6 +78,49 @@ _CONFIG_NAME = re.compile(r"^[A-Za-z0-9_-]+$")
 # Model-catalog fields that add tools a game turn never uses (code mode, sub-agents, apply_patch).
 _CATALOG_TOOL_KEYS = ("tool_mode", "multi_agent_version", "apply_patch_tool_type")
 CATALOG_FILE_NAME = "model_catalog.json"
+# Safe cap for Windows CreateProcessW when using `codex exec` fallback (`app-server` uses JSON-RPC stdin with no cap).
+MAX_WIN_EXEC_CMDLINE_CHARS = 28_000
+MAX_WIN_EXEC_INSTRUCTIONS_CHARS = 20_000
+
+# Token usage of the most recent codex app-server turn in this process.
+last_usage: dict[str, int] | None = None
+
+
+def _normalize_token_usage(raw: object) -> dict[str, int] | None:
+    if not isinstance(raw, dict):
+        return None
+    bucket = raw.get("last") if isinstance(raw.get("last"), dict) else raw
+    if not isinstance(bucket, dict):
+        return None
+    out: dict[str, int] = {}
+    for src, dst in (
+        ("inputTokens", "input_tokens"),
+        ("cachedInputTokens", "cache_read_tokens"),
+        ("reasoningOutputTokens", "thinking_tokens"),
+        ("outputTokens", "output_tokens"),
+        ("totalTokens", "total_tokens"),
+    ):
+        val = bucket.get(src)
+        if isinstance(val, (int, float)):
+            out[dst] = int(val)
+    return out or None
+
+
+def _is_windows_batch(executable: str | None) -> bool:
+    if os.name != "nt" or not executable:
+        return False
+    return Path(executable).suffix.lower() in (".cmd", ".bat")
+
+
+def _fits_exec_instructions_arg(text: str, *, executable: str | None = None) -> bool:
+    if os.name != "nt":
+        return True
+    if _is_windows_batch(executable):
+        return False  # cmd.exe has an 8,191-char limit and breaks on newlines / metacharacters
+    if len(text) > MAX_WIN_EXEC_INSTRUCTIONS_CHARS:
+        return False
+    encoded = f"instructions={json.dumps(text)}"
+    return len(subprocess.list2cmdline(["-c", encoded])) <= MAX_WIN_EXEC_CMDLINE_CHARS - 3072
 
 
 def _no_window_kwargs() -> dict[str, object]:
@@ -227,13 +270,40 @@ def lean_model_catalog(executable: str) -> str | None:
 
 
 def catalog_overrides(executable: str, folder: str | Path) -> list[str]:
-    """Write the lean catalog into `folder` and return the `-c` override that uses it (or [])."""
+    """Write the lean catalog into `folder` atomically if changed and return the `-c` override (or [])."""
     text = lean_model_catalog(executable)
     if not text:
         return []
     path = Path(folder) / CATALOG_FILE_NAME
     try:
-        path.write_text(text, encoding="utf-8")
+        if not (path.is_file() and path.read_text(encoding="utf-8") == text):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            for attempt in range(4):
+                fd, tmp_name = tempfile.mkstemp(prefix=f".{CATALOG_FILE_NAME}.", dir=str(path.parent))
+                try:
+                    with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+                        fh.write(text)
+                    os.replace(tmp_name, path)
+                    break
+                except PermissionError:
+                    try:
+                        os.unlink(tmp_name)
+                    except OSError:
+                        pass
+                    try:
+                        if path.is_file() and path.read_text(encoding="utf-8") == text:
+                            break
+                    except OSError:
+                        pass
+                    if attempt == 3:
+                        raise
+                    time.sleep(0.02 * (attempt + 1))
+                except BaseException:
+                    try:
+                        os.unlink(tmp_name)
+                    except OSError:
+                        pass
+                    raise
     except OSError:
         return []
     return [f"model_catalog_json={json.dumps(str(path))}"]
@@ -256,6 +326,7 @@ def build_command(
     json_output: bool = False,
     resume_thread_id: str | None = None,
     overrides: list[str] | None = None,
+    system_prompt: str | None = None,
 ) -> list[str]:
     """Build `codex exec` or `codex exec resume` command args.
 
@@ -271,7 +342,9 @@ def build_command(
     if overrides is not None:
         if not resume_thread_id:  # `exec resume` has no --sandbox flag
             cmd.extend(["--sandbox", "read-only"])
-        cmd.extend(_config_args([f"instructions={json.dumps(GAME_INSTRUCTIONS)}", *overrides]))
+        custom = system_prompt.strip() if isinstance(system_prompt, str) and system_prompt.strip() else None
+        eff_inst = custom if (custom and _fits_exec_instructions_arg(custom, executable=executable)) else GAME_INSTRUCTIONS
+        cmd.extend(_config_args([f"instructions={json.dumps(eff_inst)}", *overrides]))
     if json_output:
         cmd.append("--json")
     cmd.extend(["--output-last-message", str(last_message_path)])
@@ -308,12 +381,17 @@ class CodexAppServerSession:
         model: str | None = None,
         reasoning_effort: str | None = None,
         timeout: float = 60.0,
+        system_prompt: str | None = None,
+        workdir: str | Path | None = None,
     ) -> None:
         if timeout <= 0:
             raise ValueError("timeout must be positive")
         self.model = model
         self.reasoning_effort = reasoning_effort
         self.timeout = float(timeout)
+        self.system_prompt = system_prompt.strip() if isinstance(system_prompt, str) and system_prompt.strip() else None
+        self._external_workdir = str(workdir) if workdir is not None else None
+        self._owns_workdir = False
         self._proc: subprocess.Popen[str] | None = None
         self._events: queue.Queue[dict[str, object] | None] = queue.Queue()
         self._stderr_chunks: list[str] = []
@@ -322,6 +400,8 @@ class CodexAppServerSession:
         self._req_id = 0
         self._thread_id: str | None = None
         self._workdir: str | None = None
+        self.last_usage: dict[str, int] | None = None
+        self.usage_log: list[dict[str, int]] = []
 
     @property
     def thread_id(self) -> str | None:
@@ -394,7 +474,13 @@ class CodexAppServerSession:
             self.close(kill=True)
         if self._proc is None:
             executable = find_codex()
-            self._workdir = tempfile.mkdtemp(prefix="tw_codex_")
+            if self._external_workdir:
+                Path(self._external_workdir).mkdir(parents=True, exist_ok=True)
+                self._workdir = self._external_workdir
+                self._owns_workdir = False
+            else:
+                self._workdir = tempfile.mkdtemp(prefix="tw_codex_")
+                self._owns_workdir = True
             overrides = isolation_overrides(executable) + catalog_overrides(executable, self._workdir)
             cmd = [executable, "app-server", "--listen", "stdio://", *_config_args(overrides)]
             self._events = queue.Queue()
@@ -457,7 +543,7 @@ class CodexAppServerSession:
                 "ephemeral": True,
                 "approvalPolicy": "never",
                 "sandbox": "read-only",
-                "baseInstructions": GAME_INSTRUCTIONS,
+                "baseInstructions": self.system_prompt or GAME_INSTRUCTIONS,
             }
             if self._workdir:
                 params["cwd"] = self._workdir
@@ -474,6 +560,7 @@ class CodexAppServerSession:
     def ask(self, prompt: str) -> str:
         if not isinstance(prompt, str) or not prompt.strip():
             raise ValueError("prompt must not be empty")
+        self.last_usage = None
         self.prestart()
         assert self._thread_id is not None
         req_id = self._next_id()
@@ -525,7 +612,12 @@ class CodexAppServerSession:
                     t = item.get("text")
                     if isinstance(t, str) and t.strip():
                         agent_texts.append(t.strip())
+            elif method == "thread/tokenUsage/updated":
+                norm = _normalize_token_usage(m_params.get("tokenUsage"))
+                if norm:
+                    self.last_usage = norm
             elif method == "turn/completed":
+                global last_usage
                 turn_obj = m_params.get("turn")
                 if isinstance(turn_obj, dict):
                     if turn_id and turn_obj.get("id") and str(turn_obj.get("id")) != turn_id:
@@ -536,11 +628,14 @@ class CodexAppServerSession:
                 text = agent_texts[-1] if agent_texts else "".join(delta_chunks).strip()
                 if not text:
                     raise RuntimeError("codex app-server returned an empty agentMessage")
+                if self.last_usage:
+                    last_usage = dict(self.last_usage)
+                    self.usage_log.append(dict(self.last_usage))
                 return text
 
     def close(self, *, kill: bool = False) -> None:
-        proc, workdir = self._proc, self._workdir
-        self._proc, self._workdir = None, None
+        proc, workdir, owns_workdir = self._proc, self._workdir, self._owns_workdir
+        self._proc, self._workdir, self._owns_workdir = None, None, False
         self._thread_id = None
         if proc is not None:
             try:
@@ -560,7 +655,15 @@ class CodexAppServerSession:
                         proc.wait(timeout=1.5)
                     except (OSError, subprocess.TimeoutExpired):
                         pass
-        if workdir:
+            for stream in (proc.stdout, proc.stderr):
+                close_fn = getattr(stream, "close", None)
+                if callable(close_fn):
+                    try:
+                        if not getattr(stream, "closed", False):
+                            close_fn()
+                    except OSError:
+                        pass
+        if workdir and owns_workdir:
             shutil.rmtree(workdir, ignore_errors=True)
 
     def __enter__(self) -> CodexAppServerSession:
@@ -579,22 +682,38 @@ class CodexSession:
         model: str | None = None,
         reasoning_effort: str | None = None,
         timeout: float = 60.0,
+        system_prompt: str | None = None,
+        workdir: str | Path | None = None,
     ) -> None:
         if timeout <= 0:
             raise ValueError("timeout must be positive")
         self.model = model
         self.reasoning_effort = reasoning_effort
         self.timeout = float(timeout)
+        self.system_prompt = system_prompt.strip() if isinstance(system_prompt, str) and system_prompt.strip() else None
+        self._external_workdir = str(workdir) if workdir is not None else None
+        self._owns_workdir = False
         self.thread_id: str | None = None
         self._step = 0
         self._app: CodexAppServerSession | None = None
         # One empty folder for the whole session so `exec resume` runs where the thread began.
         self._workdir: str | None = None
         self._catalog: list[str] = []
+        self.last_usage: dict[str, int] | None = None
         self._use_app_server = (
             subprocess.run is _ORIG_SUBPROCESS_RUN
             and subprocess.Popen is _ORIG_SUBPROCESS_POPEN
         )
+
+    @property
+    def supports_custom_system_prompt(self) -> bool:
+        if self._use_app_server and subprocess.run is _ORIG_SUBPROCESS_RUN and subprocess.Popen is _ORIG_SUBPROCESS_POPEN:
+            return True
+        try:
+            exe = find_codex()
+        except OSError:
+            exe = None
+        return _fits_exec_instructions_arg(self.system_prompt or "", executable=exe)
 
     @property
     def is_alive(self) -> bool:
@@ -610,6 +729,8 @@ class CodexSession:
                 model=self.model,
                 reasoning_effort=self.reasoning_effort,
                 timeout=self.timeout,
+                system_prompt=self.system_prompt,
+                workdir=self._external_workdir,
             )
         try:
             self._app.prestart()
@@ -622,6 +743,7 @@ class CodexSession:
     def ask(self, prompt: str) -> str:
         if not isinstance(prompt, str) or not prompt.strip():
             raise ValueError("prompt must not be empty")
+        self.last_usage = None
         if self._use_app_server and subprocess.run is _ORIG_SUBPROCESS_RUN and subprocess.Popen is _ORIG_SUBPROCESS_POPEN:
             try:
                 self.prestart()
@@ -629,6 +751,7 @@ class CodexSession:
                     self._step += 1
                     reply = self._app.ask(prompt)
                     self.thread_id = self._app.thread_id
+                    self.last_usage = dict(self._app.last_usage) if self._app.last_usage else None
                     return reply
             except (OSError, RuntimeError, ValueError):
                 if self._app is not None:
@@ -640,8 +763,23 @@ class CodexSession:
         executable = find_codex()
         self._step += 1
         if self._workdir is None:
-            self._workdir = tempfile.mkdtemp(prefix="tw_codex_")
+            if self._external_workdir:
+                Path(self._external_workdir).mkdir(parents=True, exist_ok=True)
+                self._workdir = self._external_workdir
+                self._owns_workdir = False
+            else:
+                self._workdir = tempfile.mkdtemp(prefix="tw_codex_")
+                self._owns_workdir = True
             self._catalog = catalog_overrides(executable, self._workdir)
+        # If app-server fell back to `codex exec` on Step 1 and the custom system_prompt cannot fit CLI args
+        # (e.g. Windows .cmd wrapper or >28k escaped cmdline), prepend it to stdin so instructions are never lost.
+        exec_prompt = prompt
+        if (
+            self._step == 1
+            and self.system_prompt
+            and not _fits_exec_instructions_arg(self.system_prompt, executable=executable)
+        ):
+            exec_prompt = f"{self.system_prompt}\n\n{prompt}"
         with tempfile.TemporaryDirectory(prefix=f"codex_s{self._step}_") as tmp:
             out_file = Path(tmp) / "last-message.txt"
             cmd = build_command(
@@ -653,10 +791,11 @@ class CodexSession:
                 json_output=True,
                 resume_thread_id=self.thread_id,
                 overrides=isolation_overrides(executable) + self._catalog,
+                system_prompt=self.system_prompt,
             )
             res = subprocess.run(
                 cmd,
-                input=prompt,
+                input=exec_prompt,
                 text=True,
                 encoding="utf-8",
                 capture_output=True,
@@ -682,9 +821,10 @@ class CodexSession:
             self._app.close()
             self._app = None
         self.thread_id = None
-        if self._workdir:
+        if self._workdir and self._owns_workdir:
             shutil.rmtree(self._workdir, ignore_errors=True)
-            self._workdir = None
+        self._workdir = None
+        self._owns_workdir = False
 
     def __enter__(self) -> CodexSession:
         return self
@@ -700,6 +840,8 @@ def send_message(
     reasoning_effort: str | None = None,
     timeout: float = 60.0,
     dry_run: bool = False,
+    system_prompt: str | None = None,
+    workdir: str | Path | None = None,
 ) -> str | dict[str, object]:
     """Send a prompt to the local codex CLI and return the response text."""
     if not isinstance(prompt, str) or not prompt.strip():
@@ -717,6 +859,7 @@ def send_message(
                 model=model,
                 reasoning_effort=reasoning_effort,
                 overrides=isolation_overrides(executable),
+                system_prompt=system_prompt,
             ),
             "prompt": prompt,
             "model": model,
@@ -724,21 +867,53 @@ def send_message(
             "timeout": timeout,
         }
 
-    with tempfile.TemporaryDirectory(prefix="codex_") as tmp, tempfile.TemporaryDirectory(prefix="tw_codex_") as workdir:
+    with tempfile.TemporaryDirectory(prefix="codex_") as tmp:
         out_file = Path(tmp) / "last-message.txt"
-        overrides = isolation_overrides(executable) + catalog_overrides(executable, workdir)
-        cmd = build_command(executable, out_file, model=model, reasoning_effort=reasoning_effort, overrides=overrides)
-        res = subprocess.run(
-            cmd,
-            input=prompt,
-            text=True,
-            encoding="utf-8",
-            capture_output=True,
-            timeout=timeout,
-            shell=False,
-            cwd=workdir,
-            **_no_window_kwargs(),
-        )
+        if workdir is not None:
+            wd_path = Path(workdir)
+            wd_path.mkdir(parents=True, exist_ok=True)
+            overrides = isolation_overrides(executable) + catalog_overrides(executable, wd_path)
+            cmd = build_command(
+                executable,
+                out_file,
+                model=model,
+                reasoning_effort=reasoning_effort,
+                overrides=overrides,
+                system_prompt=system_prompt,
+            )
+            res = subprocess.run(
+                cmd,
+                input=prompt,
+                text=True,
+                encoding="utf-8",
+                capture_output=True,
+                timeout=timeout,
+                shell=False,
+                cwd=str(wd_path),
+                **_no_window_kwargs(),
+            )
+        else:
+            with tempfile.TemporaryDirectory(prefix="tw_codex_") as tmp_workdir:
+                overrides = isolation_overrides(executable) + catalog_overrides(executable, tmp_workdir)
+                cmd = build_command(
+                    executable,
+                    out_file,
+                    model=model,
+                    reasoning_effort=reasoning_effort,
+                    overrides=overrides,
+                    system_prompt=system_prompt,
+                )
+                res = subprocess.run(
+                    cmd,
+                    input=prompt,
+                    text=True,
+                    encoding="utf-8",
+                    capture_output=True,
+                    timeout=timeout,
+                    shell=False,
+                    cwd=tmp_workdir,
+                    **_no_window_kwargs(),
+                )
         if res.returncode != 0:
             detail = (res.stderr or res.stdout or "").strip()[-300:]
             raise RuntimeError(f"codex failed (exit {res.returncode}): {detail}")

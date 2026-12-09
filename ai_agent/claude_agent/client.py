@@ -34,6 +34,12 @@ SYSTEM_PROMPT = (
     "You are a strategy AI for a faction in the game Total War: ATTILA. "
     "Follow the user's instructions exactly. When asked for JSON, reply with only that JSON."
 )
+# Safe cap below Windows CreateProcessW's 32,767-char command-line limit (checked after list2cmdline escaping).
+MAX_WIN_CMDLINE_CHARS = 28_000
+MAX_WIN_SYSTEM_PROMPT_CHARS = 24_000  # retained alias for callers/tests
+
+# Token usage of the most recent claude result in this process.
+last_usage: dict[str, int] | None = None
 
 # Fallback when the installed CLI has no `--effort` flag: cap extended thinking tokens instead.
 _THINKING_TOKENS = {"low": "4000", "medium": "10000", "high": "31999", "xhigh": "48000", "max": "63999"}
@@ -113,6 +119,55 @@ def _supports(help_text: str, flag: str) -> bool:
     return re.search(rf"(?<![\w-]){re.escape(flag)}(?![\w-])", help_text or "") is not None
 
 
+def _is_windows_batch(executable: str | None) -> bool:
+    if os.name != "nt" or not executable:
+        return False
+    return Path(executable).suffix.lower() in (".cmd", ".bat")
+
+
+def _fits_system_prompt_arg(text: str, *, executable: str | None = None) -> bool:
+    if os.name != "nt":
+        return True
+    if _is_windows_batch(executable):
+        return False  # cmd.exe has an 8,191-char limit and breaks on newlines / metacharacters
+    if len(text) > MAX_WIN_SYSTEM_PROMPT_CHARS:
+        return False
+    # Check escaped command-line length with headroom for remaining CLI flags.
+    return len(subprocess.list2cmdline(["--system-prompt", text])) <= MAX_WIN_CMDLINE_CHARS - 2048
+
+
+def result_usage(payload: dict[str, Any]) -> dict[str, int] | None:
+    """Normalize token usage from a Claude CLI result payload, or None."""
+    usage = payload.get("usage") if isinstance(payload, dict) else None
+    if not isinstance(usage, dict):
+        return None
+    out: dict[str, int] = {}
+    in_tok = usage.get("input_tokens")
+    cache_read = usage.get("cache_read_input_tokens")
+    cache_create = usage.get("cache_creation_input_tokens")
+    out_tok = usage.get("output_tokens")
+    details = usage.get("output_tokens_details")
+    think_tok = details.get("thinking_tokens") if isinstance(details, dict) else None
+    if isinstance(in_tok, (int, float)):
+        out["input_tokens"] = int(in_tok)
+    if isinstance(cache_read, (int, float)):
+        out["cache_read_tokens"] = int(cache_read)
+    if isinstance(cache_create, (int, float)):
+        out["cache_creation_tokens"] = int(cache_create)
+    if isinstance(think_tok, (int, float)):
+        out["thinking_tokens"] = int(think_tok)
+    if isinstance(out_tok, (int, float)):
+        out["output_tokens"] = int(out_tok)
+    if out:
+        out["total_tokens"] = (
+            out.get("input_tokens", 0)
+            + out.get("cache_read_tokens", 0)
+            + out.get("cache_creation_tokens", 0)
+            + out.get("output_tokens", 0)
+        )
+    return out or None
+
+
 def build_command(
     executable: str,
     *,
@@ -120,6 +175,7 @@ def build_command(
     thinking: str | None = None,
     streaming: bool = True,
     help_text: str | None = None,
+    system_prompt: str | None = None,
 ) -> list[str]:
     """Build `claude -p` args. Optional flags are only added when the installed CLI lists them."""
     flags = cli_help(executable) if help_text is None else help_text
@@ -133,7 +189,9 @@ def build_command(
     if thinking and thinking.strip() and _supports(flags, "--effort"):
         cmd.extend(["--effort", thinking.strip()])
     if _supports(flags, "--system-prompt"):
-        cmd.extend(["--system-prompt", SYSTEM_PROMPT])
+        custom = system_prompt.strip() if isinstance(system_prompt, str) and system_prompt.strip() else None
+        chosen_system = custom if (custom and _fits_system_prompt_arg(custom, executable=executable)) else SYSTEM_PROMPT
+        cmd.extend(["--system-prompt", chosen_system])
     if _supports(flags, "--tools"):
         cmd.extend(["--tools", ""])
     if _supports(flags, "--strict-mcp-config"):
@@ -165,9 +223,11 @@ def build_env(thinking: str | None, help_text: str) -> dict[str, str]:
 
 
 def _extract_result_text(payload: dict[str, Any]) -> str:
+    global last_usage
     if payload.get("is_error") or payload.get("subtype") not in (None, "success"):
         detail = payload.get("result") or payload.get("subtype") or payload
         raise RuntimeError(f"claude error: {detail}")
+    last_usage = result_usage(payload)
     val = payload.get("result")
     if isinstance(val, str) and val.strip():
         return val.strip()
@@ -217,18 +277,40 @@ class ClaudeSession:
         model: str | None = None,
         thinking: str | None = None,
         timeout: float = 60.0,
+        system_prompt: str | None = None,
+        workdir: str | Path | None = None,
     ) -> None:
         if timeout <= 0:
             raise ValueError("timeout must be positive")
         self.model = model
         self.thinking = thinking
         self.timeout = float(timeout)
+        self.system_prompt = system_prompt.strip() if isinstance(system_prompt, str) and system_prompt.strip() else None
+        self._external_workdir = str(workdir) if workdir is not None else None
+        self._owns_workdir = False
+        self._used_custom_system_prompt: bool | None = None
         self.session_id: str | None = None
         self._proc: subprocess.Popen[str] | None = None
         self._workdir: str | None = None
         self._lines: queue.Queue[str | None] = queue.Queue()
         self._stderr_chunks: deque[str] = deque(maxlen=200)
         self._turns_completed = 0
+        self.last_usage: dict[str, int] | None = None
+        self.usage_log: list[dict[str, int]] = []
+
+    @property
+    def supports_custom_system_prompt(self) -> bool:
+        if self._used_custom_system_prompt is not None:
+            return self._used_custom_system_prompt
+        try:
+            exe = find_claude()
+            if not _supports(cli_help(exe), "--system-prompt"):
+                return False
+        except OSError:
+            return False
+        if self.system_prompt and not _fits_system_prompt_arg(self.system_prompt, executable=exe):
+            return False
+        return not _is_windows_batch(exe)
 
     @property
     def is_alive(self) -> bool:
@@ -243,8 +325,27 @@ class ClaudeSession:
             return
         executable = find_claude()
         help_text = cli_help(executable)
-        cmd = build_command(executable, model=self.model, thinking=self.thinking, help_text=help_text)
-        self._workdir = tempfile.mkdtemp(prefix="tw_claude_")
+        cmd = build_command(
+            executable,
+            model=self.model,
+            thinking=self.thinking,
+            help_text=help_text,
+            system_prompt=self.system_prompt,
+        )
+        if self._external_workdir:
+            Path(self._external_workdir).mkdir(parents=True, exist_ok=True)
+            self._workdir = self._external_workdir
+            self._owns_workdir = False
+        else:
+            self._workdir = tempfile.mkdtemp(prefix="tw_claude_")
+            self._owns_workdir = True
+        if self.system_prompt:
+            self._used_custom_system_prompt = (
+                "--system-prompt" in cmd
+                and cmd[cmd.index("--system-prompt") + 1] == self.system_prompt
+            )
+        else:
+            self._used_custom_system_prompt = "--system-prompt" in cmd and not _is_windows_batch(executable)
         self._lines = queue.Queue()
         self._stderr_chunks = deque(maxlen=200)
         self._proc = subprocess.Popen(
@@ -315,7 +416,11 @@ class ClaudeSession:
             if isinstance(evt.get("session_id"), str) and evt["session_id"]:
                 self.session_id = evt["session_id"]
             if evt.get("type") == "result":
-                return _extract_result_text(evt)
+                text = _extract_result_text(evt)
+                self.last_usage = result_usage(evt)
+                if self.last_usage:
+                    self.usage_log.append(self.last_usage)
+                return text
 
     def ask(self, prompt: str) -> str:
         if not isinstance(prompt, str) or not prompt.strip():
@@ -333,8 +438,8 @@ class ClaudeSession:
         return reply
 
     def close(self, *, kill: bool = False) -> None:
-        proc, workdir = self._proc, self._workdir
-        self._proc, self._workdir = None, None
+        proc, workdir, owns_workdir = self._proc, self._workdir, self._owns_workdir
+        self._proc, self._workdir, self._owns_workdir = None, None, False
         if proc is not None:
             try:
                 if proc.stdin and not proc.stdin.closed:
@@ -352,7 +457,7 @@ class ClaudeSession:
                     proc.wait(timeout=2.0)
                 except (OSError, subprocess.TimeoutExpired):
                     pass
-        if workdir:
+        if workdir and owns_workdir:
             shutil.rmtree(workdir, ignore_errors=True)
 
     def __enter__(self) -> ClaudeSession:
@@ -369,6 +474,8 @@ def send_message(
     thinking: str | None = None,
     timeout: float = 60.0,
     dry_run: bool = False,
+    system_prompt: str | None = None,
+    workdir: str | Path | None = None,
 ) -> str | dict[str, Any]:
     """Send one prompt to the local claude CLI and return the response text."""
     if not isinstance(prompt, str) or not prompt.strip():
@@ -378,7 +485,14 @@ def send_message(
 
     executable = find_claude()
     help_text = cli_help(executable)
-    cmd = build_command(executable, model=model, thinking=thinking, streaming=False, help_text=help_text)
+    cmd = build_command(
+        executable,
+        model=model,
+        thinking=thinking,
+        streaming=False,
+        help_text=help_text,
+        system_prompt=system_prompt,
+    )
     if dry_run:
         return {
             "executable": executable,
@@ -389,7 +503,9 @@ def send_message(
             "timeout": timeout,
         }
 
-    with tempfile.TemporaryDirectory(prefix="tw_claude_") as workdir:
+    if workdir is not None:
+        wd_path = Path(workdir)
+        wd_path.mkdir(parents=True, exist_ok=True)
         res = subprocess.run(
             cmd,
             input=prompt,
@@ -398,10 +514,24 @@ def send_message(
             capture_output=True,
             timeout=timeout,
             shell=False,
-            cwd=workdir,
+            cwd=str(wd_path),
             env=build_env(thinking, help_text),
             **_no_window_kwargs(),
         )
+    else:
+        with tempfile.TemporaryDirectory(prefix="tw_claude_") as tmp_workdir:
+            res = subprocess.run(
+                cmd,
+                input=prompt,
+                text=True,
+                encoding="utf-8",
+                capture_output=True,
+                timeout=timeout,
+                shell=False,
+                cwd=tmp_workdir,
+                env=build_env(thinking, help_text),
+                **_no_window_kwargs(),
+            )
     if res.returncode != 0:
         detail = (res.stderr or res.stdout or "").strip()[-300:]
         raise RuntimeError(f"claude failed (exit {res.returncode}): {detail}")

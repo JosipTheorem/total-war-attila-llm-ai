@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
+import tempfile
+import time
+from pathlib import Path
 from typing import Any, Callable
 
 from ai_agent.agy_agent import client as agy_client
@@ -26,6 +30,28 @@ _ORIG_SEND_CODEX = send_codex_message
 _ORIG_SEND_CLAUDE = send_claude_message
 _ORIG_SEND_OLLAMA = send_ollama_message
 _SUPPORTED_AGENTS = ("agy", "codex", "claude", "ollama")
+
+BASE_SYSTEM_ROLE = (
+    "You are a strategy AI for a faction in the game Total War: ATTILA. "
+    "Follow the user's instructions exactly. When asked for JSON, reply with only that JSON."
+)
+
+
+def stable_cli_workdir(
+    agent: str,
+    *,
+    faction_key: str | None = None,
+    system_prompt: str | None = None,
+) -> Path:
+    """Return a deterministic empty workdir per `(agent, faction_key, system_prompt)`.
+
+    Reusing the same path across turns enables cross-turn prefix caching on Codex while
+    isolating different factions and prompt shapes so concurrent sessions never collide.
+    """
+    safe_agent = re.sub(r"[^A-Za-z0-9_-]", "_", str(agent or "cli"))[:24] or "cli"
+    safe_faction = re.sub(r"[^A-Za-z0-9_-]", "_", str(faction_key or "default"))[:48] or "default"
+    digest = hashlib.sha256((system_prompt or "").encode("utf-8")).hexdigest()[:12]
+    return Path(tempfile.gettempdir()) / "tw_attila_cli_workdirs" / safe_agent / f"{safe_faction}_{digest}"
 
 _ROLE_SHORT = {
     "cavalry": "cav",
@@ -674,6 +700,231 @@ EARLY_DIPLOMACY_RULES = (
 )
 
 
+def _prepare_briefing_for_prompt(briefing: dict[str, Any]) -> tuple[dict[str, Any], str]:
+    """Return `(briefing_for_json, ascii_map)` with player chat merged and prompt compaction applied."""
+    ascii_map = str(briefing.get("ascii_map") or "").strip()
+    briefing_for_json = {
+        k: v
+        for k, v in briefing.items()
+        if k not in ("ascii_map", "player_faction_key", "diplomatic_player_chat", "split_tactical_mode")
+    }
+    # Merge any player chat thread seamlessly into diplomatic_court_chat so the AI sees all active courts identically.
+    raw_player_chat = briefing.get("diplomatic_player_chat")
+    if isinstance(raw_player_chat, list) and raw_player_chat:
+        existing_court = list(briefing_for_json.get("diplomatic_court_chat") or [])
+        seen_msgs = {
+            (m.get("turn"), m.get("sender"), m.get("recipient"), m.get("text"))
+            for m in existing_court
+            if isinstance(m, dict)
+        }
+        for m in raw_player_chat:
+            if not isinstance(m, dict):
+                continue
+            sig = (m.get("turn"), m.get("sender"), m.get("recipient"), m.get("text"))
+            if sig not in seen_msgs:
+                seen_msgs.add(sig)
+                existing_court.append(m)
+        if existing_court:
+            briefing_for_json["diplomatic_court_chat"] = existing_court
+    if config.COMPACT_NOTABLE_FACTIONS and isinstance(briefing_for_json.get("notable_factions"), list):
+        briefing_for_json["notable_factions"] = _compact_notable_factions_for_prompt(
+            briefing_for_json["notable_factions"]
+        )
+    elif isinstance(briefing_for_json.get("notable_factions"), list):
+        briefing_for_json["notable_factions"] = [
+            ({k: v for k, v in fac.items() if k != "is_human_player"} if isinstance(fac, dict) else fac)
+            for fac in briefing_for_json["notable_factions"]
+        ]
+    if config.COMPACT_OUR_FACTION and isinstance(briefing_for_json.get("our_faction"), dict):
+        briefing_for_json["our_faction"] = _compact_our_faction_for_prompt(
+            briefing_for_json["our_faction"]
+        )
+    return briefing_for_json, ascii_map
+
+
+def _situational_turn_rules(
+    briefing: dict[str, Any],
+    *,
+    debug_reasons: bool = False,
+    is_hybrid: bool = False,
+) -> list[str]:
+    """Return ONLY the dynamic per-turn rules currently active for `briefing` (keeps system prompt static)."""
+    r_sfx = ', "reason": "why"' if debug_reasons else ""
+    lines: list[str] = []
+    if has_damaged_buildings(briefing):
+        lines.append(
+            f'- Damaged buildings (`repair_options`): use `{{"type":"repair_building","region_key":"r","slot_index":2{r_sfx}}}` '
+            "on exact `(region_key, slot_index)` when treasury allows and not under siege."
+        )
+    if has_disbandable_shell_army(briefing):
+        lines.append(
+            f'- Idle shell army reminder (`disband_army`): you currently have an unneeded 1–2 unit non-leader shell army '
+            f'not defending any city — you may optionally use `{{"type":"disband_army","cqi":38{r_sfx}}}` to dissolve it '
+            "and free its upkeep and army-cap slot."
+        )
+    if has_homeless_survival_crisis(briefing):
+        lines.append(
+            "- Homeless survival crisis (`homeless_survival_crisis: true`, 0 regions, non-horde): your armies take fatal "
+            "homeless attrition every turn and gold cannot build or recruit — capturing a settlement is your #1 survival priority!"
+        )
+    if has_terrain_map(briefing):
+        winter_note = (
+            " On `!` attrition tiles (winter/desert/swamp), end turn inside `H` or `SET_CAMP`."
+            if "!=attrition land" in str(briefing.get("ascii_map") or "")
+            else ""
+        )
+        lines.append(
+            "- Terrain & ASCII map: X=East(+)/West(-), Y=North(+)/South(-). Walk `.`/`F`/`B`, avoid `#` mountains, "
+            f"cross rivers/seas via `B` or embark `~`, use `F` to conceal/ambush.{winter_note}"
+        )
+    if has_unstable_or_threatened_regions(briefing):
+        lines.append(
+            "- Unstable / threatened cities (`rebellion_risk`/`rebel_army_present`/`threatened`): stabilize "
+            "`rebellion_risk` via public-order builds/repairs or garrisoning, defeat `rebel_army_present`, and weigh "
+            "`threatened` border cities (enemy force nearby) when positioning armies or `raise_army`."
+        )
+    if has_attrition_or_replenish_cues(briefing):
+        lines.append(
+            "- Attrition & replenishment (`winter_attrition_risk`/`needs_replenishment` <50%): winter cold zones and "
+            "attrition terrain (desert/swamp/marsh) drain exposed open-field armies — use `SET_CAMP` or shelter in "
+            "cities when needed, without stalling winnable campaigns, and `merge_units` if badly depleted."
+        )
+    if has_instant_levies(briefing):
+        lines.append(
+            "- Instant levies / mercenaries (`instant: true` or `our_faction.levy_pool`): deploy immediately for emergency defense."
+        )
+    if has_upkeep_pressure(briefing):
+        lines.append(
+            "- Upkeep pressure (`upkeep_pressure: true`, currently at peace with no active fighting): avoid draining "
+            "treasury on idle armies — pause non-essential recruitment and consolidate or trim idle forces until `net_income` recovers."
+        )
+    if has_large_treasury_warning(briefing):
+        lines.append(
+            "- Large treasury warning (`treasury >= 15,000`): you have a very large cash reserve — make sure to actively "
+            "spend it this turn on `build_options`, recruitment, or armies rather than letting gold sit idle!"
+        )
+    if has_redevelop_military_hint(briefing):
+        lines.append(
+            "- Full-slot military deadlock (`redevelop_for_military_hint`): all secondary building slots are full with "
+            "0 unit recruitment available — issue `dismantle_building` on the suggested `(region_key, slot_index)` "
+            "(or another non-essential secondary slot) NOW so the freed slot immediately unlocks military barracks construction on the follow-up step!"
+        )
+    if has_war_initiative_cues(briefing):
+        lines.append(
+            "- Home-territory intruders (`home_raid: true`): note that an enemy army is inside your province — assess "
+            "whether it poses a real threat and either defeat it if you have capable forces or handle it according to your wider campaign priorities."
+        )
+    if has_city_exposure(briefing):
+        lines.append(CITY_EXPOSURE_RULES)
+    if briefing.get("early_diplomacy"):
+        lines.append(EARLY_DIPLOMACY_RULES)
+    if is_hybrid:
+        lines.append(
+            "IMPERIAL HYBRID MODE: Native governors handle calm interior cities (`interior_summary`). "
+            "Focus YOUR orders on crisis/border cities shown below, consolidating small scattered stacks into 16–20 unit field armies, active wars, and diplomacy."
+        )
+    return lines
+
+
+def build_turn_system_prompt(
+    personality_prompt: str,
+    *,
+    debug_reasons: bool | None = None,
+    directed_movement: bool = False,
+    split_tactical: bool = False,
+) -> str:
+    """Build the strictly static cross-turn system prompt (role + personality + core engine rules).
+
+    Omits per-turn state (`ruler_block`, situational cues, memory, briefing) so this block is
+    byte-for-byte identical across turns for cross-turn prompt caching and clean role separation.
+    """
+    use_debug = config.DEBUG_ORDER_REASONS if debug_reasons is None else bool(debug_reasons)
+    rules_text = (
+        _order_schema_text(debug_reasons=use_debug, split_tactical=split_tactical)
+        if (use_debug or split_tactical)
+        else RESPONSE_FORMAT_INSTRUCTIONS
+    )
+    if directed_movement:
+        rules_text += "\n" + DIRECTED_MOVEMENT_RULES
+    sections = [BASE_SYSTEM_ROLE]
+    pers = (personality_prompt or "").strip()
+    if pers:
+        sections.extend(["", pers])
+    sections.extend(["", "=== OUTPUT FORMAT & ENGINE RULES ===", rules_text])
+    return "\n".join(sections)
+
+
+def build_turn_user_prompt(
+    memory: dict[str, Any],
+    briefing: dict[str, Any],
+    *,
+    debug_reasons: bool | None = None,
+    chat_recipients: set[str] | None = None,
+) -> str:
+    """Build the dynamic per-turn user message paired with `build_turn_system_prompt`."""
+    use_debug = config.DEBUG_ORDER_REASONS if debug_reasons is None else bool(debug_reasons)
+    briefing_for_json, ascii_map = _prepare_briefing_for_prompt(briefing)
+    is_hybrid = (briefing_for_json.get("our_faction") or {}).get("imperial_mode") == "hybrid"
+    ruler_block = format_leader_profile_block(briefing)
+    situational = _situational_turn_rules(briefing, debug_reasons=use_debug, is_hybrid=is_hybrid)
+
+    sections: list[str] = []
+    if ruler_block:
+        sections.append(ruler_block)
+    if situational:
+        if sections:
+            sections.append("")
+        sections.append("=== ACTIVE SITUATIONAL RULES THIS TURN ===")
+        sections.extend(situational)
+    if sections:
+        sections.append("")
+    sections.extend([
+        "=== YOUR MEMORY FROM PREVIOUS TURNS ===",
+        json.dumps(_prepare_memory_for_turn_prompt(memory, briefing), **_COMPACT_JSON),
+        "",
+        f"=== TURN {briefing.get('turn')} BRIEFING ===",
+        json.dumps(briefing_for_json, **_COMPACT_JSON),
+    ])
+    if ascii_map:
+        sections.extend(["", "=== CAMPAIGN TERRAIN & TACTICAL MAP ===", ascii_map])
+    if chat_recipients:
+        recipients = ", ".join(sorted(chat_recipients))
+        sections.extend([
+            "",
+            f"Optional JSON field diplomatic_messages: objects with recipient (one of: {recipients}) and text. "
+            "Speak in character. Only send diplomatic_messages when proposing something new, coordinating/bluffing war, making demands, or reacting to a real change — omit diplomatic_messages rather than repeating routine pleasantries every turn. "
+            "Active diplomatic courts can reply and open live talks. "
+            "Review diplomatic_inbox and diplomatic_court_chat, and optionally record key understandings in memory_update.diplomatic_note. "
+            "Only game orders or accepted Attila offers change treaties or gold (Attila diplomacy cannot transfer settlements). "
+            "Choose wars for your own strategic interests and military readiness. Subsidies can support a war you already have reason to fight.",
+        ])
+    return "\n".join(sections)
+
+
+def build_turn_messages(
+    personality_prompt: str,
+    memory: dict[str, Any],
+    briefing: dict[str, Any],
+    *,
+    debug_reasons: bool | None = None,
+    chat_recipients: set[str] | None = None,
+) -> tuple[str, str]:
+    """Return `(system_prompt, user_prompt)` separating static rules/identity from per-turn state."""
+    system_prompt = build_turn_system_prompt(
+        personality_prompt,
+        debug_reasons=debug_reasons,
+        directed_movement=bool(briefing.get("directed_movement")),
+        split_tactical=bool(briefing.get("split_tactical_mode")),
+    )
+    user_prompt = build_turn_user_prompt(
+        memory,
+        briefing,
+        debug_reasons=debug_reasons,
+        chat_recipients=chat_recipients,
+    )
+    return system_prompt, user_prompt
+
+
 def build_turn_prompt(
     personality_prompt: str,
     memory: dict[str, Any],
@@ -738,43 +989,7 @@ def build_turn_prompt(
     if briefing.get("early_diplomacy"):
         rules_text += "\n" + EARLY_DIPLOMACY_RULES
 
-    ascii_map = str(briefing.get("ascii_map") or "").strip()
-    briefing_for_json = {
-        k: v
-        for k, v in briefing.items()
-        if k not in ("ascii_map", "player_faction_key", "diplomatic_player_chat", "split_tactical_mode")
-    }
-    # Merge any player chat thread seamlessly into diplomatic_court_chat so the AI sees all active courts identically.
-    raw_player_chat = briefing.get("diplomatic_player_chat")
-    if isinstance(raw_player_chat, list) and raw_player_chat:
-        existing_court = list(briefing_for_json.get("diplomatic_court_chat") or [])
-        seen_msgs = {
-            (m.get("turn"), m.get("sender"), m.get("recipient"), m.get("text"))
-            for m in existing_court
-            if isinstance(m, dict)
-        }
-        for m in raw_player_chat:
-            if not isinstance(m, dict):
-                continue
-            sig = (m.get("turn"), m.get("sender"), m.get("recipient"), m.get("text"))
-            if sig not in seen_msgs:
-                seen_msgs.add(sig)
-                existing_court.append(m)
-        if existing_court:
-            briefing_for_json["diplomatic_court_chat"] = existing_court
-    if config.COMPACT_NOTABLE_FACTIONS and isinstance(briefing_for_json.get("notable_factions"), list):
-        briefing_for_json["notable_factions"] = _compact_notable_factions_for_prompt(
-            briefing_for_json["notable_factions"]
-        )
-    elif isinstance(briefing_for_json.get("notable_factions"), list):
-        briefing_for_json["notable_factions"] = [
-            ({k: v for k, v in fac.items() if k != "is_human_player"} if isinstance(fac, dict) else fac)
-            for fac in briefing_for_json["notable_factions"]
-        ]
-    if config.COMPACT_OUR_FACTION and isinstance(briefing_for_json.get("our_faction"), dict):
-        briefing_for_json["our_faction"] = _compact_our_faction_for_prompt(
-            briefing_for_json["our_faction"]
-        )
+    briefing_for_json, ascii_map = _prepare_briefing_for_prompt(briefing)
     is_hybrid = (briefing_for_json.get("our_faction") or {}).get("imperial_mode") == "hybrid"
     hybrid_line = (
         "\nIMPERIAL HYBRID MODE: Native governors handle calm interior cities (`interior_summary`). "
@@ -974,6 +1189,42 @@ def extract_player_chat_reply(raw_text: str) -> dict[str, Any]:
     return {"reply": reply, "memory_note": note}
 
 
+def _supports_standalone_system_prompt(agent: str, system_prompt: str | None) -> bool:
+    """Return True when standalone `_invoke_agent_text` can safely pass `system_prompt` natively."""
+    if _invoke_agent_text is not _ORIG_INVOKE_AGENT_TEXT:
+        return False
+    if not isinstance(system_prompt, str) or not system_prompt.strip():
+        return False
+    if agent == "codex":
+        if send_codex_message is not _ORIG_SEND_CODEX:
+            return False
+        try:
+            exe = codex_client.find_codex()
+        except OSError:
+            return False
+        return codex_client._fits_exec_instructions_arg(system_prompt, executable=exe)
+    if agent == "agy":
+        if send_agy_message is not _ORIG_SEND_AGY or not agy_client.config_flag("AGY_GAME_AGENT"):
+            return False
+        try:
+            return agy_client._supports(agy_client.cli_help(agy_client.find_agy()), "--agent")
+        except OSError:
+            return False
+    if agent == "claude":
+        if send_claude_message is not _ORIG_SEND_CLAUDE:
+            return False
+        try:
+            exe = claude_client.find_claude()
+            if not claude_client._supports(claude_client.cli_help(exe), "--system-prompt"):
+                return False
+        except OSError:
+            return False
+        return claude_client._fits_system_prompt_arg(system_prompt, executable=exe)
+    if agent == "ollama":
+        return send_ollama_message is _ORIG_SEND_OLLAMA
+    return False
+
+
 def _invoke_agent_text(
     *,
     agent: str,
@@ -981,34 +1232,58 @@ def _invoke_agent_text(
     model: str | None = None,
     thinking: str | None = None,
     timeout: float = 60.0,
+    system_prompt: str | None = None,
+    workdir_key: str | None = None,
 ) -> str:
+    extra: dict[str, Any] = {}
     if agent == "codex":
+        if send_codex_message is _ORIG_SEND_CODEX:
+            if system_prompt:
+                extra["system_prompt"] = system_prompt
+            if workdir_key:
+                extra["workdir"] = stable_cli_workdir("codex", faction_key=workdir_key, system_prompt=system_prompt)
         raw_reply = send_codex_message(
             prompt,
             model=model,
             reasoning_effort=thinking,
             timeout=timeout,
+            **extra,
         )
     elif agent == "agy":
+        if send_agy_message is _ORIG_SEND_AGY:
+            if system_prompt:
+                extra["system_prompt"] = system_prompt
+            if workdir_key:
+                extra["workdir"] = stable_cli_workdir("agy", faction_key=workdir_key, system_prompt=system_prompt)
         raw_reply = send_agy_message(
             prompt,
             model=model,
             thinking=thinking,
             timeout=timeout,
+            **extra,
         )
     elif agent == "claude":
+        if send_claude_message is _ORIG_SEND_CLAUDE:
+            if system_prompt:
+                extra["system_prompt"] = system_prompt
+            if workdir_key:
+                extra["workdir"] = stable_cli_workdir("claude", faction_key=workdir_key, system_prompt=system_prompt)
         raw_reply = send_claude_message(
             prompt,
             model=model,
             thinking=thinking,
             timeout=timeout,
+            **extra,
         )
     elif agent == "ollama":
+        if send_ollama_message is _ORIG_SEND_OLLAMA and system_prompt:
+            extra["system_prompt"] = system_prompt
         raw_reply = send_ollama_message(
             prompt,
             model=model,
             thinking=thinking,
             timeout=timeout,
+            **extra,
         )
     else:
         raise ValueError(f"Unsupported agent {agent!r}; expected one of {', '.join(_SUPPORTED_AGENTS)}")
@@ -1016,6 +1291,9 @@ def _invoke_agent_text(
     if not isinstance(raw_reply, str):
         raise RuntimeError(f"Unexpected non-text reply from {agent}: {raw_reply!r}")
     return raw_reply
+
+
+_ORIG_INVOKE_AGENT_TEXT = _invoke_agent_text
 
 
 class TurnSession:
@@ -1031,6 +1309,8 @@ class TurnSession:
         steps_budget: int = config.MAX_TURN_STEPS,
         session_timeout_s: float | None = None,
         reuse_context: bool = True,
+        system_prompt: str | None = None,
+        workdir_key: str | None = None,
     ) -> None:
         self.agent = agent
         self.model = model
@@ -1038,10 +1318,19 @@ class TurnSession:
         self.timeout = float(timeout)
         self.steps_budget = max(1, int(steps_budget))
         self.session_timeout_s = float(session_timeout_s) if session_timeout_s is not None else None
+        self.system_prompt = system_prompt.strip() if isinstance(system_prompt, str) and system_prompt.strip() else None
+        self.workdir_key = workdir_key
+        self.created_at = time.monotonic()
         self._native: Any = None
         self._closed = False
         self._has_context = False
         self.session_kind = "fallback"
+
+        stable_wd = (
+            stable_cli_workdir(agent, faction_key=workdir_key, system_prompt=self.system_prompt)
+            if workdir_key and agent in ("agy", "codex", "claude")
+            else None
+        )
 
         if reuse_context and agent == "agy" and send_agy_message is _ORIG_SEND_AGY:
             cls = getattr(agy_client, "AgySession", AgySession)
@@ -1053,31 +1342,48 @@ class TurnSession:
             }
             if self.session_timeout_s is not None:
                 agy_kwargs["session_timeout_s"] = self.session_timeout_s
+            if self.system_prompt is not None:
+                agy_kwargs["system_prompt"] = self.system_prompt
+            if stable_wd is not None:
+                agy_kwargs["workdir"] = stable_wd
             self._native = cls(**agy_kwargs)
             self.session_kind = "agy_session"
         elif reuse_context and agent == "codex" and send_codex_message is _ORIG_SEND_CODEX:
             cls = getattr(codex_client, "CodexSession", CodexSession)
-            self._native = cls(
-                model=model,
-                reasoning_effort=thinking,
-                timeout=timeout,
-            )
+            codex_kwargs: dict[str, Any] = {
+                "model": model,
+                "reasoning_effort": thinking,
+                "timeout": timeout,
+            }
+            if self.system_prompt is not None:
+                codex_kwargs["system_prompt"] = self.system_prompt
+            if stable_wd is not None:
+                codex_kwargs["workdir"] = stable_wd
+            self._native = cls(**codex_kwargs)
             self.session_kind = "codex_session"
         elif reuse_context and agent == "claude" and send_claude_message is _ORIG_SEND_CLAUDE:
             cls = getattr(claude_client, "ClaudeSession", ClaudeSession)
-            self._native = cls(
-                model=model,
-                thinking=thinking,
-                timeout=timeout,
-            )
+            claude_kwargs: dict[str, Any] = {
+                "model": model,
+                "thinking": thinking,
+                "timeout": timeout,
+            }
+            if self.system_prompt is not None:
+                claude_kwargs["system_prompt"] = self.system_prompt
+            if stable_wd is not None:
+                claude_kwargs["workdir"] = stable_wd
+            self._native = cls(**claude_kwargs)
             self.session_kind = "claude_session"
         elif reuse_context and agent == "ollama" and send_ollama_message is _ORIG_SEND_OLLAMA:
             cls = getattr(ollama_client, "OllamaSession", OllamaSession)
-            self._native = cls(
-                model=model,
-                thinking=thinking,
-                timeout=timeout,
-            )
+            ollama_kwargs: dict[str, Any] = {
+                "model": model,
+                "thinking": thinking,
+                "timeout": timeout,
+            }
+            if self.system_prompt is not None:
+                ollama_kwargs["system_prompt"] = self.system_prompt
+            self._native = cls(**ollama_kwargs)
             self.session_kind = "ollama_session"
         elif agent not in _SUPPORTED_AGENTS:
             raise ValueError(f"Unsupported agent {agent!r}; expected one of {', '.join(_SUPPORTED_AGENTS)}")
@@ -1087,12 +1393,47 @@ class TurnSession:
         return self._native is not None
 
     @property
+    def uses_custom_system_prompt(self) -> bool:
+        """True only when this session actually delivers `self.system_prompt` in the provider's system slot."""
+        return bool(
+            self.system_prompt
+            and self._native is not None
+            and getattr(self._native, "supports_custom_system_prompt", False)
+        )
+
+    @property
+    def age_seconds(self) -> float:
+        return max(0.0, time.monotonic() - self.created_at)
+
+    def is_stale(self, *, min_remaining_s: float = 120.0) -> bool:
+        """Return True if an idle prewarmed session is too close to its subprocess timeout."""
+        if self.agent == "agy" and self.session_timeout_s is not None:
+            return self.age_seconds >= max(60.0, self.session_timeout_s - min_remaining_s)
+        return False
+
+    def matches_config(
+        self,
+        *,
+        agent: str,
+        model: str | None,
+        thinking: str | None,
+        system_prompt: str | None = None,
+    ) -> bool:
+        norm_sys = system_prompt.strip() if isinstance(system_prompt, str) and system_prompt.strip() else None
+        return (
+            self.agent == agent
+            and self.model == model
+            and self.thinking == thinking
+            and self.system_prompt == norm_sys
+        )
+
+    @property
     def has_context(self) -> bool:
         return self._has_context
 
     @property
     def last_usage(self) -> dict[str, Any] | None:
-        """Token usage of the latest native-session reply, when the client reports it (agy, ollama)."""
+        """Token usage of the latest native-session reply, when the client reports it."""
         usage = getattr(self._native, "last_usage", None) if self._native is not None else None
         return dict(usage) if isinstance(usage, dict) and usage else None
 
@@ -1175,15 +1516,31 @@ def plan_turn(
     timeout: float = 60.0,
     debug_reasons: bool | None = None,
 ) -> dict[str, Any]:
-    """Ask `codex` or `agy` for this turn's orders and memory update."""
-    prompt = build_turn_prompt(personality_prompt, memory, briefing, debug_reasons=debug_reasons)
-    raw_reply = _invoke_agent_text(
-        agent=agent,
-        prompt=prompt,
-        model=model,
-        thinking=thinking,
-        timeout=timeout,
+    """Ask the configured AI provider for this turn's orders and memory update."""
+    sys_prompt, user_prompt = build_turn_messages(
+        personality_prompt, memory, briefing, debug_reasons=debug_reasons,
     )
+    if _supports_standalone_system_prompt(agent, sys_prompt):
+        faction_key = str((briefing.get("our_faction") or {}).get("key") or "default")
+        raw_reply = _invoke_agent_text(
+            agent=agent,
+            prompt=user_prompt,
+            model=model,
+            thinking=thinking,
+            timeout=timeout,
+            system_prompt=sys_prompt,
+            workdir_key=faction_key,
+        )
+        prompt = user_prompt
+    else:
+        prompt = build_turn_prompt(personality_prompt, memory, briefing, debug_reasons=debug_reasons)
+        raw_reply = _invoke_agent_text(
+            agent=agent,
+            prompt=prompt,
+            model=model,
+            thinking=thinking,
+            timeout=timeout,
+        )
     plan = extract_json_object(raw_reply)
     return {
         "prompt": prompt,
@@ -1450,6 +1807,114 @@ def build_diplomacy_response_prompt(
     return "\n".join(sections)
 
 
+def build_diplomacy_response_messages(
+    personality_prompt: str,
+    memory: dict[str, Any],
+    briefing: dict[str, Any],
+    offer: dict[str, Any],
+    *,
+    conversation: list[dict[str, Any]] | None = None,
+) -> tuple[str, str]:
+    """Return `(system_prompt, user_prompt)` for evaluating an incoming diplomatic offer."""
+    proposer_standing = _lookup_proposer_standing(briefing, offer)
+    clean_offer = {k: v for k, v in offer.items() if k != "proposer_standing"}
+    our_raw = briefing.get("our_faction") or {}
+    our_summary: dict[str, Any] = {
+        k: our_raw.get(k)
+        for k in (
+            "key",
+            "name",
+            "culture",
+            "state_religion",
+            "home_region",
+            "is_horde",
+            "region_count",
+            "homeless_survival_crisis",
+            "leader",
+            "treasury",
+            "net_income",
+            "losing_money",
+            "power_rank",
+            "at_war_with",
+            "allied_with",
+            "trading_with",
+            "non_aggression_pacts_with",
+            "defensive_allies_with",
+            "military_allies_with",
+            "vassals",
+            "vassal_of",
+        )
+        if our_raw.get(k) is not None and our_raw.get(k) != [] and our_raw.get(k) is not False
+    }
+    if "region_count" not in our_summary and isinstance(our_raw.get("regions"), list):
+        our_summary["region_count"] = len(our_raw["regions"])
+    if isinstance(our_raw.get("regions"), list):
+        kept_regs, calm_cnt = _compact_owned_regions_for_diplomacy(
+            our_raw["regions"],
+            home_region=our_raw.get("home_region"),
+            own_armies=our_raw.get("armies"),
+        )
+        if kept_regs:
+            our_summary["regions"] = kept_regs
+        if calm_cnt > 0:
+            our_summary["calm_interior_regions"] = calm_cnt
+    if isinstance(our_raw.get("armies"), list):
+        our_summary["armies"] = [
+            {
+                k: a.get(k)
+                for k in ("cqi", "name", "region_key", "unit_count", "avg_strength_pct", "is_besieging", "besieging_region_key")
+                if a.get(k) is not None and a.get(k) is not False
+            }
+            for a in our_raw["armies"]
+            if isinstance(a, dict)
+        ]
+    proposer_key = str((proposer_standing or {}).get("faction_key") or offer.get("proposer") or "")
+    other_notable = [
+        fac for fac in (briefing.get("notable_factions") or [])
+        if isinstance(fac, dict) and fac.get("key") != proposer_key
+    ]
+    compact_context: dict[str, Any] = {
+        "turn": briefing.get("turn"),
+        "our_faction": our_summary,
+        "other_factions": _compact_notable_for_strategic_prompt(other_notable),
+    }
+    if proposer_standing:
+        compact_context["proposer_standing"] = proposer_standing
+    ruler_block = format_leader_profile_block(briefing)
+    pers = (personality_prompt or "").strip()
+    sys_sections = [
+        BASE_SYSTEM_ROLE,
+        *(["", pers] if pers else []),
+        "",
+        "=== LIVE INCOMING DIPLOMATIC OFFER RULES ===",
+        "An opposing faction is proposing a deal to you right now. Decide whether to ACCEPT or REJECT it.",
+        _TREATY_DECISION_RULES_CORE,
+        'Return ONLY one valid JSON object: {"accept": false, "reason": "short 1-sentence reason", "memory_note": "optional short note"}',
+    ]
+    user_sections: list[str] = []
+    if ruler_block:
+        user_sections.extend([ruler_block, ""])
+    if _needs_homeless_or_homeland_guard(briefing):
+        user_sections.extend([_TREATY_HOMELESS_AND_HOME_RULES.strip(), ""])
+    user_sections.extend([
+        "=== INCOMING OFFER ===",
+        json.dumps(clean_offer, **_COMPACT_JSON),
+        "",
+        "=== YOUR MEMORY ===",
+        json.dumps(_memory_for_diplomacy_or_chat(memory, briefing), **_COMPACT_JSON),
+        "",
+        "=== STRATEGIC SUMMARY ===",
+        json.dumps(compact_context, **_COMPACT_JSON),
+    ])
+    if conversation:
+        user_sections.extend([
+            "",
+            "=== RECENT DIPLOMATIC CHAT WITH PROPOSER ===",
+            json.dumps(conversation, **_COMPACT_JSON),
+        ])
+    return "\n".join(sys_sections), "\n".join(user_sections)
+
+
 def plan_diplomacy_response(
     *,
     agent: str,
@@ -1488,16 +1953,32 @@ def plan_diplomacy_response(
         except (OSError, RuntimeError, TimeoutError, ValueError):
             session.close()
 
-    prompt = build_diplomacy_response_prompt(
+    sys_prompt, user_prompt = build_diplomacy_response_messages(
         personality_prompt, memory, briefing, offer, conversation=conversation,
     )
-    raw_reply = _invoke_agent_text(
-        agent=agent,
-        prompt=prompt,
-        model=model,
-        thinking=thinking,
-        timeout=timeout,
-    )
+    if _supports_standalone_system_prompt(agent, sys_prompt):
+        faction_key = str((briefing.get("our_faction") or {}).get("key") or "default")
+        raw_reply = _invoke_agent_text(
+            agent=agent,
+            prompt=user_prompt,
+            model=model,
+            thinking=thinking,
+            timeout=timeout,
+            system_prompt=sys_prompt,
+            workdir_key=f"{faction_key}_dip",
+        )
+        prompt = user_prompt
+    else:
+        prompt = build_diplomacy_response_prompt(
+            personality_prompt, memory, briefing, offer, conversation=conversation,
+        )
+        raw_reply = _invoke_agent_text(
+            agent=agent,
+            prompt=prompt,
+            model=model,
+            thinking=thinking,
+            timeout=timeout,
+        )
     decision = extract_diplomacy_decision(raw_reply)
     return {
         "prompt": prompt,
@@ -1904,17 +2385,54 @@ def plan_player_chat_reply(
         except (OSError, RuntimeError, TimeoutError):
             session.close()
 
-    prompt = build_player_chat_prompt(
-        personality_prompt=personality_prompt,
-        memory=memory,
-        briefing=briefing,
-        counterpart=counterpart,
-        conversation=conversation,
-        new_messages=new_messages,
-        state_delta=state_delta,
-        uses_session=False,
+    ruler_block = format_leader_profile_block(briefing)
+    pers = (personality_prompt or "").strip()
+    chat_rules = _chat_diplomacy_rules(
+        briefing,
+        counterpart,
+        return_schema_line='Return JSON only: {"reply": "message text", "memory_note": "optional short 1-sentence commitment/takeaway or empty string"}',
     )
-    raw = _invoke_agent_text(agent=agent, prompt=prompt, model=model, thinking=thinking, timeout=timeout)
+    sys_prompt = "\n".join([BASE_SYSTEM_ROLE, *(["", pers] if pers else []), "", chat_rules])
+    user_prompt = "\n".join([
+        *([ruler_block, ""] if ruler_block else []),
+        "=== YOUR CAMPAIGN MEMORY & CURRENT SITUATION ===",
+        json.dumps(
+            {
+                "memory": _memory_for_diplomacy_or_chat(memory, briefing),
+                "briefing": _compact_chat_briefing_for_counterpart(
+                    briefing, counterpart=counterpart, conversation=conversation
+                ),
+            },
+            **_COMPACT_JSON,
+        ),
+        "",
+        "=== CONVERSATION SO FAR ===",
+        json.dumps(conversation, **_COMPACT_JSON),
+    ])
+    if _supports_standalone_system_prompt(agent, sys_prompt):
+        faction_key = str((briefing.get("our_faction") or {}).get("key") or "default")
+        raw = _invoke_agent_text(
+            agent=agent,
+            prompt=user_prompt,
+            model=model,
+            thinking=thinking,
+            timeout=timeout,
+            system_prompt=sys_prompt,
+            workdir_key=f"{faction_key}_chat",
+        )
+        prompt = user_prompt
+    else:
+        prompt = build_player_chat_prompt(
+            personality_prompt=personality_prompt,
+            memory=memory,
+            briefing=briefing,
+            counterpart=counterpart,
+            conversation=conversation,
+            new_messages=new_messages,
+            state_delta=state_delta,
+            uses_session=False,
+        )
+        raw = _invoke_agent_text(agent=agent, prompt=prompt, model=model, thinking=thinking, timeout=timeout)
     parsed = extract_player_chat_reply(raw)
     return {
         "prompt": prompt,
@@ -2023,15 +2541,54 @@ def plan_court_reply(
         except (OSError, RuntimeError, TimeoutError):
             session.close()
 
-    prompt = build_court_reply_prompt(
-        personality_prompt=personality_prompt,
-        memory=memory,
-        briefing=briefing,
-        counterpart=counterpart,
-        conversation=conversation,
-        uses_session=False,
+    ruler_block = format_leader_profile_block(briefing)
+    pers = (personality_prompt or "").strip()
+    court_rules = _chat_diplomacy_rules(
+        briefing,
+        counterpart,
+        return_schema_line=(
+            "You can state conditions or promise terms (game orders will be decided on your own faction turn). "
+            'Return JSON only: {"reply": "message text"} or {"reply": null} to close without a message.'
+        ),
     )
-    raw = _invoke_agent_text(agent=agent, prompt=prompt, model=model, thinking=thinking, timeout=timeout)
+    sys_prompt = "\n".join([BASE_SYSTEM_ROLE, *(["", pers] if pers else []), "", court_rules])
+    user_prompt = "\n".join([
+        *([ruler_block, ""] if ruler_block else []),
+        "=== YOUR CAMPAIGN CONTEXT ===",
+        json.dumps(
+            {
+                "memory": _memory_for_diplomacy_or_chat(memory, briefing),
+                "briefing": _compact_chat_briefing_for_counterpart(
+                    briefing, counterpart=counterpart, conversation=conversation
+                ),
+            },
+            **_COMPACT_JSON,
+        ),
+        "",
+        "=== CONVERSATION VISIBLE TO BOTH COURTS ===",
+        json.dumps(conversation, **_COMPACT_JSON),
+    ])
+    if _supports_standalone_system_prompt(agent, sys_prompt):
+        faction_key = str((briefing.get("our_faction") or {}).get("key") or "default")
+        raw = _invoke_agent_text(
+            agent=agent,
+            prompt=user_prompt,
+            model=model,
+            thinking=thinking,
+            timeout=timeout,
+            system_prompt=sys_prompt,
+            workdir_key=f"{faction_key}_court",
+        )
+    else:
+        prompt = build_court_reply_prompt(
+            personality_prompt=personality_prompt,
+            memory=memory,
+            briefing=briefing,
+            counterpart=counterpart,
+            conversation=conversation,
+            uses_session=False,
+        )
+        raw = _invoke_agent_text(agent=agent, prompt=prompt, model=model, thinking=thinking, timeout=timeout)
     return _parse_court(raw)["reply"]
 
 
@@ -2418,6 +2975,83 @@ def extract_strategic_plan(raw_text: str) -> dict[str, Any]:
     return out
 
 
+def build_strategic_plan_messages(
+    personality_prompt: str,
+    memory: dict[str, Any],
+    briefing: dict[str, Any],
+    *,
+    trigger_reason: str = "periodic",
+    interval: int | None = None,
+    state: dict[str, Any] | None = None,
+    terrain_map: Any | None = None,
+) -> tuple[str, str]:
+    """Return `(system_prompt, user_prompt)` for periodic higher-thinking grand strategy review."""
+    eff_interval = int(config.STRATEGIC_PLAN_INTERVAL if interval is None else interval)
+    topology_text = build_campaign_topology(briefing, state=state, terrain_map=terrain_map)
+    summary = build_strategic_summary(
+        memory,
+        briefing,
+        omit_topology_duplicates=bool(topology_text),
+    )
+    turn = briefing.get("turn")
+    trigger_line = (
+        f"Periodic {eff_interval}-turn Grand Strategy Review (Turn {turn})."
+        if trigger_reason == "periodic"
+        else f"Emergency Grand Strategy Review on Turn {turn} (trigger: {trigger_reason})."
+    )
+    ruler_block = format_leader_profile_block(briefing)
+    pers = (personality_prompt or "").strip()
+    sys_sections = [
+        BASE_SYSTEM_ROLE,
+        *(["", pers] if pers else []),
+        "",
+        "=== GRAND STRATEGY REVIEW (HIGHER THINKING) ===",
+        f"Set an explicit, concrete operational plan for the next ~{eff_interval} turns — NO vague essays. Name exact `cqi`, `region_key`, and `target_faction_key` IDs from the overview & topology below.",
+        "Guidelines:",
+        "- Army directives (`army_directives`): give EVERY mobile army `cqi` a clear `role` (`attack`, `siege`, `rally`, `defend`, `recruit`, `raid`, or `reposition`), exact `target_region_key` (which border/enemy/home settlement to stage at, defend, or strike), and `link_with_cqis` whenever 2+ stacks must converge within `<=6` tiles before fighting stronger defenders.",
+        "- Peacetime & expansion (`EXPANSION & NEIGHBOR VULNERABILITY`): when at peace (or wrapping up a minor war), do NOT leave the faction aimlessly idling — pick either a concrete expansion opening (favoring `VULNERABLE OPENING` neighbors distracted in other wars, diplomatically isolated with `NO ALLIES/OVERLORD`, hostile/unfriendly `att`, or soft/unwalled borders) or deliberate domestic stabilization if public order/economy requires it first.",
+        "- Review `odds_if_war` for prospective targets. The relief estimate is based on distance. A farther visible stack may still arrive in time.",
+        "- Stage before war (`diplomacy_moves`): use `intent: \"prepare_war\"` (while staging stacks on our border via `role: \"rally\"`/`\"reposition\"` or issuing `\"break_treaty\"` first on `TREATY-BOUND` targets) when armies are still marching/mustering; use `intent: \"declare_war\"` only when stacks are ready in striking range! Use `trade`/`nap`/`alliance`/`peace` to secure secondary flanks and income.",
+        "- Region focus (`region_focus`): highlight up to 4 priority settlements needing urgent `public_order`, `sanitation`, `repair`, `walls_defense`, `recruit_hub`, `economy`, or `raise_army`.",
+        "- Recheck previous objectives against the campaign overview. Replace completed or invalid objectives. If the existing tactical current_goal and plan_notes are stale, return retire_turn_plan with the specific fact that invalidated them. The campaign runner preserves recorded events and lessons.",
+        "- In objective, name the main operation's actual target, even if army directives point at staging settlements. List only indispensable armies and any war or peace requirement that must already hold for this objective to remain valid. Use an empty object when there are no specific dependencies.",
+        "- Give intent and conditions for action. The field commander chooses the orders and adapts as the live situation changes.",
+        "",
+        "Return ONLY one valid JSON object matching this exact schema:",
+        "{",
+        f'  "focus": "1 concise sentence stating the {eff_interval}-turn objective",',
+        '  "objective": {"region_key": "optional region", "required_cqis": [38], "requires_war_with": "optional faction", "requires_peace_with": "optional faction"},',
+        '  "retire_turn_plan": "optional reason backed by a changed campaign fact, or empty string",',
+        '  "army_directives": [',
+        '    {"cqi": 38, "role": "attack|siege|rally|defend|recruit|raid|reposition", "target_region_key": "r_key", "link_with_cqis": [41], "plan": "short concrete multi-turn task"}',
+        "  ],",
+        '  "diplomacy_moves": [',
+        '    {"target_faction_key": "f_key", "intent": "trade|nap|alliance|peace|prepare_war|declare_war|break_treaty|hold", "plan": "short reason/timing"}',
+        "  ],",
+        '  "region_focus": [',
+        '    {"region_key": "r_key", "priority": "public_order|sanitation|walls_defense|economy|recruit_hub|raise_army|repair", "plan": "short goal"}',
+        "  ],",
+        '  "economy_focus": "1 short rule on treasury, upkeep, stack size (16-20u), or army cap",',
+        '  "avoid": "1 short specific mistake, bad coalition war, or solo piecemeal attack to avoid",',
+        '  "lessons": ["Optional 0-2 permanent strategic rules from recent battles/failures"]',
+        "}",
+    ]
+    user_sections = [
+        *([ruler_block, ""] if ruler_block else []),
+        trigger_line,
+        "",
+        "=== STRATEGIC CAMPAIGN OVERVIEW ===",
+        json.dumps(summary, **_COMPACT_JSON),
+    ]
+    if topology_text:
+        user_sections.extend([
+            "",
+            "=== CAMPAIGN TOPOLOGY (FRONTS, ROUTES & ARMY SPACING) ===",
+            topology_text,
+        ])
+    return "\n".join(sys_sections), "\n".join(user_sections)
+
+
 def plan_strategic_review(
     *,
     agent: str,
@@ -2433,7 +3067,7 @@ def plan_strategic_review(
     terrain_map: Any | None = None,
 ) -> dict[str, Any]:
     """Run a higher-thinking grand strategy review and return parsed multi-turn guidance."""
-    prompt = build_strategic_plan_prompt(
+    sys_prompt, user_prompt = build_strategic_plan_messages(
         personality_prompt,
         memory,
         briefing,
@@ -2442,13 +3076,35 @@ def plan_strategic_review(
         state=state,
         terrain_map=terrain_map,
     )
-    raw_reply = _invoke_agent_text(
-        agent=agent,
-        prompt=prompt,
-        model=model,
-        thinking=thinking,
-        timeout=timeout,
-    )
+    if _supports_standalone_system_prompt(agent, sys_prompt):
+        faction_key = str((briefing.get("our_faction") or {}).get("key") or "default")
+        raw_reply = _invoke_agent_text(
+            agent=agent,
+            prompt=user_prompt,
+            model=model,
+            thinking=thinking,
+            timeout=timeout,
+            system_prompt=sys_prompt,
+            workdir_key=f"{faction_key}_strat",
+        )
+        prompt = user_prompt
+    else:
+        prompt = build_strategic_plan_prompt(
+            personality_prompt,
+            memory,
+            briefing,
+            trigger_reason=trigger_reason,
+            interval=interval,
+            state=state,
+            terrain_map=terrain_map,
+        )
+        raw_reply = _invoke_agent_text(
+            agent=agent,
+            prompt=prompt,
+            model=model,
+            thinking=thinking,
+            timeout=timeout,
+        )
     plan = extract_strategic_plan(raw_reply)
     return {
         "prompt": prompt,

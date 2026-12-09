@@ -53,6 +53,8 @@ from .planner import (
     build_court_followup_prompt,
     build_followup_prompt,
     build_turn_prompt,
+    build_turn_system_prompt,
+    build_turn_user_prompt,
     compact_chat_briefing,
     plan_court_reply,
     plan_strategic_review,
@@ -844,12 +846,11 @@ def speculative_plan_step1(
         prompt_briefing = {**prompt_briefing, "directed_movement": True,
                            "ongoing_marches": list(current_goals(memory.get("_movement_goals") or {}, briefing).values())}
     recipients = set(chat_recipients or ())
-    initial_prompt = build_turn_prompt(
+    turn_system_prompt = build_turn_system_prompt(
         personality,
-        memory,
-        prompt_briefing,
         debug_reasons=debug_reasons,
-        chat_recipients=recipients,
+        directed_movement=directed_movement,
+        split_tactical=bool(prompt_briefing.get("split_tactical_mode")),
     )
     fp = compute_turn_invalidation_fingerprint(
         briefing,
@@ -863,6 +864,24 @@ def speculative_plan_step1(
         steps_budget=steps_budget,
         session_timeout_s=session_timeout_s,
         reuse_context=not (live_chat and eff_ai.agent == "agy" and session_timeout_s is None),
+        system_prompt=turn_system_prompt,
+        workdir_key=faction_key,
+    )
+    initial_prompt = (
+        build_turn_user_prompt(
+            memory,
+            prompt_briefing,
+            debug_reasons=debug_reasons,
+            chat_recipients=recipients,
+        )
+        if getattr(session, "uses_custom_system_prompt", False)
+        else build_turn_prompt(
+            personality,
+            memory,
+            prompt_briefing,
+            debug_reasons=debug_reasons,
+            chat_recipients=recipients,
+        )
     )
     t0 = time.monotonic()
     try:
@@ -3007,6 +3026,33 @@ def run_faction_turn(
         if old_session is not None:
             old_session.close()
 
+    turn_system_prompt = (
+        None
+        if imperial_mode == "council"
+        else build_turn_system_prompt(
+            personality,
+            debug_reasons=debug_reasons,
+            directed_movement=directed_movement,
+            split_tactical=(turn_preparation is not None),
+        )
+    )
+
+    def _prewarmed_usable(sess: Any) -> bool:
+        if sess is None or imperial_mode == "council" or not sess.is_alive:
+            return False
+        is_stale_fn = getattr(sess, "is_stale", None)
+        if callable(is_stale_fn) and is_stale_fn():
+            return False
+        matches_fn = getattr(sess, "matches_config", None)
+        if callable(matches_fn) and not matches_fn(
+            agent=ai_settings.agent,
+            model=ai_settings.model,
+            thinking=ai_settings.thinking,
+            system_prompt=turn_system_prompt,
+        ):
+            return False
+        return True
+
     keep_open = execute and active_sessions is not None
     with contextlib.ExitStack() as stack:
         spec_sess = precomputed_step1.get("session") if isinstance(precomputed_step1, dict) else None
@@ -3019,44 +3065,57 @@ def run_faction_turn(
                 prewarmed_session.close()
             active_turn_session = spec_sess
         else:
-            if prewarmed_session is not None and (
-                imperial_mode == "council" or not prewarmed_session.is_alive
-            ):
+            if prewarmed_session is not None and not _prewarmed_usable(prewarmed_session):
                 prewarmed_session.close()
                 prewarmed_session = None
-            active_turn_session = (
-                prewarmed_session
-                if prewarmed_session is not None
-                else TurnSession(
+            if prewarmed_session is not None:
+                active_turn_session = prewarmed_session
+            else:
+                sess_kwargs: dict[str, Any] = {
                     **asdict(ai_settings),
-                    timeout=timeout,
-                    steps_budget=step_limit,
-                    session_timeout_s=session_timeout_s,
-                    reuse_context=not (live_chat and ai_settings.agent == "agy" and session_timeout_s is None),
-                )
-            )
+                    "timeout": timeout,
+                    "steps_budget": step_limit,
+                    "session_timeout_s": session_timeout_s,
+                    "reuse_context": not (live_chat and ai_settings.agent == "agy" and session_timeout_s is None),
+                }
+                if turn_system_prompt is not None:
+                    sess_kwargs["system_prompt"] = turn_system_prompt
+                    sess_kwargs["workdir_key"] = faction_key
+                active_turn_session = TurnSession(**sess_kwargs)
         session = stack.enter_context(active_turn_session)
         session_kind = "imperial_council" if imperial_mode == "council" else session.session_kind
+        uses_split_system = bool(getattr(session, "uses_custom_system_prompt", False))
         with timing.measure("initial_prompt_build"):
             prompt_briefing = prompt_view(current_briefing)
             map_bytes = len(str(prompt_briefing.get("ascii_map") or "").encode("utf-8"))
-            initial_prompt = (
-                ""
-                if imperial_mode == "council"
-                else build_turn_prompt(
+            if imperial_mode == "council":
+                initial_prompt = ""
+            elif uses_split_system:
+                initial_prompt = build_turn_user_prompt(
+                    memory,
+                    prompt_briefing,
+                    debug_reasons=debug_reasons,
+                    chat_recipients=recipients,
+                )
+            else:
+                initial_prompt = build_turn_prompt(
                     personality,
                     memory,
                     prompt_briefing,
                     debug_reasons=debug_reasons,
                     chat_recipients=recipients,
                 )
-            )
         dump_dir = os.environ.get("ATTILA_PROMPT_DUMP_DIR")
         if dump_dir and initial_prompt:
             try:
                 dp = Path(dump_dir)
                 dp.mkdir(parents=True, exist_ok=True)
-                (dp / f"turn{turn_num}_{faction_key}.txt").write_text(initial_prompt, encoding="utf-8")
+                dump_text = (
+                    f"=== SYSTEM PROMPT ===\n{turn_system_prompt}\n\n=== USER PROMPT ===\n{initial_prompt}"
+                    if (uses_split_system and turn_system_prompt)
+                    else initial_prompt
+                )
+                (dp / f"turn{turn_num}_{faction_key}.txt").write_text(dump_text, encoding="utf-8")
             except OSError:
                 pass
         next_prompt = initial_prompt
@@ -3132,18 +3191,26 @@ def run_faction_turn(
                         ):
                             request_prompt = precomputed_step1["replan_prompt"]
                         if audit is not None:
-                            audit("model_request", step=step, round=_court_round + 1, prompt=request_prompt)
+                            req_extra = (
+                                {"system_prompt": turn_system_prompt}
+                                if (step == 1 and _court_round == 0 and uses_split_system and turn_system_prompt)
+                                else {}
+                            )
+                            audit("model_request", step=step, round=_court_round + 1, prompt=request_prompt, **req_extra)
                         plan_started = time.monotonic()
                         with timing.measure("tactical_model_call", step=step) as model_span:
                             plan = session.plan_prompt(request_prompt)["plan"]
                             usage = getattr(session, "last_usage", None)
                             if isinstance(usage, dict) and usage:
                                 model_span["usage"] = usage
-                        planning.append({
+                        plan_entry: dict[str, Any] = {
                             "seconds": time.monotonic() - plan_started,
                             "prompt_bytes": len(request_prompt.encode("utf-8")),
                             "initial_map_bytes": map_bytes if step == 1 and not exchanges else None,
-                        })
+                        }
+                        if step == 1 and not exchanges and uses_split_system and turn_system_prompt:
+                            plan_entry["system_prompt_bytes"] = len(turn_system_prompt.encode("utf-8"))
+                        planning.append(plan_entry)
                         if audit is not None:
                             audit("model_result", step=step, round=_court_round + 1, source="live",
                                   plan=plan, **planning[-1])

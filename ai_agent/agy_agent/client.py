@@ -143,12 +143,60 @@ def config_flag(name: str) -> bool:
     return bool(getattr(config, name, False))
 
 
-def write_game_agent(folder: str | Path) -> Path:
+def _atomic_write_text(path: Path, text: str) -> None:
+    """Write `text` atomically only when missing or different (safe for Windows shared workdirs)."""
+    try:
+        if path.is_file() and path.read_text(encoding="utf-8") == text:
+            return
+    except OSError:
+        pass
+    path.parent.mkdir(parents=True, exist_ok=True)
+    for attempt in range(4):
+        fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(text)
+            os.replace(tmp_name, path)
+            return
+        except PermissionError:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            try:
+                if path.is_file() and path.read_text(encoding="utf-8") == text:
+                    return
+            except OSError:
+                pass
+            if attempt == 3:
+                raise
+            time.sleep(0.02 * (attempt + 1))
+        except BaseException:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
+
+
+def write_game_agent(folder: str | Path, *, system_prompt: str | None = None) -> Path:
     """Write the `tw_game` custom agent into `<folder>/.agents/agents/`."""
     agents_dir = Path(folder) / ".agents" / "agents"
     agents_dir.mkdir(parents=True, exist_ok=True)
     path = agents_dir / f"{GAME_AGENT_NAME}.md"
-    path.write_text(GAME_AGENT_FILE, encoding="utf-8")
+    body = system_prompt.strip() if isinstance(system_prompt, str) and system_prompt.strip() else GAME_SYSTEM_PROMPT
+    content = (
+        "---\n"
+        f"name: {GAME_AGENT_NAME}\n"
+        "description: Total War ATTILA faction strategy AI (no tools)\n"
+        "tools: []\n"
+        "mainAgent: true\n"
+        "subagent: false\n"
+        "model: inherit\n"
+        "---\n"
+        f"{body}\n"
+    )
+    _atomic_write_text(path, content)
     return path
 
 
@@ -200,9 +248,9 @@ def build_command(
     return cmd
 
 
-def _prepare_workdir(cmd: list[str], folder: str | Path) -> None:
+def _prepare_workdir(cmd: list[str], folder: str | Path, *, system_prompt: str | None = None) -> None:
     if "--agent" in cmd:
-        write_game_agent(folder)
+        write_game_agent(folder, system_prompt=system_prompt)
 
 
 def _extract_result_text(payload: dict[str, Any]) -> str:
@@ -262,6 +310,8 @@ class AgySession:
         timeout: float = 60.0,
         steps_budget: int = 3,
         session_timeout_s: float | None = None,
+        system_prompt: str | None = None,
+        workdir: str | Path | None = None,
     ) -> None:
         if timeout <= 0:
             raise ValueError("timeout must be positive")
@@ -272,6 +322,10 @@ class AgySession:
         self.timeout = float(timeout)
         self.steps_budget = max(1, int(steps_budget))
         self.session_timeout_s = float(session_timeout_s) if session_timeout_s is not None else None
+        self.system_prompt = system_prompt.strip() if isinstance(system_prompt, str) and system_prompt.strip() else None
+        self._external_workdir = str(workdir) if workdir is not None else None
+        self._owns_workdir = False
+        self._used_game_agent: bool | None = None
         self._proc: subprocess.Popen[str] | None = None
         self._lines: queue.Queue[str | None] = queue.Queue()
         self._stderr_chunks: list[str] = []
@@ -281,6 +335,17 @@ class AgySession:
         self._workdir: str | None = None
         self.last_usage: dict[str, int] | None = None
         self.usage_log: list[dict[str, int]] = []
+
+    @property
+    def supports_custom_system_prompt(self) -> bool:
+        if self._used_game_agent is not None:
+            return self._used_game_agent
+        if not config_flag("AGY_GAME_AGENT"):
+            return False
+        try:
+            return _supports(cli_help(find_agy()), "--agent")
+        except OSError:
+            return False
 
     @property
     def is_alive(self) -> bool:
@@ -314,8 +379,15 @@ class AgySession:
             game_agent=config_flag("AGY_GAME_AGENT"),
             json_schema=config_flag("AGY_JSON_SCHEMA"),
         )
-        self._workdir = tempfile.mkdtemp(prefix="tw_agy_")
-        _prepare_workdir(cmd, self._workdir)
+        if self._external_workdir:
+            Path(self._external_workdir).mkdir(parents=True, exist_ok=True)
+            self._workdir = self._external_workdir
+            self._owns_workdir = False
+        else:
+            self._workdir = tempfile.mkdtemp(prefix="tw_agy_")
+            self._owns_workdir = True
+        _prepare_workdir(cmd, self._workdir, system_prompt=self.system_prompt)
+        self._used_game_agent = "--agent" in cmd
         self._proc = subprocess.Popen(
             cmd,
             stdin=subprocess.PIPE,
@@ -434,8 +506,8 @@ class AgySession:
             raise
 
     def close(self, *, kill: bool = False) -> None:
-        proc, workdir = self._proc, self._workdir
-        self._proc, self._workdir = None, None
+        proc, workdir, owns_workdir = self._proc, self._workdir, self._owns_workdir
+        self._proc, self._workdir, self._owns_workdir = None, None, False
         if proc is not None:
             try:
                 if proc.stdin and not proc.stdin.closed:
@@ -453,7 +525,7 @@ class AgySession:
                     proc.wait(timeout=2.0)
                 except (OSError, subprocess.TimeoutExpired):
                     pass
-        if workdir:
+        if workdir and owns_workdir:
             # The folder may still be in use for a moment after a kill; never fail on it.
             shutil.rmtree(workdir, ignore_errors=True)
 
@@ -471,6 +543,8 @@ def send_message(
     thinking: str | None = None,
     timeout: float = 60.0,
     dry_run: bool = False,
+    system_prompt: str | None = None,
+    workdir: str | Path | None = None,
 ) -> str | dict[str, Any]:
     """Send a prompt to the local agy CLI and return the response text."""
     if not isinstance(prompt, str) or not prompt.strip():
@@ -496,8 +570,10 @@ def send_message(
         }
 
     stdin_line = json.dumps({"event": "user", "message": {"content": prompt}}, ensure_ascii=False) + "\n"
-    with tempfile.TemporaryDirectory(prefix="tw_agy_", ignore_cleanup_errors=True) as workdir:
-        _prepare_workdir(cmd, workdir)
+    if workdir is not None:
+        wd_path = Path(workdir)
+        wd_path.mkdir(parents=True, exist_ok=True)
+        _prepare_workdir(cmd, wd_path, system_prompt=system_prompt)
         res = subprocess.run(
             cmd,
             input=stdin_line,
@@ -506,9 +582,23 @@ def send_message(
             capture_output=True,
             timeout=timeout,
             shell=False,
-            cwd=workdir,
+            cwd=str(wd_path),
             **_no_window_kwargs(),
         )
+    else:
+        with tempfile.TemporaryDirectory(prefix="tw_agy_", ignore_cleanup_errors=True) as tmp_workdir:
+            _prepare_workdir(cmd, tmp_workdir, system_prompt=system_prompt)
+            res = subprocess.run(
+                cmd,
+                input=stdin_line,
+                text=True,
+                encoding="utf-8",
+                capture_output=True,
+                timeout=timeout,
+                shell=False,
+                cwd=tmp_workdir,
+                **_no_window_kwargs(),
+            )
     if res.returncode != 0:
         detail = (res.stderr or res.stdout or "").strip()[-300:]
         raise RuntimeError(f"agy failed (exit {res.returncode}): {detail}")

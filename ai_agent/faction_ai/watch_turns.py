@@ -11,7 +11,8 @@ and releases the turn cleanly before re-arming for the next turn.
 from __future__ import annotations
 
 import argparse
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError as FutureTimeoutError
+_PREWARM_EXECUTOR_CLS = ThreadPoolExecutor
 from contextlib import nullcontext
 import ctypes
 from ctypes import wintypes
@@ -79,6 +80,190 @@ ASYNC_ORDER_TYPES = frozenset(
 BATTLE_POPUP_IDS = frozenset({"popup_pre_battle", "popup_battle_results", "autoresolve_panel"})
 ROUTINE_DIPLOMACY_ACTIONS = frozenset({"trade_agreement", "non_aggression_pact", "military_access"})
 DIP_RPC_PIPE_NAME = r"\\.\pipe\tw_attila_dip_rpc"
+MAX_EARLY_PREWARM_FACTIONS = 5
+
+
+def _safe_close_session(sess: Any) -> None:
+    if sess is None:
+        return
+    try:
+        sess.close()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _session_is_usable(sess: Any) -> bool:
+    if sess is None or not getattr(sess, "is_alive", False):
+        return False
+    is_stale_fn = getattr(sess, "is_stale", None)
+    if callable(is_stale_fn) and is_stale_fn():
+        return False
+    return True
+
+
+class _SessionPrewarmPool:
+    """Background pool that pre-boots idle TurnSessions before a faction's hold triggers.
+
+    Keeps slow CLI boot (`agy` ~2-2.5s) and synchronous RPC handshakes (`codex` ~0.3-1.8s)
+    off the turn-hold critical path while guaranteeing zero leaked subprocesses on reload,
+    cancel, popup interruption, or shutdown.
+    """
+
+    def __init__(self, *, max_workers: int = 2) -> None:
+        self._lock = threading.Lock()
+        self._closed = False
+        self._gen = 0
+        self._entries: dict[str, dict[str, Any]] = {}
+        self._pool = _PREWARM_EXECUTOR_CLS(
+            max_workers=max(1, int(max_workers)),
+            thread_name_prefix="watch_prewarm",
+        )
+
+    def active_count(self) -> int:
+        with self._lock:
+            return len(self._entries)
+
+    def _discard_future(self, fut: Future[Any]) -> None:
+        def _cleanup(done_fut: Future[Any]) -> None:
+            if done_fut.cancelled():
+                return
+            try:
+                sess = done_fut.result()
+            except Exception:  # noqa: BLE001
+                return
+            _safe_close_session(sess)
+
+        if not fut.cancel():
+            fut.add_done_callback(_cleanup)
+
+    def schedule(self, faction_key: str, *, key: tuple[Any, ...], factory: Callable[[], Any]) -> None:
+        stale_fut: Future[Any] | None = None
+        try:
+            with self._lock:
+                if self._closed:
+                    return
+                existing = self._entries.get(faction_key)
+                if existing is not None:
+                    prev_fut = existing["fut"]
+                    if existing["key"] == key and not existing["cancelled"]:
+                        if not prev_fut.done():
+                            return
+                        try:
+                            prev_sess = prev_fut.result()
+                        except Exception:  # noqa: BLE001
+                            prev_sess = None
+                        if _session_is_usable(prev_sess):
+                            return
+                    existing["cancelled"] = True
+                    stale_fut = prev_fut
+                    self._entries.pop(faction_key, None)
+
+                self._gen += 1
+                entry: dict[str, Any] = {
+                    "key": key,
+                    "gen": self._gen,
+                    "fut": None,
+                    "claimed": False,
+                    "cancelled": False,
+                }
+
+                def _build(slot: dict[str, Any] = entry) -> Any:
+                    with self._lock:
+                        if self._closed or slot["cancelled"]:
+                            return None
+                    sess: Any = None
+                    try:
+                        sess = factory()
+                        sess.prestart()
+                    except Exception:  # noqa: BLE001
+                        _safe_close_session(sess)
+                        return None
+                    with self._lock:
+                        should_close = (
+                            self._closed
+                            or slot["cancelled"]
+                            or (not slot["claimed"] and self._entries.get(faction_key) is not slot)
+                        )
+                    if should_close:
+                        _safe_close_session(sess)
+                        return None
+                    return sess
+
+                try:
+                    fut = self._pool.submit(_build)
+                except RuntimeError:
+                    return
+                entry["fut"] = fut
+                self._entries[faction_key] = entry
+        finally:
+            if stale_fut is not None:
+                self._discard_future(stale_fut)
+
+    def wait_started(self, faction_key: str, *, timeout_s: float = 0.25) -> None:
+        with self._lock:
+            entry = self._entries.get(faction_key)
+        if entry is None:
+            return
+        fut = entry["fut"]
+        if fut.done():
+            return
+        try:
+            fut.result(timeout=max(0.0, float(timeout_s)))
+        except Exception:  # noqa: BLE001
+            pass
+
+    def take(self, faction_key: str, *, wait_s: float = 10.0) -> Any | None:
+        with self._lock:
+            entry = self._entries.pop(faction_key, None)
+            if entry is None or entry["cancelled"]:
+                return None
+            # Mark claimed before waiting so an in-flight _build() hands the live session to us
+            # instead of treating the popped slot as superseded and closing it.
+            entry["claimed"] = True
+            fut = entry["fut"]
+        try:
+            sess = fut.result(timeout=max(0.0, float(wait_s)))
+        except FutureTimeoutError:
+            with self._lock:
+                entry["cancelled"] = True
+            self._discard_future(fut)
+            return None
+        except Exception:  # noqa: BLE001
+            return None
+        with self._lock:
+            closed_now = self._closed
+        if closed_now or not _session_is_usable(sess):
+            _safe_close_session(sess)
+            return None
+        return sess
+
+    def close_faction(self, faction_key: str) -> None:
+        with self._lock:
+            entry = self._entries.pop(faction_key, None)
+            if entry is not None:
+                entry["cancelled"] = True
+        if entry is not None:
+            self._discard_future(entry["fut"])
+
+    def close_all(self) -> None:
+        with self._lock:
+            items = list(self._entries.values())
+            self._entries.clear()
+            for entry in items:
+                entry["cancelled"] = True
+        for entry in items:
+            self._discard_future(entry["fut"])
+
+    def shutdown(self) -> None:
+        with self._lock:
+            self._closed = True
+            items = list(self._entries.values())
+            self._entries.clear()
+            for entry in items:
+                entry["cancelled"] = True
+        for entry in items:
+            self._discard_future(entry["fut"])
+        self._pool.shutdown(wait=False)
 
 
 def _extract_planned_war_targets(
@@ -1608,6 +1793,123 @@ def watch_turns(
     court_locks: dict[str, threading.Lock] = {}
     turn_contexts: dict[str, dict[str, Any]] = {}
     session_timeout_s = max(timeout * max_steps, 1800.0)
+    prewarm_pool = _SessionPrewarmPool(max_workers=2)
+    distinct_ollama_models = {ai.model for ai in ai_settings.values() if ai.agent == "ollama"}
+    if config.WAR_MODEL and any(ai.agent == "ollama" and fk not in config.FACTION_AI for fk, ai in ai_settings.items()):
+        distinct_ollama_models.add(config.WAR_MODEL)
+
+    def _faction_known_at_war(fkey: str) -> bool:
+        ctx = turn_contexts.get(fkey)
+        if isinstance(ctx, dict):
+            return bool(((ctx.get("briefing") or {}).get("our_faction") or {}).get("at_war_with"))
+        if state_file.is_file():
+            try:
+                raw_st = json.loads(state_file.read_text(encoding="utf-8"))
+                for fac in raw_st.get("factions") or []:
+                    if isinstance(fac, dict) and fac.get("key") == fkey:
+                        return bool(fac.get("at_war_with"))
+            except (OSError, ValueError):
+                pass
+        return False
+
+    def _effective_prewarm_ai(fkey: str) -> config.AISettings:
+        fai = ai_settings[fkey]
+        if (
+            fkey not in config.FACTION_AI
+            and (config.WAR_MODEL is not None or config.WAR_THINKING is not None)
+            and _faction_known_at_war(fkey)
+        ):
+            return _resolve_ai_override(
+                fai,
+                model_override=config.WAR_MODEL,
+                thinking_override=config.WAR_THINKING,
+                only_when_matching=defaults,
+            )
+        return fai
+
+    def _detect_campaign_folder(fkey: str) -> str:
+        ctx = turn_contexts.get(fkey)
+        if isinstance(ctx, dict):
+            cname = (ctx.get("briefing") or {}).get("campaign_name")
+            if isinstance(cname, str) and cname.strip():
+                return cname.strip()
+        if state_file.is_file():
+            try:
+                raw_st = json.loads(state_file.read_text(encoding="utf-8"))
+                cname = raw_st.get("campaign_name")
+                if isinstance(cname, str) and cname.strip():
+                    return cname.strip()
+            except (OSError, ValueError):
+                pass
+        return "main_attila"
+
+    def _can_prewarm_faction(fkey: str, *, early: bool = False) -> bool:
+        if run_turn_fn is not run_faction_turn:
+            return False
+        fai = ai_settings.get(fkey)
+        if fai is None or fai.agent not in config.AGENTS:
+            return False
+        if early and fai.agent == "ollama" and len(distinct_ollama_models) > 1:
+            return False  # Never thrash GPU VRAM by loading multiple distinct local models ahead of time.
+        eff_mode = imperial_mode or config.IMPERIAL_MODE_BY_FACTION.get(fkey, config.IMPERIAL_MODE)
+        if config.IMPERIAL_SCALING_ENABLED and eff_mode == "council":
+            return False
+        if turn_planning != "split_turn" and fkey in spec_futures:
+            return False
+        return callable(getattr(_rt_mod.TurnSession, "prestart", None))
+
+    def _schedule_prewarm(fkey: str, *, early: bool = False) -> None:
+        if not _can_prewarm_faction(fkey, early=early):
+            return
+        fai = _effective_prewarm_ai(fkey)
+        pfile, _mpath = profiles[fkey]
+        split_tactical = turn_planning == "split_turn" and fkey in spec_futures
+        sys_prompt: str | None = None
+        try:
+            pers_text = _rt_mod._load_personality_text(
+                pfile,
+                fkey,
+                include_faction_lore=include_faction_lore,
+                game_root=game_root,
+                campaign_folder=_detect_campaign_folder(fkey),
+            )
+            sys_prompt = _rt_mod.build_turn_system_prompt(
+                pers_text,
+                debug_reasons=debug_reasons,
+                directed_movement=directed_movement,
+                split_tactical=split_tactical,
+            )
+        except Exception:  # noqa: BLE001
+            sys_prompt = None
+
+        key = (fai.agent, fai.model, fai.thinking, sys_prompt, fkey)
+
+        def _make_session() -> Any:
+            kwargs: dict[str, Any] = {
+                **asdict(fai),
+                "timeout": timeout,
+                "steps_budget": max_steps,
+                "session_timeout_s": session_timeout_s,
+                "reuse_context": True,
+            }
+            if sys_prompt is not None:
+                kwargs["system_prompt"] = sys_prompt
+                kwargs["workdir_key"] = fkey
+            return _rt_mod.TurnSession(**kwargs)
+
+        prewarm_pool.schedule(fkey, key=key, factory=_make_session)
+
+    def _prewarm_eligible_factions() -> None:
+        if run_turn_fn is not run_faction_turn:
+            return
+        # When peer fan-out (`spec_pool`) is active, avoid pre-booting peers that speculative Step 1
+        # will replace or that split_turn will re-key once peer preparation launches.
+        if spec_pool is not None:
+            targets = list(profiles)[:1]
+        else:
+            targets = list(profiles)[:MAX_EARLY_PREWARM_FACTIONS]
+        for fk in targets:
+            _schedule_prewarm(fk, early=True)
     chat_proc: subprocess.Popen[str] | None = None
     rpc_lock = threading.Lock()
     strat_lock = threading.Lock()
@@ -2057,6 +2359,8 @@ def watch_turns(
                     emit("hold_armed", faction_key=key, turn=min_turns[key], command_id=pending[key])
                     _log(f"Armed FactionTurnStart hold for {key} (min_turn={min_turns[key]}, id={pending[key]}).")
 
+                _prewarm_eligible_factions()
+
                 hold_kw: dict[str, Any] = {
                     "poll_interval_s": min(poll_interval_s, 0.05) if (probe_fn is None and use_bundle_pipeline) else poll_interval_s,
                     "check_running": check_running,
@@ -2119,6 +2423,7 @@ def watch_turns(
                         if chat_dir is not None:
                             diplomatic_chat.prune_future_turns(chat_dir, reloaded_turn)
                         _cancel_speculative()
+                        prewarm_pool.close_all()
                         if lock_native_diplomacy:
                             try:
                                 _apply_native_diplomacy_locks()
@@ -2168,30 +2473,12 @@ def watch_turns(
                 )
 
                 faction_ai_pre = ai_settings[faction_key]
-                eff_mode_pre = imperial_mode or config.IMPERIAL_MODE_BY_FACTION.get(faction_key, config.IMPERIAL_MODE)
-                if (
-                    run_turn_fn is run_faction_turn
-                    and faction_ai_pre.agent in config.AGENTS
-                    and (turn_planning == "split_turn" or faction_key not in spec_futures)
-                    and not (config.IMPERIAL_SCALING_ENABLED and eff_mode_pre == "council")
-                    and callable(getattr(_rt_mod.TurnSession, "prestart", None))
-                ):
-                    try:
-                        prewarm_sess = _rt_mod.TurnSession(
-                            **asdict(faction_ai_pre),
-                            timeout=timeout,
-                            steps_budget=max_steps,
-                            session_timeout_s=session_timeout_s,
-                            reuse_context=True,
-                        )
-                        prewarm_sess.prestart()
-                    except Exception:  # noqa: BLE001
-                        if prewarm_sess is not None:
-                            try:
-                                prewarm_sess.close()
-                            except Exception:  # noqa: BLE001
-                                pass
-                            prewarm_sess = None
+                if _can_prewarm_faction(faction_key, early=False):
+                    _schedule_prewarm(faction_key, early=False)
+                    # For non-blocking Popen CLIs (agy/claude/ollama), let the quick spawn finish before
+                    # wait_phase_fn; for codex, let synchronous RPC handshake overlap with wait_phase_fn.
+                    if faction_ai_pre.agent != "codex":
+                        prewarm_pool.wait_started(faction_key, timeout_s=0.25)
 
                 phase_kw: dict[str, Any] = {
                     "probe_fn": probe_fn,
@@ -2349,9 +2636,12 @@ def watch_turns(
                                         timeout=min(timeout, 30.0),
                                     )
                                     spec_futures[pkey] = (held_turn_num, fut, ep_snap)
+                                    if prewarm_pool.active_count() < MAX_EARLY_PREWARM_FACTIONS:
+                                        _schedule_prewarm(pkey, early=True)
                                     launched_peers.append(pkey)
                                     audit_turn("split_planning_launched", target_faction=pkey, **asdict(ai_settings[pkey]))
                                     continue
+                                prewarm_pool.close_faction(pkey)
                                 fut = spec_pool.submit(
                                     _rt_mod.speculative_plan_step1,
                                     faction_key=pkey,
@@ -2735,6 +3025,8 @@ def watch_turns(
                                 raise RuntimeError("Timed out verifying the held faction after early diplomacy.") from None
                             return None
 
+                    if prewarm_sess is None and _can_prewarm_faction(faction_key, early=False):
+                        prewarm_sess = prewarm_pool.take(faction_key, wait_s=min(10.0, float(timeout)))
                     with rpc_lock:
                         for ck in profiles:
                             if ck not in court_locks:
@@ -3335,6 +3627,7 @@ def watch_turns(
                     _log(f"WARNING: could not cancel pending faction holds: {exc}")
 
         _cancel_speculative()
+        prewarm_pool.shutdown()
         if spec_pool is not None:
             spec_pool.shutdown(wait=False)
         for worker in inflight_strategic.values():
