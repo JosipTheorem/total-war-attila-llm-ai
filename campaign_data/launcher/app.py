@@ -2986,7 +2986,8 @@ class Launcher:
                     raise ValueError("Select a Save game before launching Attila (or open Attila and use Attach).")
                 if name == "install" and not messagebox.askokcancel(
                     "Install bridge",
-                    f"Install the project reader, writer and writer DLL for {resolved.campaign_folder} under\n"
+                    f"Install/sync the reader, writer and writer DLL for all detected campaigns "
+                    f"(vanilla, DLCs, and active mods) under\n"
                     f"{resolved.game_root}? Attila must be closed.", parent=self.advanced or self.root,
                 ):
                     return

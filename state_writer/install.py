@@ -8,6 +8,7 @@ import json
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 from pathlib import Path
@@ -38,6 +39,20 @@ LUA_SOURCE = STATE_WRITER_ROOT / "scripting.lua"
 READER_LUA_SOURCE = BUNDLE_ROOT / "state_reader" / "scripting.lua"
 DLL_SOURCE = STATE_WRITER_ROOT / "native" / "build" / "state_writer.dll"
 _TWASE_CAMPAIGN_RE = re.compile(r"\(folder field:\s*campaigns/([A-Za-z0-9_.-]+)\)")
+_VALID_CAMPAIGN_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+_SCRIPT_WORK_DIR_RE = re.compile(
+    r'^\s*add_working_directory\s+(?:"([^"]+)"|([^\s;#]+))\s*;?\s*(?:(?:#|--|//).*)?$',
+    re.IGNORECASE,
+)
+_SCRIPT_MOD_RE = re.compile(
+    r'^\s*mod\s+(?:"([^"]+)"|([^\s;#]+))\s*;?\s*(?:(?:#|--|//).*)?$',
+    re.IGNORECASE,
+)
+_VANILLA_CAMPAIGNS = frozenset({"main_attila", "bel_attila", "cha_attila", "pro_attila"})
+_PACK_CAMPAIGN_CACHE: dict[tuple[str, int, int], tuple[str, ...]] = {}
+_MAX_PACK_INDEX_BYTES = 64 * 1024 * 1024
+_MAX_PACK_FILES = 500_000
+_UNSET: Any = object()
 
 
 def file_sha256(path: Path) -> str:
@@ -74,6 +89,203 @@ def is_attila_running() -> bool:
         return False
 
 
+def _read_text_auto_encoding(path: Path) -> str:
+    """Read Attila script files that may be UTF-8, UTF-8-SIG, or UTF-16LE/BE."""
+    raw = path.read_bytes()
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return raw.decode("utf-16", errors="replace")
+    if len(raw) >= 4 and len(raw) % 2 == 0 and raw[1:64:2].count(0) > len(raw[1:64:2]) // 2:
+        return raw.decode("utf-16-le", errors="replace")
+    return raw.decode("utf-8-sig", errors="replace")
+
+
+def _is_movie_pack(pack_path: Path) -> bool:
+    """Return True if pack_path is a Total War Movie-type .pack (auto-loaded from data/)."""
+    try:
+        with pack_path.open("rb") as fh:
+            hdr = fh.read(8)
+        if len(hdr) < 8 or hdr[:4] not in (b"PFH4", b"PFH5"):
+            return False
+        flags = struct.unpack("<I", hdr[4:8])[0]
+        return (flags & 0x7) == 4
+    except (OSError, struct.error):
+        return False
+
+
+def _scan_pack_for_campaigns(pack_path: Path) -> tuple[str, ...]:
+    """Read only the PFH4/PFH5 header+index of a .pack to find campaign folder names."""
+    try:
+        st = pack_path.stat()
+    except OSError:
+        return ()
+    cache_key = (str(pack_path), st.st_mtime_ns, st.st_size)
+    cached = _PACK_CAMPAIGN_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+    found: set[str] = set()
+    try:
+        with pack_path.open("rb") as fh:
+            magic = fh.read(4)
+            if magic not in (b"PFH4", b"PFH5"):
+                return ()
+            hdr = fh.read(24)
+            if len(hdr) < 24:
+                return ()
+            flags, _dep_cnt, dep_size, file_cnt, idx_size, _ts = struct.unpack("<6I", hdr)
+            if (
+                bool(flags & 0x80)  # encrypted index
+                or dep_size > _MAX_PACK_INDEX_BYTES
+                or idx_size == 0
+                or idx_size > _MAX_PACK_INDEX_BYTES
+                or file_cnt > _MAX_PACK_FILES
+            ):
+                return ()
+            # Extended header (0x100) adds 20 bytes between the 28-byte header and dependency table.
+            ext_hdr = 20 if (flags & 0x100) else 0
+            fh.seek(28 + ext_hdr + dep_size)
+            idx = fh.read(idx_size)
+            if len(idx) < idx_size:
+                return ()
+            pos = 0
+            # Real PFH4/PFH5 bitmask: 0x40 = HAS_INDEX_WITH_TIMESTAMPS (4 bytes),
+            # PFH5 also adds a 1-byte is_compressed flag immediately before each NUL-terminated path.
+            has_ts = bool(flags & 0x40)
+            entry_prefix = 4 + (4 if has_ts else 0) + (1 if magic == b"PFH5" else 0)
+            for _ in range(file_cnt):
+                if pos + entry_prefix > idx_size:
+                    break
+                pos += entry_prefix
+                nul = idx.find(b"\x00", pos)
+                if nul == -1:
+                    break
+                entry = idx[pos:nul].decode("utf-8", errors="replace").replace("\\", "/")
+                pos = nul + 1
+                low = entry.lower()
+                if not low.startswith("campaigns/"):
+                    continue
+                parts = low.split("/")
+                if len(parts) < 3:
+                    continue
+                camp = parts[1]
+                if not _VALID_CAMPAIGN_RE.fullmatch(camp):
+                    continue
+                is_campaign_file = (
+                    (len(parts) == 3 and parts[2] in ("scripting.lua", "startpos.esf"))
+                    or (len(parts) >= 4 and parts[2] == "mods" and parts[-1].endswith(".lua"))
+                )
+                if is_campaign_file:
+                    found.add(camp)
+    except (OSError, struct.error):
+        return ()
+    result = tuple(sorted(found))
+    if len(_PACK_CAMPAIGN_CACHE) >= 256:
+        _PACK_CAMPAIGN_CACHE.clear()
+    _PACK_CAMPAIGN_CACHE[cache_key] = result
+    return result
+
+
+def _default_user_script_path() -> Path | None:
+    appdata = os.environ.get("APPDATA", "").strip()
+    if not appdata:
+        return None
+    cand = Path(appdata) / "The Creative Assembly" / "Attila" / "scripts" / "user.script.txt"
+    return cand if cand.is_file() else None
+
+
+def _parse_script_mod_packs(script_path: Path, game_root: Path) -> list[Path]:
+    """Resolve active .pack paths listed in used_mods.txt or user.script.txt."""
+    if not script_path.is_file():
+        return []
+    try:
+        text = _read_text_auto_encoding(script_path)
+    except OSError:
+        return []
+    working_dirs: list[Path] = []
+    mod_names: list[str] = []
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith(("#", "--", "//")):
+            continue
+        m_dir = _SCRIPT_WORK_DIR_RE.match(line)
+        if m_dir:
+            raw_dir = Path((m_dir.group(1) or m_dir.group(2) or "").strip())
+            resolved_dir = raw_dir if raw_dir.is_absolute() else (game_root / raw_dir)
+            working_dirs.append(resolved_dir)
+            continue
+        m_mod = _SCRIPT_MOD_RE.match(line)
+        if m_mod:
+            mod_names.append((m_mod.group(1) or m_mod.group(2) or "").strip())
+    search_dirs = [game_root / "data", *working_dirs]
+    packs: list[Path] = []
+    seen: set[str] = set()
+    for mod_name in mod_names:
+        candidates = [folder / mod_name for folder in search_dirs]
+        if mod_name.lower().startswith(("data/", "data\\")):
+            candidates.append(game_root / mod_name)
+        for cand in candidates:
+            if cand.is_file():
+                key = str(cand.resolve()).casefold()
+                if key not in seen:
+                    seen.add(key)
+                    packs.append(cand)
+                break
+    return packs
+
+
+def discover_pack_campaigns(
+    game_root: Path,
+    *,
+    active_only: bool = False,
+    user_script_path: Path | None = _UNSET,
+) -> list[str]:
+    """Discover campaign folder names from active mod packs (and optionally all data/*.pack files)."""
+    packs: list[Path] = []
+    seen: set[str] = set()
+
+    def _add_pack(p: Path) -> None:
+        try:
+            key = str(p.resolve()).casefold()
+        except OSError:
+            key = str(p).casefold()
+        if key not in seen and p.is_file():
+            seen.add(key)
+            packs.append(p)
+
+    for p in _parse_script_mod_packs(game_root / "used_mods.txt", game_root):
+        _add_pack(p)
+
+    # Attila always reads %APPDATA%\The Creative Assembly\Attila\scripts\user.script.txt
+    # regardless of where Attila.exe is installed; pass user_script_path=None to skip in isolated tests.
+    u_script = _default_user_script_path() if user_script_path is _UNSET else user_script_path
+    if u_script is not None:
+        for p in _parse_script_mod_packs(u_script, game_root):
+            _add_pack(p)
+
+    data_dir = game_root / "data"
+    if data_dir.is_dir():
+        try:
+            for p in sorted(data_dir.glob("*.pack")):
+                # Movie-type packs (flags & 7 == 4) in data/ are auto-loaded by Attila unconditionally.
+                if not active_only or _is_movie_pack(p):
+                    _add_pack(p)
+        except OSError:
+            pass
+
+    campaigns: set[str] = set()
+    for pack in packs:
+        campaigns.update(_scan_pack_for_campaigns(pack))
+    return sorted(campaigns)
+
+
+def discover_active_mod_campaigns(
+    game_root: Path,
+    *,
+    user_script_path: Path | None = _UNSET,
+) -> list[str]:
+    """Return campaign folder names defined by currently active mods (including Movie packs)."""
+    return discover_pack_campaigns(game_root, active_only=True, user_script_path=user_script_path)
+
+
 def discover_twase_log_campaigns(game_root: Path) -> list[str]:
     """Scan TWASE runtime logs inside game_root for mod-defined campaign folders (e.g. main_attila_map)."""
     logs_dir = game_root / "TWASE" / "logs"
@@ -87,7 +299,7 @@ def discover_twase_log_campaigns(game_root: Path) -> list[str]:
             continue
         for match in _TWASE_CAMPAIGN_RE.finditer(text):
             camp = match.group(1).strip()
-            if camp and "/" not in camp and "\\" not in camp and camp not in (".", ".."):
+            if _VALID_CAMPAIGN_RE.fullmatch(camp):
                 found.add(camp)
     return sorted(found)
 
@@ -97,26 +309,40 @@ def discover_campaigns(
     requested: list[str] | None = None,
     *,
     discover_logs: bool = False,
+    discover_packs: bool = False,
     create_missing: bool = False,
 ) -> list[str]:
     campaigns_dir = game_root / "data" / "campaigns"
-    found_set: set[str] = (
-        {p.name for p in campaigns_dir.iterdir() if p.is_dir()}
-        if campaigns_dir.is_dir()
-        else set()
-    )
+    # Map casefolded name -> preferred casing (on-disk folders take precedence over pack/log names).
+    by_fold: dict[str, str] = {}
+    if campaigns_dir.is_dir():
+        for p in sorted(campaigns_dir.iterdir()):
+            if p.is_dir():
+                by_fold[p.name.casefold()] = p.name
     if discover_logs:
-        found_set.update(discover_twase_log_campaigns(game_root))
-    found = sorted(found_set)
+        for camp in discover_twase_log_campaigns(game_root):
+            by_fold.setdefault(camp.casefold(), camp)
+    if discover_packs:
+        for camp in discover_pack_campaigns(game_root, active_only=False):
+            by_fold.setdefault(camp.casefold(), camp)
+    found = sorted(by_fold.values())
     if not requested:
         return found
     for camp in requested:
         if any(sep in camp for sep in ("/", "\\")) or camp in (".", ".."):
             raise ValueError(f"Unsafe campaign folder name: {camp!r}")
-    missing = [c for c in requested if c not in found]
+    missing = [c for c in requested if c.casefold() not in by_fold]
     if missing and not create_missing:
         raise ValueError(f"Unknown campaign folder(s): {missing} (found: {found})")
-    return requested
+    # Deduplicate requested preserving order & on-disk casing when present.
+    out: list[str] = []
+    seen_req: set[str] = set()
+    for camp in requested:
+        fold = camp.casefold()
+        if fold not in seen_req:
+            seen_req.add(fold)
+            out.append(by_fold.get(fold, camp))
+    return out
 
 
 def inspect_environment(game_root: Path) -> dict[str, object]:
@@ -206,9 +432,11 @@ def plan_install(
     check_running: bool = True,
     *,
     discover_logs: bool = False,
+    discover_packs: bool = False,
     create_missing: bool = False,
     with_state_reader: bool = False,
     reader_lua_src: Path = READER_LUA_SOURCE,
+    optional_campaigns: set[str] | None = None,
 ) -> dict[str, object]:
     """Build and validate an additive installation plan without mutating files."""
     if not game_root.is_dir():
@@ -239,20 +467,34 @@ def plan_install(
         game_root,
         campaigns,
         discover_logs=discover_logs,
+        discover_packs=discover_packs,
         create_missing=create_missing,
     )
     if not camp_list:
         raise RuntimeError(f"No campaign folders found under {game_root / 'data' / 'campaigns'}")
 
+    optional_fold = {c.casefold() for c in (optional_campaigns or ())}
     copies: list[dict[str, str]] = []
+    skipped_foreign: list[str] = []
     for camp in camp_list:
+        is_optional = camp.casefold() in optional_fold
         dst_lua = game_root / "data" / "campaigns" / camp / "mods" / "state_writer" / "scripting.lua"
-        _check_safe_destination(dst_lua, ".lua", OWNERSHIP_MARKER)
-        copies.append({"kind": "lua_mod", "campaign": camp, "src": str(lua_src), "dst": str(dst_lua)})
+        try:
+            _check_safe_destination(dst_lua, ".lua", OWNERSHIP_MARKER)
+            copies.append({"kind": "lua_mod", "campaign": camp, "src": str(lua_src), "dst": str(dst_lua)})
+        except RuntimeError:
+            if not is_optional:
+                raise
+            skipped_foreign.append(str(dst_lua))
         if with_state_reader:
             dst_reader = game_root / "data" / "campaigns" / camp / "mods" / "state_reader" / "scripting.lua"
-            _check_safe_destination(dst_reader, ".lua", READER_OWNERSHIP_MARKER)
-            copies.append({"kind": "reader_lua_mod", "campaign": camp, "src": str(reader_lua_src), "dst": str(dst_reader)})
+            try:
+                _check_safe_destination(dst_reader, ".lua", READER_OWNERSHIP_MARKER)
+                copies.append({"kind": "reader_lua_mod", "campaign": camp, "src": str(reader_lua_src), "dst": str(dst_reader)})
+            except RuntimeError:
+                if not is_optional:
+                    raise
+                skipped_foreign.append(str(dst_reader))
 
     dst_dll = game_root / "state_writer.dll"
     copies.append({"kind": "native_dll", "src": str(dll_src), "dst": str(dst_dll)})
@@ -274,6 +516,7 @@ def plan_install(
         "environment": env,
         "dll_pe": pe_info,
         "planned_copies": copies,
+        "skipped_foreign": skipped_foreign,
         "warnings": warnings,
     }
 
@@ -379,6 +622,82 @@ def install_twase(
     return {"installed_files": installed, "bundle_dir": str(src_root)}
 
 
+def _extract_lua_dir_var(text: str, var_name: str) -> str | None:
+    pattern = re.compile(rf'^local {re.escape(var_name)} = ("(?:[^"\\]|\\.)*")', re.MULTILINE)
+    m = pattern.search(text)
+    if not m:
+        return None
+    try:
+        val = json.loads(m.group(1))
+        return val if isinstance(val, str) else None
+    except ValueError:
+        return m.group(1).strip('"')
+
+
+def _norm_ipc_path(path_str: str) -> str:
+    p = Path(path_str)
+    if p.is_absolute():
+        try:
+            p = p.resolve()
+        except OSError:
+            p = Path(os.path.normpath(str(p)))
+    norm = p.as_posix().rstrip("/")
+    return norm.casefold() if os.name == "nt" else norm
+
+
+def inspect_campaign_bridge(
+    game_root: Path,
+    campaigns: list[str],
+    *,
+    repo_root: Path | None = None,
+) -> dict[str, Any]:
+    """Verify state_reader & state_writer scripts exist AND point to this app's IPC directory."""
+    data_base = app_paths.data_root() if repo_root is None else repo_root
+    expected_reader = _norm_ipc_path(str((data_base / "state_reader").resolve()))
+    expected_writer = _norm_ipc_path(str((data_base / "state_writer").resolve()))
+
+    issues: list[str] = []
+    checked: list[str] = []
+    seen: set[str] = set()
+    for camp in campaigns:
+        fold = camp.casefold()
+        if not camp or fold in seen:
+            continue
+        seen.add(fold)
+        checked.append(camp)
+        camp_issues: list[str] = []
+        for mod_name, marker, var_name, expected in (
+            ("state_reader", READER_OWNERSHIP_MARKER, "DEFAULT_DIR", expected_reader),
+            ("state_writer", OWNERSHIP_MARKER, "DEFAULT_BASE_DIR", expected_writer),
+        ):
+            script_path = game_root / "data" / "campaigns" / camp / "mods" / mod_name / "scripting.lua"
+            if not script_path.is_file():
+                camp_issues.append(f"{mod_name} missing")
+                continue
+            try:
+                content = script_path.read_text(encoding="utf-8", errors="ignore")
+            except OSError:
+                camp_issues.append(f"{mod_name} unreadable")
+                continue
+            if marker not in content:
+                camp_issues.append(f"{mod_name} foreign/outdated")
+                continue
+            embedded = _extract_lua_dir_var(content, var_name)
+            if embedded is None or _norm_ipc_path(embedded) != expected:
+                camp_issues.append(f"{mod_name} path mismatch")
+        if camp_issues:
+            issues.append(f"{camp} ({', '.join(camp_issues)})")
+
+    ok = bool(checked) and not issues
+    if ok:
+        detail = ", ".join(checked)
+    elif not checked:
+        detail = "No campaigns configured"
+    else:
+        detail = "Needs install/sync: " + "; ".join(issues)
+    return {"ok": ok, "campaigns": checked, "issues": issues, "detail": detail}
+
+
 def render_lua_source(src: Path, kind: str, repo_root: Path | None = None) -> str:
     """Render an additive Lua mod script with this workspace's writable IPC path."""
     text = src.read_text(encoding="utf-8")
@@ -465,19 +784,23 @@ def uninstall(
 ) -> dict[str, object]:
     camp_list = discover_campaigns(game_root, campaigns, discover_logs=discover_logs)
     targets: list[Path] = []
+    skipped_foreign: list[str] = []
     for camp in camp_list:
         writer_lua = game_root / "data" / "campaigns" / camp / "mods" / "state_writer" / "scripting.lua"
         if writer_lua.is_file():
             content = writer_lua.read_text(encoding="utf-8", errors="ignore")
-            if OWNERSHIP_MARKER not in content:
-                raise RuntimeError(f"Refusing to remove foreign file: {writer_lua}")
-            targets.append(writer_lua)
+            if OWNERSHIP_MARKER in content:
+                targets.append(writer_lua)
+            else:
+                skipped_foreign.append(str(writer_lua))
         reader_lua = game_root / "data" / "campaigns" / camp / "mods" / "state_reader" / "scripting.lua"
         if reader_lua.is_file():
             content = reader_lua.read_text(encoding="utf-8", errors="ignore")
             # Only remove state_reader if it carries our ownership marker; preserve third-party readers.
             if READER_OWNERSHIP_MARKER in content:
                 targets.append(reader_lua)
+            else:
+                skipped_foreign.append(str(reader_lua))
     dll_path = game_root / "state_writer.dll"
     if dll_path.is_file():
         targets.append(dll_path)
@@ -489,12 +812,19 @@ def uninstall(
         for t in targets:
             t.unlink()
             removed.append(str(t))
-            if t.name == "scripting.lua" and t.parent.name in ("state_writer", "state_reader"):
+            if t.name == "scripting.lua" and t.parent.name.casefold() in ("state_writer", "state_reader"):
                 try:
                     t.parent.rmdir()
                     mods_dir = t.parent.parent
-                    if mods_dir.name == "mods":
+                    if mods_dir.name.casefold() == "mods":
                         mods_dir.rmdir()
+                        camp_dir = mods_dir.parent
+                        if (
+                            camp_dir.parent.name.casefold() == "campaigns"
+                            and camp_dir.name.casefold() not in _VANILLA_CAMPAIGNS
+                            and not camp_dir.is_symlink()
+                        ):
+                            camp_dir.rmdir()
                 except OSError:
                     pass
 
@@ -502,6 +832,7 @@ def uninstall(
         "mode": "dry_run_uninstall" if dry_run else "uninstalled",
         "targets": [str(t) for t in targets],
         "removed": removed,
+        "skipped_foreign": skipped_foreign,
     }
 
 
@@ -585,7 +916,8 @@ def main() -> int:
         args.game_root,
         args.campaigns,
         discover_logs=args.discover_logs,
-        create_missing=args.create_campaigns,
+        discover_packs=args.campaigns is None,
+        create_missing=args.create_campaigns or args.campaigns is None,
         with_state_reader=args.with_state_reader,
     )
     if args.install and not args.dry_run:

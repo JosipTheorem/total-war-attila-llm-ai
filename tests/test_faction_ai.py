@@ -6192,6 +6192,147 @@ class TestCompassInitiativeAndPrewarm(unittest.TestCase):
             self.assertEqual(res["status"], "completed")
             self.assertEqual(res["turns_handled"], 3)
 
+    def test_watch_turns_mid_ai_turn_manual_battle_rearms_peers_locks_and_skips_force_end_turn(self) -> None:
+        # Multi-faction: Faction A attacks human during A's turn -> human fights a manual 3D battle
+        # -> campaign Lua VM restarts (lua_session_id changes from sid-1 to sid-2) and turn advances
+        # to player turn. Watcher must re-apply diplomacy locks, re-arm peer B's wiped hold, and
+        # NOT issue force_end_turn on the player's turn.
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            p1, p2 = td_path / "p1.txt", td_path / "p2.txt"
+            m1, m2 = td_path / "m1.json", td_path / "m2.json"
+            s1 = td_path / "state.json"
+            res_path = td_path / "result.json"
+            p1.write_text("One", encoding="utf-8")
+            p2.write_text("Two", encoding="utf-8")
+            s1.write_text(json.dumps(_sample_state()), encoding="utf-8")
+
+            armed_calls: list[tuple[str, int | None, str]] = []
+            lock_calls: list[str] = []
+            release_force_flags: list[bool] = []
+            probe_seq = iter([
+                # Init probe
+                {"turn_number": 1, "is_player_turn": True, "blocking_ui": [], "lua_session_id": "sid-1", "pending_command_ids": []},
+                # final_settle_and_popups sees active battle popup
+                {"turn_number": 1, "is_player_turn": False, "active_faction": "mk_fact_scotland", "blocking_ui": [{"id": "popup_pre_battle"}], "pending_battle": {"is_active": True}, "lua_session_id": "sid-1"},
+                # After human finishes manual 3D battle: Lua VM restarted (sid-2) and turn already returned to player!
+                {"turn_number": 2, "is_player_turn": True, "active_faction": "mk_fact_england", "blocking_ui": [], "pending_battle": {"is_active": False}, "lua_session_id": "sid-2", "pending_command_ids": []},
+            ])
+
+            def fake_arm(fk, min_turn=1, **_kw):
+                cid = f"h-{fk}-{len(armed_calls) + 1}"
+                armed_calls.append((fk, min_turn, cid))
+                return {"command_id": cid}, {}
+
+            def fake_release(_fk, *, force_end_turn=False, **_kw):
+                release_force_flags.append(bool(force_end_turn))
+                return {"status": "released"}
+
+            res = wt.watch_turns(
+                agent="agy",
+                faction_key="mk_fact_scotland",
+                player_faction_key="mk_fact_england",
+                prompt_file=p1,
+                memory_file=m1,
+                additional_factions={"mk_fact_wales": (p2, m2)},
+                state_file=s1,
+                result_path=res_path,
+                max_turns=1,
+                interactive=True,
+                lock_native_diplomacy=True,
+                lock_diplomacy_fn=lambda fk, **_kw: (
+                    lock_calls.append(fk) or {"status": "executed", "actions": [{"message": "locked"}]}
+                ),
+                check_running=False,
+                arm_fn=fake_arm,
+                wait_any_hold_fn=lambda pm, **_kw: {
+                    "status": "held",
+                    "faction_key": "mk_fact_scotland",
+                    "hold_result": {"after": {"turn_number": 1}},
+                },
+                wait_phase_fn=lambda *_a, **_kw: {"status": "ready"},
+                run_turn_fn=lambda **_kw: {"turn": 1, "valid_orders": [], "rejected_orders": []},
+                release_fn=fake_release,
+                probe_fn=lambda *_a, **_kw: (
+                    next(probe_seq, {"turn_number": 2, "is_player_turn": True, "blocking_ui": [], "lua_session_id": "sid-2", "pending_command_ids": []}),
+                    {},
+                ),
+                poll_interval_s=0.0,
+                sleep_fn=lambda _s: None,
+            )
+            self.assertEqual(res["status"], "completed")
+            # Locks applied initially (2 factions) AND re-applied after mid-turn VM reset (2 factions) = 4
+            self.assertEqual(len(lock_calls), 4)
+            # Peer mk_fact_wales was re-armed after the mid-turn VM reset!
+            wales_arms = [a for a in armed_calls if a[0] == "mk_fact_wales"]
+            self.assertEqual(len(wales_arms), 2)
+            # Must NOT force_end_turn when turn already advanced to player turn after the 3D battle!
+            self.assertEqual(release_force_flags, [False])
+
+    def test_watch_turns_session_id_change_triggers_rearm_even_when_hold_requeued(self) -> None:
+        # Even when non-bundled command.json re-queues the old hold ID into pending_command_ids
+        # after a Lua VM restart, a changed lua_session_id must still trigger lock + hold recovery.
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            p1 = td_path / "p1.txt"
+            m1 = td_path / "m1.json"
+            s1 = td_path / "state.json"
+            res_path = td_path / "result.json"
+            p1.write_text("One", encoding="utf-8")
+            s1.write_text(json.dumps(_sample_state()), encoding="utf-8")
+
+            armed_calls: list[str] = []
+            lock_calls: list[str] = []
+            probe_seq = iter([
+                {"turn_number": 1, "is_player_turn": True, "blocking_ui": [], "lua_session_id": "sid-1", "pending_command_ids": []},
+                # Lua VM restarted (sid-2) even though h-2 was re-queued by M.poll()!
+                {"turn_number": 2, "is_player_turn": True, "blocking_ui": [], "lua_session_id": "sid-2", "pending_command_ids": ["h-2"]},
+            ])
+            wait_calls = {"n": 0}
+
+            def fake_arm(fk, min_turn=1, **_kw):
+                cid = f"h-{len(armed_calls) + 1}"
+                armed_calls.append(cid)
+                return {"command_id": cid}, {}
+
+            def fake_wait_hold(cmd_id, *, tick_fn=None, **_kw):
+                wait_calls["n"] += 1
+                if wait_calls["n"] == 2 and tick_fn is not None:
+                    tick_fn()  # sees sid-1 -> sid-2 even though h-2 is in pending_command_ids
+                t_num = 1 if wait_calls["n"] == 1 else 2
+                return {"status": "held", "command_id": cmd_id, "hold_result": {"after": {"turn_number": t_num}}}
+
+            res = wt.watch_turns(
+                agent="agy",
+                faction_key="att_fact_eastern_roman_empire",
+                player_faction_key="att_fact_western_roman_empire",
+                prompt_file=p1,
+                memory_file=m1,
+                state_file=s1,
+                result_path=res_path,
+                max_turns=2,
+                interactive=True,
+                lock_native_diplomacy=True,
+                lock_diplomacy_fn=lambda fk, **_kw: (
+                    lock_calls.append(fk) or {"status": "executed", "actions": [{"message": "locked"}]}
+                ),
+                check_running=False,
+                arm_fn=fake_arm,
+                wait_hold_fn=fake_wait_hold,
+                wait_phase_fn=lambda *_a, **_kw: {"status": "ready"},
+                run_turn_fn=lambda **_kw: {"turn": 1 if len(armed_calls) == 1 else 2, "valid_orders": [], "rejected_orders": []},
+                release_fn=lambda *_a, **_kw: {"status": "released"},
+                probe_fn=lambda *_a, **_kw: (
+                    next(probe_seq, {"turn_number": 2, "is_player_turn": False, "blocking_ui": [], "lua_session_id": "sid-2", "pending_command_ids": ["h-3"]}),
+                    {},
+                ),
+                poll_interval_s=0.0,
+                sleep_fn=lambda _s: None,
+            )
+            self.assertEqual(res["status"], "completed")
+            self.assertEqual(armed_calls, ["h-1", "h-2", "h-3"])
+            self.assertEqual(len(lock_calls), 2)
+
     def test_diplomacy_policy_guardrails_and_pipe_server(self) -> None:
         policy = {
             "auto_accept": ["trade_agreement", "non_aggression_pact"],

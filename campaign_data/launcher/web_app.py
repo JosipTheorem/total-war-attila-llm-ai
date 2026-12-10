@@ -1533,8 +1533,8 @@ class WebLauncherController:
                 "ok": True,
                 "title": "Install bridge",
                 "message": (
-                    f"Install the project reader, writer and writer DLL for {resolved.campaign_folder} under\n"
-                    f"{resolved.game_root}? Attila must be closed."
+                    f"Install/sync the reader, writer and writer DLL for all detected campaigns "
+                    f"(vanilla, DLCs, and active mods) under\n{resolved.game_root}? Attila must be closed."
                 ),
             }
         return {

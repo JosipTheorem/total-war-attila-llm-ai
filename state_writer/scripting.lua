@@ -334,6 +334,7 @@ end
 
 local M = {
     version = "1.0.0",
+    session_id = tostring((os and type(os.time) == "function" and os.time()) or 0) .. ":" .. tostring({}),
     base_dir = resolve_base_dir(),
     seen_ids = {},
     pending = {},
@@ -4341,12 +4342,20 @@ local function execute_command(cmd, trigger_event, trigger_meta, suppress_write)
         if not ok_pb then
             pb_snap = { error = tostring(pb_snap) }
         end
+        local pending_ids = {}
+        for _, pcmd in ipairs(M.pending) do
+            if type(pcmd) == "table" and type(pcmd.command_id) == "string" then
+                table.insert(pending_ids, pcmd.command_id)
+            end
+        end
         local s = {
             turn_number = model:turn_number(),
             is_player_turn = model:is_player_turn(),
             active_phase = M.active_phase,
             active_faction = M.active_faction,
             pending_battle = pb_snap,
+            lua_session_id = M.session_id,
+            pending_command_ids = pending_ids,
         }
         if not skip_ui then
             s.button_end_turn = btn_snap
@@ -4838,6 +4847,7 @@ end
 
 function M.on_first_tick()
     ensure_native()
+    pcall(write_file_atomic, join_path(M.base_dir, "session_id.txt"), tostring(M.session_id) .. "\n")
     if not M.timer_armed then arm_poll_timer() end
     log_msg("first_tick timer_armed=" .. tostring(M.timer_armed) .. " native_loaded=" .. tostring(M.native ~= nil))
     local ok_p, p_res = pcall(M.poll)

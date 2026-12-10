@@ -142,7 +142,6 @@ def preflight(profile: profiles.Profile, *, starting: bool) -> tuple[dict[str, A
         if candidate.is_file():
             env["target_save"] = {"name": profile.save_name, "path": str(candidate)}
     setup = install.inspect_environment(profile.game_root)
-    campaign = env["installed_campaign_mods"].get(profile.campaign_folder, {})
     checks = []
 
     def add(label: str, ok: bool, detail: str) -> None:
@@ -156,8 +155,12 @@ def preflight(profile: profiles.Profile, *, starting: bool) -> tuple[dict[str, A
     add("Compatible game engine", setup["engine_sha256_ok"], str(setup["engine_dll"]))
     add("TWASE and auto-load", setup["twase_present"] and setup["twase_auto_load_mods"] is True,
         str(profile.game_root / "TWASE"))
-    add("Reader and writer campaign scripts", all(campaign.get(key) for key in ("state_reader", "state_writer")),
-        profile.campaign_folder)
+    required_campaigns = [profile.campaign_folder]
+    for mod_camp in install.discover_active_mod_campaigns(profile.game_root):
+        if mod_camp.casefold() not in {c.casefold() for c in required_campaigns}:
+            required_campaigns.append(mod_camp)
+    bridge = install.inspect_campaign_bridge(profile.game_root, required_campaigns)
+    add("Reader and writer campaign scripts", bridge["ok"], bridge["detail"])
     dll = profile.game_root / "state_writer.dll"
     try:
         pe = install.parse_pe_exports(dll)
@@ -495,10 +498,26 @@ class SessionWorker:
     def _scan_factions(self, game_root: Any) -> None:
         if not isinstance(game_root, str) or not game_root.strip():
             raise ValueError("Enter the Attila install path before scanning.")
-        with bridge_lock(self.data_dir), contextlib.closing(GameProcess(Path(game_root).expanduser().resolve())) as process:
+        root = Path(game_root).expanduser().resolve()
+        with bridge_lock(self.data_dir), contextlib.closing(GameProcess(root)) as process:
             self.process = process
             try:
                 self._attach_snapshot(require_writer=False)
+            except TimeoutError as exc:
+                check_camps: list[str] = []
+                for c in (
+                    *install.discover_active_mod_campaigns(root),
+                    *install.discover_twase_log_campaigns(root),
+                    "main_attila",
+                ):
+                    if c.casefold() not in {x.casefold() for x in check_camps}:
+                        check_camps.append(c)
+                bridge = install.inspect_campaign_bridge(root, check_camps)
+                if not bridge["ok"]:
+                    raise TimeoutError(
+                        f"{exc} ({bridge['detail']}; close Attila and click 'Fix / Install Bridge'.)"
+                    ) from exc
+                raise
             finally:
                 self.process = None
 
@@ -515,8 +534,34 @@ class SessionWorker:
                     if bundle is not None:
                         twase_res = install.install_twase(profile.game_root, bundle_dir=bundle)
                         twase_installed = list(twase_res.get("installed_files") or [])
+                required_fold = {
+                    c.casefold()
+                    for c in (
+                        profile.campaign_folder,
+                        *install.discover_active_mod_campaigns(profile.game_root),
+                    )
+                    if c
+                }
+                discovered = install.discover_campaigns(
+                    profile.game_root,
+                    None,
+                    discover_logs=True,
+                    discover_packs=True,
+                )
+                target_campaigns = list(discovered)
+                if profile.campaign_folder and profile.campaign_folder.casefold() not in {
+                    c.casefold() for c in target_campaigns
+                }:
+                    target_campaigns.append(profile.campaign_folder)
+                optional_camps = {c for c in target_campaigns if c.casefold() not in required_fold}
                 plan = install.plan_install(
-                    profile.game_root, [profile.campaign_folder], discover_logs=True, with_state_reader=True,
+                    profile.game_root,
+                    target_campaigns or [profile.campaign_folder],
+                    discover_logs=False,
+                    discover_packs=False,
+                    create_missing=True,
+                    with_state_reader=True,
+                    optional_campaigns=optional_camps,
                 )
                 env = plan["environment"]
                 if env["attila_running"]:

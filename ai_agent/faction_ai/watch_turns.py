@@ -1337,6 +1337,7 @@ def wait_for_faction_about_to_end_turn(
     prep_command_id: str | None = None,
     check_cancel: Callable[[], None] | None = None,
     on_popup: Callable[[str], None] | None = None,
+    expected_lua_session_id: str | None = None,
 ) -> dict[str, Any]:
     """Wait until FactionBeginTurnPhaseNormal finishes and Attila rests at FactionAboutToEndTurn."""
     deadline = time.monotonic() + timeout_s
@@ -1411,6 +1412,18 @@ def wait_for_faction_about_to_end_turn(
             # Reset deadline after human battle/popup wait so AI phase still gets full timeout.
             deadline = time.monotonic() + timeout_s
             snap = cur_snap or snap
+
+        if (
+            expected_lua_session_id
+            and isinstance(snap.get("lua_session_id"), str)
+            and snap["lua_session_id"]
+            and snap["lua_session_id"] != expected_lua_session_id
+        ):
+            return {
+                "status": "vm_reset",
+                "reason": "Campaign Lua VM restarted during battle or reload",
+                "snapshot": snap,
+            }
 
         if (
             snap.get("is_player_turn") is False
@@ -2057,17 +2070,149 @@ def watch_turns(
     )
     hold_popup: str | None = None
     reloaded_turn: int | None = None
+    vm_reset_detected = False
+    vm_reset_turn: int | None = None
+    vm_reset_live_pending: set[str] | None = None
+    waiting_hold_ids: set[str] = set()
+    session_id_path = command_path.parent / "session_id.txt"
+
+    def _read_lua_session_file() -> str | None:
+        if probe_fn is not None:
+            return None
+        try:
+            text = session_id_path.read_text(encoding="utf-8").strip()
+            return text or None
+        except OSError:
+            return None
+
+    known_lua_session_id: str | None = (
+        snap_init.get("lua_session_id")
+        if isinstance(snap_init.get("lua_session_id"), str) and snap_init.get("lua_session_id")
+        else _read_lua_session_file()
+    )
+
+    def _invalidate_campaign_caches() -> None:
+        with rpc_lock:
+            for sess in active_sessions.values():
+                try:
+                    sess.close()
+                except Exception:  # noqa: BLE001
+                    pass
+            active_sessions.clear()
+            for cs in court_sessions.values():
+                try:
+                    cs.close()
+                except Exception:  # noqa: BLE001
+                    pass
+            court_sessions.clear()
+            turn_contexts.clear()
+            diplomacy_policies.clear()
+        with strat_lock:
+            reload_epoch["val"] += 1
+            ready_strategic.clear()
+        for bk in list(buffered_offers):
+            buffered_offers[bk] = []
+        _cancel_speculative()
+        prewarm_pool.close_all()
+
+    def _clear_live_pending_in_lua(live_ids: set[str] | None = None) -> None:
+        stale_ids = list(pending.values()) + list(prep_pending.values())
+        if live_ids is not None:
+            stale_ids = [cid for cid in stale_ids if cid in live_ids]
+        if not stale_ids:
+            return
+        try:
+            clr = sw_write.build_command(
+                [{"type": "clear_pending", "target_command_id": cid} for cid in stale_ids],
+                turn_phase="immediate",
+            )
+            sw_write.write_command(clr, command_path)
+            sw_write.wait_for_result(clr["command_id"], result_path, timeout_s=10.0)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _recover_mid_turn_vm_reset(
+        snap: dict[str, Any] | None,
+        *,
+        current_faction: str | None = None,
+        rearm_peers: bool = True,
+    ) -> bool:
+        nonlocal known_lua_session_id
+        snap_sid = snap.get("lua_session_id") if isinstance(snap, dict) else None
+        disk_sid = _read_lua_session_file()
+        cur_sid = snap_sid if (isinstance(snap_sid, str) and snap_sid) else disk_sid
+        if not cur_sid or not known_lua_session_id or cur_sid == known_lua_session_id:
+            if cur_sid and not known_lua_session_id:
+                known_lua_session_id = cur_sid
+            return False
+        known_lua_session_id = cur_sid
+        _log(
+            f"Detected campaign Lua VM reset during turn (e.g. after manual 3D battle); "
+            f"re-applying diplomacy locks{' and re-arming peer holds' if rearm_peers else ''}."
+        )
+        if lock_native_diplomacy:
+            try:
+                _apply_native_diplomacy_locks()
+            except Exception as lock_exc:  # noqa: BLE001
+                _log(f"WARNING: failed to re-apply native diplomacy locks after mid-turn Lua VM reset: {lock_exc}")
+        _cancel_speculative()
+        peer_keys = [k for k in list(pending) if k != current_faction]
+        for pk in peer_keys:
+            old_hid = pending.pop(pk, None)
+            old_pid = prep_pending.pop(pk, None)
+            if old_hid:
+                owned_holds.pop(old_hid, None)
+                owned_pending.discard(old_hid)
+            if old_pid:
+                owned_pending.discard(old_pid)
+        if rearm_peers and peer_keys:
+            for pk in peer_keys:
+                try:
+                    p_arm_kw: dict[str, Any] = {}
+                    if controlled and arm_fn is arm_faction_hold:
+                        p_arm_kw["before_write"] = lambda hold, prep, _pk=pk: register_hold(_pk, hold, prep)
+                    if use_bundle_pipeline:
+                        p_cmd, _ = arm_fn(
+                            pk,
+                            min_turn=min_turns[pk],
+                            command_path=command_path,
+                            result_path=result_path,
+                            lite_snap=True,
+                            skip_before=True,
+                            prepare_briefing={"focus_factions": focus_factions_list},
+                            **p_arm_kw,
+                        )
+                        if isinstance(p_cmd.get("_prep_command_id"), str):
+                            prep_pending[pk] = p_cmd["_prep_command_id"]
+                    else:
+                        p_cmd, _ = arm_fn(
+                            pk,
+                            min_turn=min_turns[pk],
+                            command_path=command_path,
+                            result_path=result_path,
+                            **p_arm_kw,
+                        )
+                    pending[pk] = p_cmd["command_id"]
+                    if controlled:
+                        owned_holds[pending[pk]] = pk
+                    emit("hold_armed", faction_key=pk, turn=min_turns[pk], command_id=pending[pk])
+                    _log(f"Re-armed peer FactionTurnStart hold for {pk} (min_turn={min_turns[pk]}, id={pending[pk]}).")
+                except Exception as peer_exc:  # noqa: BLE001
+                    _log(f"WARNING: failed to re-arm peer hold for {pk} after mid-turn Lua VM reset: {peer_exc}")
+        return True
 
     def _poll_until_hold() -> None:
-        nonlocal last_popup_poll, hold_popup, reloaded_turn
+        nonlocal last_popup_poll, hold_popup, reloaded_turn, vm_reset_detected, vm_reset_turn, vm_reset_live_pending, known_lua_session_id
         _poll_rpc_offer()
         now = time.monotonic()
+        disk_sid = _read_lua_session_file()
+        session_file_changed = bool(disk_sid and known_lua_session_id and disk_sid != known_lua_session_id)
         idle_step = (
             max(6.0, poll_interval_s)
             if (probe_fn is None and not interactive)
             else (max(2.5, poll_interval_s) if probe_fn is None else max(1.5, poll_interval_s))
         )
-        if now - last_popup_poll < idle_step:
+        if not session_file_changed and (now - last_popup_poll < idle_step):
             return
         if probe_fn is None and sw_write.is_command_pending_on_disk(command_path):
             return
@@ -2077,6 +2222,17 @@ def watch_turns(
         except TimeoutError:
             return
         mid_turn_num = snap_mid.get("turn_number")
+        snap_sid = snap_mid.get("lua_session_id")
+        session_changed = bool(
+            isinstance(snap_sid, str)
+            and snap_sid
+            and known_lua_session_id
+            and snap_sid != known_lua_session_id
+        )
+        if isinstance(snap_sid, str) and snap_sid:
+            known_lua_session_id = snap_sid
+        elif disk_sid:
+            known_lua_session_id = disk_sid
         active_mins = [t for t in min_turns.values() if isinstance(t, int)]
         max_expected = max(active_mins) if active_mins else None
         if (
@@ -2089,6 +2245,22 @@ def watch_turns(
         ):
             reloaded_turn = mid_turn_num
             raise InterruptedError(f"save_reload_turn_{mid_turn_num}")
+        snap_pending = snap_mid.get("pending_command_ids")
+        live_pending = set(snap_pending) if isinstance(snap_pending, list) else None
+        missing_holds = (
+            [
+                cid
+                for cid in waiting_hold_ids
+                if cid not in live_pending and read_command_result(cid, result_path) is None
+            ]
+            if (waiting_hold_ids and live_pending is not None)
+            else []
+        )
+        if session_changed or session_file_changed or missing_holds:
+            vm_reset_detected = True
+            vm_reset_turn = mid_turn_num if isinstance(mid_turn_num, int) else None
+            vm_reset_live_pending = live_pending
+            raise InterruptedError(f"lua_vm_reset_turn_{vm_reset_turn}")
         if not (auto_diplomacy or auto_battle or interactive):
             return
         if snap_mid.get("is_player_turn") is False:
@@ -2310,6 +2482,11 @@ def watch_turns(
             timing: TurnTiming | None = None
             timing_reported = False
             reloaded_turn = None
+            vm_reset_detected = False
+            vm_reset_turn = None
+            vm_reset_live_pending = None
+            mid_turn_vm_reset_snap: dict[str, Any] | None = None
+            waiting_hold_ids.clear()
             prewarm_sess: TurnSession | None = None
             speculation: dict[str, Any] = {"status": "not_scheduled"}
 
@@ -2369,7 +2546,9 @@ def watch_turns(
                     "sleep_fn": sleep_fn,
                 }
                 try:
+                    waiting_hold_ids.clear()
                     if multi:
+                        waiting_hold_ids.update(pending.values())
                         hold_wait = wait_any_hold_fn(pending, tick_fn=_poll_until_hold, **hold_kw)
                         if hold_wait.get("faction_key") in pending:
                             faction_key = hold_wait["faction_key"]
@@ -2377,53 +2556,62 @@ def watch_turns(
                             armed_cmd_id = pending.pop(faction_key)
                     else:
                         armed_cmd_id = pending.pop(primary_faction)
+                        waiting_hold_ids.add(armed_cmd_id)
                         hold_wait = wait_hold_fn(armed_cmd_id, tick_fn=_poll_until_hold, **hold_kw)
+                    waiting_hold_ids.clear()
                 except _WatchInterrupted:
+                    waiting_hold_ids.clear()
                     raise
                 except InterruptedError:
-                    if reloaded_turn is not None:
-                        stale_ids = list(pending.values()) + list(prep_pending.values())
-                        if armed_cmd_id is not None:
-                            stale_ids.append(armed_cmd_id)
-                            armed_cmd_id = None
-                        if stale_ids:
-                            try:
-                                clr = sw_write.build_command(
-                                    [{"type": "clear_pending", "target_command_id": cid} for cid in stale_ids],
-                                    turn_phase="immediate",
-                                )
-                                sw_write.write_command(clr, command_path)
-                                sw_write.wait_for_result(clr["command_id"], result_path, timeout_s=10.0)
-                            except Exception:  # noqa: BLE001
-                                pass
+                    waiting_hold_ids.clear()
+                    if vm_reset_detected:
+                        if armed_cmd_id is not None and primary_faction not in pending:
+                            pending[primary_faction] = armed_cmd_id
+                        _clear_live_pending_in_lua(vm_reset_live_pending)
                         pending.clear()
                         prep_pending.clear()
                         owned_holds.clear()
                         owned_pending.clear()
-                        with rpc_lock:
-                            for sess in active_sessions.values():
-                                try:
-                                    sess.close()
-                                except Exception:  # noqa: BLE001
-                                    pass
-                            active_sessions.clear()
-                            for cs in court_sessions.values():
-                                try:
-                                    cs.close()
-                                except Exception:  # noqa: BLE001
-                                    pass
-                            court_sessions.clear()
-                            turn_contexts.clear()
-                            diplomacy_policies.clear()
-                        with strat_lock:
-                            reload_epoch["val"] += 1
-                            ready_strategic.clear()
-                        for bk in list(buffered_offers):
-                            buffered_offers[bk] = []
+                        armed_cmd_id = None
+                        active_mins_now = [t for t in min_turns.values() if isinstance(t, int)]
+                        max_exp_now = max(active_mins_now) if active_mins_now else None
+                        is_forward_reload = (
+                            isinstance(vm_reset_turn, int)
+                            and max_exp_now is not None
+                            and vm_reset_turn > max_exp_now
+                        )
+                        if is_forward_reload:
+                            _invalidate_campaign_caches()
+                        else:
+                            _cancel_speculative()
+                        if lock_native_diplomacy:
+                            try:
+                                _apply_native_diplomacy_locks()
+                            except Exception as lock_exc:  # noqa: BLE001
+                                _log(f"WARNING: failed to re-apply native diplomacy locks after Lua VM reset: {lock_exc}")
+                        if isinstance(vm_reset_turn, int):
+                            for k, cur_min in list(min_turns.items()):
+                                if isinstance(cur_min, int) and vm_reset_turn > cur_min:
+                                    min_turns[k] = vm_reset_turn
+                            if isinstance(next_min_turn, int) and vm_reset_turn > next_min_turn:
+                                next_min_turn = vm_reset_turn
+                        _log(
+                            f"Detected campaign Lua VM reset (lost armed holds on Turn {vm_reset_turn} — "
+                            "e.g. after a manual battle or save reload); re-arming holds and diplomacy locks."
+                        )
+                        continue
+                    if reloaded_turn is not None:
+                        if armed_cmd_id is not None and primary_faction not in pending:
+                            pending[primary_faction] = armed_cmd_id
+                        _clear_live_pending_in_lua(None)
+                        armed_cmd_id = None
+                        pending.clear()
+                        prep_pending.clear()
+                        owned_holds.clear()
+                        owned_pending.clear()
+                        _invalidate_campaign_caches()
                         if chat_dir is not None:
                             diplomatic_chat.prune_future_turns(chat_dir, reloaded_turn)
-                        _cancel_speculative()
-                        prewarm_pool.close_all()
                         if lock_native_diplomacy:
                             try:
                                 _apply_native_diplomacy_locks()
@@ -2503,6 +2691,8 @@ def watch_turns(
                         phase_kw["check_cancel"] = check_cancel
                     if on_event_fn is not None or on_audit_fn is not None:
                         phase_kw["on_popup"] = on_popup
+                    if wait_phase_fn is wait_for_faction_about_to_end_turn and known_lua_session_id:
+                        phase_kw["expected_lua_session_id"] = known_lua_session_id
                 with timing.measure("native_turn_and_preparation_wait"):
                     phase_res = wait_phase_fn(faction_key, **phase_kw)
                     check_cancel()
@@ -2545,17 +2735,37 @@ def watch_turns(
                     _log(f"Blocking popup interrupted {faction_key}'s turn ({final_reason}); releasing hold and stopping.")
                     break
 
-                if phase_res["status"] == "missed_turn":
+                if phase_res["status"] in ("missed_turn", "vm_reset"):
                     hold_active = False
                     cleanup_held_faction = None
                     cleanup_held_turn = None
                     if active_hold_id is not None:
                         owned_holds.pop(active_hold_id, None)
                     snap = phase_res.get("snapshot") or {}
-                    _log(f"Missed {faction_key} turn window (now player turn {snap.get('turn_number')}); re-arming.")
+                    was_vm_reset = phase_res["status"] == "vm_reset" or _recover_mid_turn_vm_reset(
+                        snap, current_faction=faction_key, rearm_peers=False,
+                    )
+                    if phase_res["status"] == "vm_reset":
+                        _recover_mid_turn_vm_reset(snap, current_faction=faction_key, rearm_peers=False)
+                    if was_vm_reset:
+                        pending.clear()
+                        prep_pending.clear()
+                        owned_holds.clear()
+                        owned_pending.clear()
+                        _log(
+                            f"Lua VM reset during {faction_key} turn preparation "
+                            f"(turn={snap.get('turn_number')}); re-arming all holds."
+                        )
+                    else:
+                        _log(f"Missed {faction_key} turn window (now player turn {snap.get('turn_number')}); re-arming.")
                     if isinstance(snap.get("turn_number"), int):
                         next_min_turn = snap["turn_number"]
-                        min_turns[faction_key] = next_min_turn
+                        if was_vm_reset:
+                            for k, cur_min in list(min_turns.items()):
+                                if isinstance(cur_min, int) and snap["turn_number"] > cur_min:
+                                    min_turns[k] = snap["turn_number"]
+                        else:
+                            min_turns[faction_key] = next_min_turn
                     continue
 
                 if phase_res["status"] != "ready":
@@ -2979,6 +3189,9 @@ def watch_turns(
                                     on_popup=on_popup,
                                 )
                                 if cleared:
+                                    if _recover_mid_turn_vm_reset(clear_snapshot, current_faction=faction_key, rearm_peers=True):
+                                        nonlocal mid_turn_vm_reset_snap
+                                        mid_turn_vm_reset_snap = clear_snapshot or {}
                                     if verify_hold and not matches_held_turn(clear_snapshot or {}, faction_key, held_turn_num):
                                         raise RuntimeError("Held faction changed while clearing the early diplomacy popup.")
                                     settle_state["done"] = True
@@ -3138,7 +3351,7 @@ def watch_turns(
                                 check_cancel=check_cancel,
                             )
                             if popup_after and interactive:
-                                cleared, _, err_status = _wait_for_interactive_popup_clear(
+                                cleared, post_clear_snap, err_status = _wait_for_interactive_popup_clear(
                                     post_snap_c,
                                     faction_key=faction_key,
                                     probe_fn=probe_fn,
@@ -3154,6 +3367,8 @@ def watch_turns(
                                 )
                                 if cleared:
                                     popup_after = None
+                                    if _recover_mid_turn_vm_reset(post_clear_snap, current_faction=faction_key, rearm_peers=True):
+                                        mid_turn_vm_reset_snap = post_clear_snap or {}
                                 elif err_status == "game_exited":
                                     interactive_exited = True
                         except TimeoutError:
@@ -3172,6 +3387,16 @@ def watch_turns(
                     and not interactive_exited
                     and isinstance(next_min_turn, int)
                     and (target_turns is None or len(handled_turns) + 1 < target_turns)
+                )
+                turn_already_advanced = bool(
+                    isinstance(mid_turn_vm_reset_snap, dict)
+                    and (
+                        mid_turn_vm_reset_snap.get("is_player_turn") is True
+                        or (
+                            mid_turn_vm_reset_snap.get("active_faction") is not None
+                            and mid_turn_vm_reset_snap.get("active_faction") != faction_key
+                        )
+                    )
                 )
                 with timing.measure("turn_release_and_rearm"):
                     if rearm_needed_now and (not check_running or is_running_fn()):
@@ -3199,12 +3424,14 @@ def watch_turns(
                             skip_before=True,
                             prepare_briefing=next_prep_cfg,
                         )
+                        rel_actions: list[dict[str, Any]] = [
+                            {"type": "enable_movement_for_faction", "faction_key": faction_key},
+                            {"type": "disable_end_turn", "disable": False},
+                        ]
+                        if not turn_already_advanced:
+                            rel_actions.append({"type": "force_end_turn", "force": True})
                         rel_cmd = sw_write.build_command(
-                            [
-                                {"type": "enable_movement_for_faction", "faction_key": faction_key},
-                                {"type": "disable_end_turn", "disable": False},
-                                {"type": "force_end_turn", "force": True},
-                            ],
+                            rel_actions,
                             command_id=sw_write.make_command_id("watch_release"),
                             turn_phase="immediate",
                             faction_key=faction_key,
@@ -3240,7 +3467,7 @@ def watch_turns(
                             faction_key,
                             unlock_faction=True,
                             unpause_end_turn=True,
-                            force_end_turn=True,
+                            force_end_turn=not turn_already_advanced,
                             command_path=command_path,
                             result_path=result_path,
                             check_running=check_running,
