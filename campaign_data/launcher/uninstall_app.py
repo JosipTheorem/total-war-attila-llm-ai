@@ -168,6 +168,7 @@ def perform_uninstall(
     keep_personal: bool = False,
     data_dir: Path | None = None,
     check_running: bool = True,
+    allow_missing_game: bool = False,
 ) -> dict[str, Any]:
     """Remove all ATTILA LLM AI files from Attila and app data (optionally keeping personal data)."""
     if check_running and is_attila_running():
@@ -182,8 +183,12 @@ def perform_uninstall(
         resolved = candidate.expanduser().resolve()
         if resolved.is_dir() and resolved not in game_roots:
             game_roots.append(resolved)
-    if not any((root / "Attila.exe").is_file() or (root / "data").is_dir() for root in game_roots):
-        # Never delete app data / the program while the bridge may still sit in an unknown Attila folder.
+    valid_game_roots = [
+        root for root in game_roots if (root / "Attila.exe").is_file() or (root / "data").is_dir()
+    ]
+    if not valid_game_roots and not allow_missing_game:
+        # Never delete app data / the program while the bridge may still sit in an unknown Attila folder,
+        # unless the user explicitly confirmed Attila is already uninstalled.
         raise RuntimeError(
             f"Total War: ATTILA was not found at {game_root}. Choose your Attila folder (Browse…) and try again."
         )
@@ -191,7 +196,7 @@ def perform_uninstall(
     removed_bridge: list[str] = []
     removed_twase: list[str] = []
     twase_kept: list[str] = []
-    for root in game_roots:
+    for root in valid_game_roots:
         bridge_res = install.uninstall(root, dry_run=False, check_running=check_running, discover_logs=True)
         removed_bridge.extend(bridge_res.get("removed") or [])
         twase_res = install.uninstall_twase(root, dry_run=False, check_running=check_running, only_if_owned=True)
@@ -206,7 +211,8 @@ def perform_uninstall(
         removed_data = str(target_data)
 
     return {
-        "game_roots": [str(r) for r in game_roots],
+        "game_roots": [str(r) for r in valid_game_roots],
+        "attila_missing_skipped": not valid_game_roots,
         "removed_bridge": removed_bridge,
         "removed_twase": removed_twase,
         "twase_kept": twase_kept,
@@ -215,18 +221,38 @@ def perform_uninstall(
     }
 
 
+APP_MANIFEST_FILES: tuple[str, ...] = (
+    MAIN_EXE_NAME,
+    UNINSTALL_EXE_NAME,
+    "README.md",
+    "THIRD_PARTY_NOTICES.txt",
+)
+
+
 def schedule_install_dir_removal(folder: Path, wait_pid: int | None = None) -> bool:
-    """Delete the app folder after this process exits, via a hidden detached cmd (no .bat file)."""
+    """Delete ONLY our app's bundled files after exit, then remove the folder only if empty (no .bat file)."""
     folder = Path(folder).resolve()
     if os.name != "nt" or not is_app_install_dir(folder):
         return False
     pid = wait_pid if wait_pid is not None else os.getpid()
     quoted = str(folder).replace('"', "")
-    # Retry for ~30 s: wait until this process has released its executables, then remove the folder.
+    # Never run `rmdir /s /q` on `folder` itself: if the player extracted into Desktop, Downloads,
+    # Games, Attila, or alongside kept personal data, only our manifest entries are removed and the
+    # containing directory is removed with plain `rmdir` only when completely empty.
+    del_files = " & ".join(f'del /f /q "{quoted}\\{name}" 2>nul' for name in APP_MANIFEST_FILES)
+    cleanup = (
+        f'{del_files}'
+        f' & rmdir /s /q "{quoted}\\_internal" 2>nul'
+        f' & rmdir /s /q "{quoted}\\docs\\humans" 2>nul'
+        f' & rmdir "{quoted}\\docs" 2>nul'
+        f' & rmdir "{quoted}" 2>nul'
+        f' & if not exist "{quoted}\\{UNINSTALL_EXE_NAME}" if not exist "{quoted}\\_internal" exit /b 0'
+    )
+    # Retry for ~30 s: wait until this process has released its executables, then remove manifest entries.
     script = (
         f'for /l %i in (1,1,30) do ('
         f'tasklist /FI "PID eq {pid}" /NH | %SystemRoot%\\System32\\find.exe "{pid}" >nul || ('
-        f'rmdir /s /q "{quoted}" 2>nul & if not exist "{quoted}" exit /b 0'
+        f'{cleanup}'
         f') & ping -n 2 127.0.0.1 >nul)'
     )
     # CREATE_NO_WINDOW (not DETACHED_PROCESS): tasklist/find need a (hidden) console to work.
@@ -359,11 +385,36 @@ class UninstallApp:
         try:
             result = perform_uninstall(Path(self.game_var.get()), keep_personal=self.keep_var.get())
         except Exception as exc:  # noqa: BLE001
-            self._set_controls(True)
-            self.status_var.set(str(exc))
-            if not self.headless:
-                messagebox.showerror("Uninstall Failed", str(exc), parent=self.root)
-            return
+            if not self.headless and "was not found at" in str(exc):
+                proceed = messagebox.askyesno(
+                    "Total War: ATTILA not found",
+                    f"{exc}\n\n"
+                    "If you already uninstalled Total War: ATTILA, click Yes to still remove "
+                    "ATTILA LLM AI's app data and program files.",
+                    parent=self.root,
+                )
+                if proceed:
+                    try:
+                        result = perform_uninstall(
+                            Path(self.game_var.get()),
+                            keep_personal=self.keep_var.get(),
+                            allow_missing_game=True,
+                        )
+                    except Exception as exc2:  # noqa: BLE001
+                        self._set_controls(True)
+                        self.status_var.set(str(exc2))
+                        messagebox.showerror("Uninstall Failed", str(exc2), parent=self.root)
+                        return
+                else:
+                    self._set_controls(True)
+                    self.status_var.set(str(exc))
+                    return
+            else:
+                self._set_controls(True)
+                self.status_var.set(str(exc))
+                if not self.headless:
+                    messagebox.showerror("Uninstall Failed", str(exc), parent=self.root)
+                return
 
         self.done = True
         self.uninstall_btn.configure(text="Uninstalled")
@@ -393,8 +444,13 @@ class UninstallApp:
 
 
 def main(argv: list[str] | None = None) -> int:
-    if argv and "--silent" in argv:
-        perform_uninstall(DEFAULT_GAME_ROOT, keep_personal="--keep-personal" in argv)
+    args = list(sys.argv[1:] if argv is None else argv)
+    if "--silent" in args:
+        perform_uninstall(
+            DEFAULT_GAME_ROOT,
+            keep_personal="--keep-personal" in args,
+            allow_missing_game="--allow-missing-game" in args,
+        )
         folder = install_dir()
         if folder is not None:
             schedule_install_dir_removal(folder)

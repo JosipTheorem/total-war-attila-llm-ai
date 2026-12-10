@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import argparse
 import functools
+import http.client
 import json
 import os
 import socket
@@ -298,12 +299,15 @@ def stream_chat(
                 if not line:
                     break
                 try:
-                    evt = json.loads(line.decode("utf-8"))
+                    evt = json.loads(line.decode("utf-8", errors="replace"))
                 except json.JSONDecodeError:
+                    continue
+                if not isinstance(evt, dict):
                     continue
                 if evt.get("error"):
                     raise RuntimeError(f"ollama error: {evt['error']}")
-                content = (evt.get("message") or {}).get("content")
+                msg = evt.get("message")
+                content = msg.get("content") if isinstance(msg, dict) else None
                 if isinstance(content, str):
                     parts.append(content)
                 if evt.get("done"):
@@ -315,6 +319,8 @@ def stream_chat(
         raise TimeoutError(f"ollama timed out after {timeout:.0f}s waiting for {model}") from exc
     except (urllib.error.URLError, ConnectionError) as exc:
         raise _offline_error(exc) from exc
+    except http.client.HTTPException as exc:
+        raise RuntimeError(f"ollama stream interrupted while reading {model}: {exc}") from exc
     if not final:
         raise RuntimeError(f"ollama stream for {model} ended before the reply finished")
     if final.get("done_reason") == "length":
@@ -368,12 +374,13 @@ class OllamaSession:
         thinking: str | None = None,
         timeout: float = 60.0,
         system_prompt: str | None = None,
+        enforce_min_timeout: bool = True,
     ) -> None:
         if timeout <= 0:
             raise ValueError("timeout must be positive")
         self.model = model
         self.thinking = thinking
-        self.timeout = _effective_timeout(timeout)
+        self.timeout = _effective_timeout(timeout) if enforce_min_timeout else float(timeout)
         self.system_prompt = (
             system_prompt.strip()
             if isinstance(system_prompt, str) and system_prompt.strip()
@@ -425,7 +432,7 @@ class OllamaSession:
             history = history[2:]
         return [system, *history, {"role": "user", "content": prompt}]
 
-    def ask(self, prompt: str) -> str:
+    def ask(self, prompt: str, *, timeout: float | None = None) -> str:
         global last_usage
         if self._closed:
             raise RuntimeError("Ollama session is closed")
@@ -434,7 +441,8 @@ class OllamaSession:
         model = _require_model(self.model)
         self.num_ctx = context_size(model)
         messages = self._fit_history(prompt, self.num_ctx, reply_reserve(model))
-        text, usage = stream_chat(model, messages, thinking=self.thinking, num_ctx=self.num_ctx, timeout=self.timeout)
+        call_timeout = float(timeout) if (timeout is not None and timeout > 0) else self.timeout
+        text, usage = stream_chat(model, messages, thinking=self.thinking, num_ctx=self.num_ctx, timeout=call_timeout)
         self.messages = [*messages, {"role": "assistant", "content": text}]
         self.last_usage = last_usage = usage
         if usage:
@@ -460,6 +468,7 @@ def send_message(
     timeout: float = 60.0,
     dry_run: bool = False,
     system_prompt: str | None = None,
+    enforce_min_timeout: bool = True,
 ) -> str | dict[str, Any]:
     """Send one prompt to a local Ollama model and return the reply text."""
     if not isinstance(prompt, str) or not prompt.strip():
@@ -468,8 +477,14 @@ def send_message(
         raise ValueError("timeout must be positive")
     if dry_run:
         return {"server": base_url(), "model": model, "thinking": thinking, "prompt": prompt,
-                "timeout": _effective_timeout(timeout)}
-    session = OllamaSession(model=model, thinking=thinking, timeout=timeout, system_prompt=system_prompt)
+                "timeout": _effective_timeout(timeout) if enforce_min_timeout else float(timeout)}
+    session = OllamaSession(
+        model=model,
+        thinking=thinking,
+        timeout=timeout,
+        system_prompt=system_prompt,
+        enforce_min_timeout=enforce_min_timeout,
+    )
     try:
         return session.ask(prompt)
     finally:

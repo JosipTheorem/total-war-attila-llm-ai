@@ -357,8 +357,8 @@ class WebLauncherController:
         def work() -> None:
             fresh = model_catalog.discover_all()
             with self._lock:
-                self._models_refreshing = False
                 if self.closing:
+                    self._models_refreshing = False
                     return
                 self.model_catalog = model_catalog.merge_catalog(self.model_catalog, fresh)
                 try:
@@ -366,7 +366,15 @@ class WebLauncherController:
                 except OSError:
                     pass
                 tk_app.rebuild_ai_levels(self.model_catalog)
+                # Auto-select the first installed Ollama model when Ollama was picked before models loaded.
+                if self.vars.get("agent") == "ollama" and not str(self.vars.get("model") or "").strip():
+                    first_ol = self._first_model("ollama")
+                    if first_ol:
+                        self.vars["model"] = first_ol
+                        efforts = model_catalog.efforts_for(self.model_catalog, "ollama", first_ol)
+                        self.vars["thinking"] = "none" if "none" in efforts else CLI_DEFAULT
                 self.model_status = self._model_status_text()
+                self._models_refreshing = False
             self._notify_change()
 
         threading.Thread(target=work, name="refresh-models", daemon=True).start()
@@ -550,6 +558,8 @@ class WebLauncherController:
     def load_profile(self, name: str) -> dict[str, Any]:
         target = str(name or "").strip()
         with self._lock:
+            if self.phase != "idle":
+                return {"ok": False, "error": "Stop the current session before switching profiles."}
             if target == self.profile_name:
                 return {"ok": True, "state": self._build_state_unlocked()}
             try:
@@ -627,6 +637,8 @@ class WebLauncherController:
 
     def delete_profile(self, name: str | None = None) -> dict[str, Any]:
         with self._lock:
+            if self.phase != "idle":
+                return {"ok": False, "error": "Stop the current session before deleting a profile."}
             pid = (name or self.profile_name).strip()
             if pid in ("mk1212", "custom"):
                 return {"ok": False, "error": f"Profile '{pid}' cannot be deleted."}
@@ -643,7 +655,10 @@ class WebLauncherController:
                 return {"ok": False, "error": f"'{pid}' has no saved file on disk."}
             self._refresh_profile_names()
             self.saved_snapshot = ""
-            self._load_profile_unlocked(DEFAULT_PROFILE)
+            try:
+                self._load_profile_unlocked(DEFAULT_PROFILE)
+            except (OSError, ValueError, TypeError):
+                self._apply_profile_unlocked(tk_app._profile_template(DEFAULT_PROFILE))
             self._set_status_unlocked(f"Deleted profile '{pid}'.")
             state = self._build_state_unlocked()
         self._notify_change()
@@ -1523,9 +1538,15 @@ class WebLauncherController:
 
     def get_bridge_confirm_info(self, action: str) -> dict[str, Any]:
         with self._lock:
+            # Cancel any pending 350ms auto-check from Settings text edits so it doesn't
+            # start and block Install/Uninstall while the user reads the confirmation dialog.
+            self._cancel_check_unlocked()
             profile = self._profile_unlocked()
         try:
-            resolved = profiles.resolve_profile(profile)
+            raw_root = str(profile.get("game_root") or "").strip()
+            if not raw_root:
+                raise ValueError("Choose your Total War: ATTILA folder in Settings first.")
+            bridge_root = Path(raw_root).expanduser().resolve()
         except (OSError, ValueError, TypeError) as exc:
             return {"ok": False, "error": str(exc)}
         if action == "install":
@@ -1534,7 +1555,7 @@ class WebLauncherController:
                 "title": "Install bridge",
                 "message": (
                     f"Install/sync the reader, writer and writer DLL for all detected campaigns "
-                    f"(vanilla, DLCs, and active mods) under\n{resolved.game_root}? Attila must be closed."
+                    f"(vanilla, DLCs, and active mods) under\n{bridge_root}? Attila must be closed."
                 ),
             }
         return {
@@ -1542,7 +1563,7 @@ class WebLauncherController:
             "title": "Uninstall bridge",
             "message": (
                 f"Remove the LLM AI bridge scripts and state_writer.dll from\n"
-                f"{resolved.game_root}?\n(TWASE is kept so other mods keep working. Attila must be closed.)"
+                f"{bridge_root}?\n(TWASE is kept so other mods keep working. Attila must be closed.)"
             ),
         }
 
@@ -1573,11 +1594,17 @@ class WebLauncherController:
                     self._sync_settings_unlocked()
                     profile = self._profile_unlocked()
                     action_profile = self._check_signature_unlocked()
-                    resolved = profiles.resolve_profile(profile)
-                    if name == "start" and not resolved.save_name:
-                        raise ValueError(
-                            "Select a Save game before launching Attila (or open Attila and use Attach)."
-                        )
+                    if name in ("install", "uninstall"):
+                        raw_root = str(profile.get("game_root") or "").strip()
+                        if not raw_root:
+                            raise ValueError("Choose your Total War: ATTILA folder in Settings first.")
+                        Path(raw_root).expanduser().resolve()
+                    else:
+                        resolved = profiles.resolve_profile(profile)
+                        if name == "start" and not resolved.save_name:
+                            raise ValueError(
+                                "Select a Save game before launching Attila (or open Attila and use Attach)."
+                            )
                     command = {"cmd": name, "profile": profile}
                 self.client.send(command)
             except (OSError, ValueError, TypeError) as exc:
@@ -1610,12 +1637,17 @@ class WebLauncherController:
     def control_action(self, name: str) -> dict[str, Any]:
         with self._lock:
             cmd = "resume" if name == "pause" and self.phase == "paused" else name
+            pending_ctrl = getattr(self, "_pending_control", None)
+            if cmd in ("pause", "resume", "recover") and pending_ctrl == (cmd, self.phase):
+                return {"ok": True, "deduped": True}
             try:
                 self.client.send({"cmd": cmd})
             except (OSError, ValueError) as exc:
                 self._set_status_unlocked(str(exc), tone="error")
                 self._notify_change()
                 return {"ok": False, "error": str(exc)}
+            if cmd in ("pause", "resume", "recover"):
+                self._pending_control = (cmd, self.phase)
         return {"ok": True}
 
     # ---- Feed & Chat & Overlay ----
@@ -1911,6 +1943,7 @@ class WebLauncherController:
     def _handle_session_unlocked(self, record: dict[str, Any]) -> bool:
         previous = self.phase
         self.phase = record.get("phase", "idle")
+        self._pending_control = None
         if self.phase != "watching":
             self.turn_faction = None
             self.thinking_faction = None
@@ -2000,10 +2033,18 @@ class WebLauncherController:
                 self._update_choices_unlocked()
                 watched_before = list(self.raw.get("watched", []))
                 inv_before = self._invalid_roster_keys_unlocked()
+                pruned_human: list[str] = []
                 pruned_dead: list[str] = []
-                if inv_before and len(inv_before) < len(watched_before):
+                # Only auto-prune the editable roster during idle Scan; during active Play/Attach/Resume
+                # let the worker exclude dead/human factions for this session without dirtying the saved profile.
+                if self.phase in ("idle", "checking") and inv_before and len(inv_before) < len(watched_before):
                     inv_set = set(inv_before)
-                    pruned_dead = [k for k in watched_before if k in inv_set]
+                    for k in watched_before:
+                        if k in inv_set:
+                            if self.scanned_player and k == self.scanned_player:
+                                pruned_human.append(k)
+                            else:
+                                pruned_dead.append(k)
                     self.raw["watched"] = [k for k in watched_before if k not in inv_set]
                 if self.selected_faction not in self.raw.get("watched", []):
                     self.selected_faction = self.raw["watched"][0] if self.raw["watched"] else None
@@ -2011,14 +2052,17 @@ class WebLauncherController:
                 turn = record.get("turn")
                 player_str = f" · Player: {self._faction_name(self.scanned_player)}" if self.scanned_player else ""
                 inv = self._invalid_roster_keys_unlocked()
-                pruned_str = (
-                    f" · Cleared {len(pruned_dead)} dead/unavailable ("
-                    + ", ".join(self._faction_name(k) for k in pruned_dead[:4])
-                    + ("…" if len(pruned_dead) > 4 else "")
-                    + ")"
-                    if pruned_dead
-                    else ""
-                )
+                pruned_notes: list[str] = []
+                if pruned_human:
+                    pruned_notes.append(f"Excluded your faction ({self._faction_name(pruned_human[0])})")
+                if pruned_dead:
+                    pruned_notes.append(
+                        f"Cleared {len(pruned_dead)} dead/unavailable ("
+                        + ", ".join(self._faction_name(k) for k in pruned_dead[:4])
+                        + ("…" if len(pruned_dead) > 4 else "")
+                        + ")"
+                    )
+                pruned_str = (" · " + "; ".join(pruned_notes)) if pruned_notes else ""
                 inv_str = f" · ⚠ {len(inv)} roster entry invalid (click Remove Invalid)" if inv else ""
                 self.choice_status = (
                     f"Scanned open campaign ({self.scanned_campaign or 'live'}): {count} AI factions"
@@ -2028,10 +2072,9 @@ class WebLauncherController:
                     + inv_str
                     + "."
                 )
-                if pruned_dead:
+                if pruned_notes:
                     self._set_status_unlocked(
-                        f"Removed {len(pruned_dead)} dead/eliminated faction(s) from selection: "
-                        + ", ".join(self._faction_name(k) for k in pruned_dead),
+                        "Updated selection from open campaign: " + "; ".join(pruned_notes) + ".",
                         tone="warn",
                     )
                 self._ensure_valid_court_unlocked()
@@ -2075,6 +2118,7 @@ class WebLauncherController:
                 self.pending_message = None
                 self._chat_sent_seq += 1
             elif event == "error":
+                self._pending_control = None
                 was_sending = self.pending_message is not None
                 self.pending_message = None
                 err_msg = str(record.get("error") or "Unknown error").strip()
@@ -2335,7 +2379,7 @@ class WebLauncherController:
 
         pid = self.profile_name.strip()
         builtin_only = pid in BUILTIN_PROFILES and not profiles.profile_path(pid).is_file()
-        can_delete_profile = not builtin_only and pid not in ("mk1212", "custom")
+        can_delete_profile = self.phase == "idle" and not builtin_only and pid not in ("mk1212", "custom")
 
         summary = str(self.active_mod_info.get("summary", "—"))
         if len(summary) > 48:
@@ -2679,7 +2723,7 @@ def run_web_launcher(*, debug: bool = False) -> None:
     """Launch the pywebview desktop UI + F9 Diplomatic Court overlay."""
     import webview
 
-    if not getattr(config, "DEBUG_KEEP_BRIDGE_RESULTS", False):
+    if not tk_app._should_keep_bridge_results():
         threading.Thread(target=tk_app._prune_old_bridge_results, name="prune-results", daemon=True).start()
 
     web_dir = _web_assets_dir()
@@ -2738,26 +2782,28 @@ def run_web_launcher(*, debug: bool = False) -> None:
         if ov is None:
             return
         with overlay_lock:
-            if controller.overlay_visible:
-                controller.set_overlay_visible(False)
-                try:
-                    ov.hide()
-                except Exception:  # noqa: BLE001
-                    pass
-                overlay_mod.focus_attila()
-            else:
-                controller.set_overlay_visible(True)
-                try:
-                    ov.show()
-                    hwnd = _native_hwnd(ov)
-                    if hwnd:
-                        overlay_mod.bring_window_to_front(hwnd)
-                    payload = json.dumps(controller.get_overlay_state())
-                    ov.evaluate_js(
-                        f"window.__applyOverlayState && window.__applyOverlayState({payload}, true)"
-                    )
-                except Exception:  # noqa: BLE001
-                    pass
+            now_visible = not controller.overlay_visible
+            controller.set_overlay_visible(now_visible)
+        # Never hold overlay_lock across WinForms STA calls (ov.show/hide/evaluate_js):
+        # on_overlay_closing runs on the STA thread and would AB-BA deadlock against overlay_lock.
+        if not now_visible:
+            try:
+                ov.hide()
+            except Exception:  # noqa: BLE001
+                pass
+            overlay_mod.focus_attila()
+        else:
+            try:
+                ov.show()
+                hwnd = _native_hwnd(ov)
+                if hwnd:
+                    overlay_mod.bring_window_to_front(hwnd)
+                payload = json.dumps(controller.get_overlay_state())
+                ov.evaluate_js(
+                    f"window.__applyOverlayState && window.__applyOverlayState({payload}, true)"
+                )
+            except Exception:  # noqa: BLE001
+                pass
 
     def do_hide_overlay() -> None:
         ov = windows.get("overlay")
@@ -2767,11 +2813,11 @@ def run_web_launcher(*, debug: bool = False) -> None:
             if not controller.overlay_visible:
                 return
             controller.set_overlay_visible(False)
-            try:
-                ov.hide()
-            except Exception:  # noqa: BLE001
-                pass
-            overlay_mod.focus_attila()
+        try:
+            ov.hide()
+        except Exception:  # noqa: BLE001
+            pass
+        overlay_mod.focus_attila()
 
     def do_flash_window() -> None:
         main_w = windows.get("main")
@@ -2923,7 +2969,7 @@ def run_web_launcher(*, debug: bool = False) -> None:
                 if push_needed.is_set() or cur_ver != last_pushed_version:
                     push_needed.clear()
                     last_pushed_version = cur_ver
-                    if not stop_loops.is_set() and not controller.closing:
+                    if not stop_loops.is_set():
                         try:
                             state_json = json.dumps(controller.get_state())
                             main_window.evaluate_js(
@@ -2931,7 +2977,7 @@ def run_web_launcher(*, debug: bool = False) -> None:
                             )
                         except Exception:  # noqa: BLE001
                             pass
-                        if controller.overlay_visible and not stop_loops.is_set():
+                        if controller.overlay_visible and not stop_loops.is_set() and not controller.closing:
                             try:
                                 ov_json = json.dumps(controller.get_overlay_state())
                                 overlay_window.evaluate_js(

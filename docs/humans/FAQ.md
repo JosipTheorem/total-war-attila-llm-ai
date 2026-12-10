@@ -19,7 +19,7 @@ Yes. `state_writer.dll` is built from open-source C++ code in `state_writer/nati
 
 ### Turns feel slow — how do I make them faster?
 - Watch **1–5 key neighbors** instead of dozens of factions.
-- Use a fast model with **`low`** thinking (`gemini-3.8-flash-low` or `gpt-5.4-mini`) for turn execution.
+- Use a fast model with **`low`** thinking (`gemini-4-hydrogen-low` or `gpt-5.4-mini`) for turn execution.
 - Keep **Auto-answer simple offers** and **Plan strategy during my turn** **ON** in Settings.
 - **Pre-plan while others play** shortens waits but usually costs extra tokens (the draft rarely matches the final turn), so it is off by default.
 

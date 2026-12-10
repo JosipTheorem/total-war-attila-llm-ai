@@ -317,11 +317,13 @@
     }
 
     // 2. Play Tab — Profile & Save
+    const selProf = $("sel-profile");
     setSelectOptions(
-      $("sel-profile"),
+      selProf,
       state.profiles.map((p) => ({ value: p.id, label: p.label })),
       state.profile_name
     );
+    selProf.disabled = state.phase !== "idle";
     const saveProfBtn = $("btn-save-profile");
     saveProfBtn.textContent = state.profile_dirty ? "Save *" : "Save";
     saveProfBtn.classList.toggle("btn-dirty", Boolean(state.profile_dirty));
@@ -1160,7 +1162,11 @@
     });
     if (!ok) return;
     const res = await api().setup_action(action);
-    if (res.ok && res.state) applyState(res.state);
+    if (res.ok && res.state) {
+      applyState(res.state);
+    } else if (!res.ok) {
+      await showDialog({ title: "Bridge", message: res.error || "Could not start bridge action.", mode: "info" });
+    }
   }
 
   async function saveProfileWithConfirm(targetName, saveAs) {
@@ -1519,6 +1525,7 @@
     $("btn-toggle-overlay").addEventListener("click", () => api().toggle_overlay());
 
     const sendChat = async () => {
+      if (pendingChatDraft) return;
       const inp = $("input-chat-msg");
       const text = inp.value.trim();
       if (!text) return;
@@ -1686,8 +1693,8 @@
         await showDialog({ title: "Delete profile", message: res.error, mode: "info" });
         return;
       }
-      closeModal("modal-settings");
       if (res.state) applyState(res.state);
+      $("modal-settings").classList.add("hidden");
     });
 
     // Edit Faction Modal Events

@@ -30,7 +30,7 @@ Hover any **ⓘ** in Settings for a one-line explanation. The defaults are good 
 
 | Setting | What It Does | Default |
 |---|---|---|
-| **Default AI for factions** (AI app, Model, Thinking) | Speed vs. smartness. Fast models + `low` thinking keep turns quick. `ollama` runs free local models (pick an installed model; thinking `none` is fastest). | `agy` · `gemini-3.8-flash-low` · `low` |
+| **Default AI for factions** (AI app, Model, Thinking) | Speed vs. smartness. Fast models + `low` thinking keep turns quick. `ollama` runs free local models (pick an installed model; thinking `none` is fastest). | `agy` · `gemini-4-hydrogen-low` · `low` |
 | **Ollama context** | Ollama only: how many tokens the local model reads at once (fixed, so the model is not reloaded between turns). 32K fits every measured turn prompt; 64K/128K need more VRAM. | 32K |
 | **Strategic plan** + **Plan strategy during my turn** | A deeper big-picture plan every few turns, computed while *you* play. | `Every 3 turns` · ON |
 | **Large empires** | `auto`: one AI runs everything, from 12 regions it switches to `hybrid` (AI runs border/crisis provinces, Attila the calm interior). `council` runs an Emperor + governors and uses **many** more tokens — only when picked explicitly. | `auto` |
@@ -38,7 +38,7 @@ Hover any **ⓘ** in Settings for a one-line explanation. The defaults are good 
 | **Pre-plan while others play** | Fully pre-plans the next faction's turn. Shorter waits, but usually extra tokens. | OFF |
 | **Auto-answer simple offers** | Free trade / non-aggression / access offers answered by rules, without calling the AI. | ON |
 | **LLM decides diplomacy** | Stops Attila's built-in AI from sending treaties for LLM factions. | ON |
-| **Allow launch with no mods** | Safety check for *Play*: turn ON only for Vanilla Attila / DLC with no mods. | OFF |
+| **Allow launch with no mods** | Safety check for *Play*: ON for Vanilla Attila / DLC starter profiles; OFF for mod presets. | ON (Vanilla) / OFF (mods) |
 | **Back up the save first** | Up to 5 rolling backups before launching. | ON |
 | **Borderless Attila (for overlay)** | Lets the `F9` overlay appear over the game. | ON |
 | **Memory & chat limits…** | How much each faction remembers (turn history, milestones, lessons, notes, battles) and how much chat goes into prompts. Higher = more tokens. | 10 · 15 · 8 · 8 · 8 · 8 rounds · 2 turns |

@@ -1003,8 +1003,25 @@ local function dump_state(req_id, opts)
     local f = assert(io.open(tmp, "wb"))
     f:write(payload)
     f:close()
-    pcall(os.remove, dst)
-    assert(os.rename(tmp, dst))
+    local ok_ren, ren_err = os.rename(tmp, dst)
+    if not ok_ren then
+        for _ = 1, 5 do
+            pcall(os.remove, dst)
+            ok_ren, ren_err = os.rename(tmp, dst)
+            if ok_ren then break end
+        end
+    end
+    if not ok_ren then
+        -- Fallback direct overwrite if Windows reader temporarily held delete lock on dst
+        local df = io.open(dst, "wb")
+        if df then
+            df:write(payload)
+            df:close()
+            pcall(os.remove, tmp)
+            ok_ren = true
+        end
+    end
+    assert(ok_ren, ren_err or "state.json replace failed")
     log_msg("dumped " .. tostring(req_id) .. " (" .. tostring(#payload) .. " bytes, " .. tostring(elapsed_ms) .. "ms)")
 end
 

@@ -207,6 +207,7 @@ class TestLuaVmResetRecovery(unittest.TestCase):
             lock_calls: list[str] = []
             probe_seq = iter([
                 {"turn_number": 1, "is_player_turn": True, "blocking_ui": [], "lua_session_id": "sid-1", "pending_command_ids": []},
+                {"turn_number": 1, "is_player_turn": False, "active_faction": "att_fact_eastern_roman_empire", "blocking_ui": [], "lua_session_id": "sid-1", "pending_command_ids": []},
                 {"turn_number": 2, "is_player_turn": True, "blocking_ui": [], "lua_session_id": "sid-2", "pending_command_ids": ["h-2"]},
             ])
             wait_calls = {"n": 0}

@@ -77,8 +77,13 @@ def build_tactical_split_briefing(briefing: dict, recommendations: list | None =
 
     war_set = set(own.get("at_war_with") or [])
     ally_set = set(own.get("allied_with") or []) | set(own.get("vassals") or [])
-    if isinstance(own.get("vassal_of"), str):
-        ally_set.add(own["vassal_of"])
+    vassal_of = own.get("vassal_of")
+    if isinstance(vassal_of, str) and vassal_of:
+        ally_set.add(vassal_of)
+    elif isinstance(vassal_of, list):
+        for ov in vassal_of:
+            if isinstance(ov, str) and ov:
+                ally_set.add(ov)
     keep_keys = set(war_set) | ally_set
     for offer in briefing.get("incoming_offers") or []:
         if isinstance(offer, dict) and isinstance(offer.get("proposer"), str):

@@ -580,15 +580,31 @@ def prune_stale_results(
 ) -> int:
     """Delete per-command result files older than `max_age_s`; return how many were removed.
 
-    Each result is only read for a few seconds while its command is acknowledged, so old
-    files are dead weight. The age limit keeps results that a still-running watcher
-    (e.g. from another launcher window) may be waiting on.
+    Also removes a stale `command.json` older than `max_age_s` (and protects the result
+    matching a fresh `command.json`) so a subsequent campaign load/Attach can never replay
+    an orphaned command bundle after its result receipt was pruned.
     """
+    cutoff = time.time() - max_age_s
+    protected_stem: str | None = None
+    cmd_path = results_dir.parent / "command.json"
+    if cmd_path.is_file():
+        try:
+            st = cmd_path.stat()
+            if st.st_mtime < cutoff:
+                cmd_path.unlink(missing_ok=True)
+            else:
+                raw_cmd = json.loads(cmd_path.read_text(encoding="utf-8"))
+                cid = raw_cmd.get("command_id") if isinstance(raw_cmd, dict) else None
+                if isinstance(cid, str) and cid:
+                    protected_stem = _sanitize_id_filename(cid)
+        except (OSError, ValueError):
+            pass
     if not results_dir.is_dir():
         return 0
-    cutoff = time.time() - max_age_s
     removed = 0
     for path in results_dir.glob("*.json"):
+        if protected_stem and path.stem == protected_stem:
+            continue
         try:
             if path.is_file() and path.stat().st_mtime < cutoff:
                 path.unlink()

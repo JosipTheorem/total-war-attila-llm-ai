@@ -87,14 +87,32 @@ def _process_image_name(pid: int) -> str:
     return ""
 
 
+def _configure_set_window_pos(user32: Any) -> None:
+    """Ensure 64-bit HWND argtypes so HWND_TOPMOST (-1) and HWND_NOTOPMOST (-2) work on x64 Windows."""
+    try:
+        fn = user32.SetWindowPos
+        if getattr(fn, "argtypes", None) is None:
+            fn.argtypes = [
+                wintypes.HWND,
+                wintypes.HWND,
+                ctypes.c_int,
+                ctypes.c_int,
+                ctypes.c_int,
+                ctypes.c_int,
+                wintypes.UINT,
+            ]
+            fn.restype = wintypes.BOOL
+    except Exception:  # noqa: BLE001 - mock objects in offline tests may not expose real ctypes callables
+        pass
+
+
 def find_attila_hwnd() -> int:
-    """Return the main visible HWND for Total War: ATTILA, or 0 if not found."""
+    """Return the main visible HWND owned by attila.exe, or 0 if not found."""
     if sys.platform != "win32":
         return 0
     try:
         user32 = ctypes.windll.user32
         by_exe: list[int] = []
-        by_title: list[int] = []
         EnumWindowsProc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 
         own_pid = os.getpid()
@@ -115,16 +133,18 @@ def find_attila_hwnd() -> int:
             if exe == "attila.exe":
                 by_exe.append(int(hwnd))
                 return False
-            if "attila" in title.lower():
-                by_title.append(int(hwnd))
             return True
 
         user32.EnumWindows(EnumWindowsProc(_enum), 0)
         if by_exe:
             return by_exe[0]
-        if by_title:
-            return by_title[0]
-        return int(user32.FindWindowW(None, "Total War: ATTILA") or 0)
+        exact = int(user32.FindWindowW(None, "Total War: ATTILA") or 0)
+        if exact:
+            pid = wintypes.DWORD()
+            user32.GetWindowThreadProcessId(exact, ctypes.byref(pid))
+            if _process_image_name(int(pid.value)) == "attila.exe":
+                return exact
+        return 0
     except Exception:  # noqa: BLE001
         return 0
 
@@ -148,6 +168,7 @@ def bring_window_to_front(hwnd: int) -> bool:
     try:
         user32 = ctypes.windll.user32
         kernel32 = ctypes.windll.kernel32
+        _configure_set_window_pos(user32)
         HWND_TOPMOST = -1
         SWP_NOMOVE = 0x0002
         SWP_NOSIZE = 0x0001
@@ -190,6 +211,7 @@ def apply_borderless_attila() -> tuple[bool, str]:
         return False, "Total War: ATTILA window not found."
     try:
         user32 = ctypes.windll.user32
+        _configure_set_window_pos(user32)
         GWL_STYLE = -16
         GWL_EXSTYLE = -20
         WS_BORDER = 0x00800000
@@ -230,7 +252,9 @@ def apply_borderless_attila() -> tuple[bool, str]:
         rc = mi.rcMonitor
         w = rc.right - rc.left
         h = rc.bottom - rc.top
-        user32.SetWindowPos(hwnd, HWND_NOTOPMOST, rc.left, rc.top, w, h, SWP_FRAMECHANGED | SWP_SHOWWINDOW)
+        ok_pos = user32.SetWindowPos(hwnd, HWND_NOTOPMOST, rc.left, rc.top, w, h, SWP_FRAMECHANGED | SWP_SHOWWINDOW)
+        if not ok_pos:
+            return False, "Borderless resize failed (SetWindowPos returned 0)."
         return True, f"Borderless applied ({w}x{h})."
     except Exception as exc:  # noqa: BLE001
         return False, f"Borderless helper failed: {exc}"
@@ -489,8 +513,9 @@ class DiplomacyOverlay:
         text = self._entry.get("1.0", "end-1c").strip()
         if not text:
             return
-        self._entry.delete("1.0", "end")
-        self._on_send(text)
+        sent = self._on_send(text)
+        if sent is not False:
+            self._entry.delete("1.0", "end")
 
     def show(self) -> None:
         win = self._ensure_window()

@@ -155,15 +155,18 @@ def reconcile_delayed_attacks(memory: dict[str, Any], state: dict[str, Any], fac
     owned = {r["key"] for r in state.get("regions") or [] if r.get("key") and r.get("owner") == faction_key}
     new_regions = owned.difference(prior_regions)
     battles = [
-        (event["battle"], event.get("region")) for event in state.get("recent_events") or []
-        if event.get("turn") == turn and isinstance(event.get("battle"), dict)
+        (event["battle"], event.get("region"), event.get("turn"))
+        for event in state.get("recent_events") or []
+        if isinstance(event.get("turn"), int)
+        and turn - 2 <= event["turn"] <= turn
+        and isinstance(event.get("battle"), dict)
     ]
 
     history = list(memory.get("combat_history") or [])
     for i in range(len(history) - 1, -1, -1):
         fact = history[i]
         issued = fact.get("turn") if isinstance(fact, dict) else None
-        # A queued campaign attack can resolve after this faction's next observed turn.
+        # A queued campaign attack can resolve on the issued turn (e.g. human battle popup) or the next turn.
         if not isinstance(issued, int) or not turn - 2 <= issued < turn or fact.get("captured"):
             continue
         region = fact.get("target_region")
@@ -178,7 +181,9 @@ def reconcile_delayed_attacks(memory: dict[str, Any], state: dict[str, Any], fac
             new_regions.remove(region)
         if fact.get("battle_result") == "unconfirmed" and fact.get("army_cqi") is not None:
             for j in range(len(battles) - 1, -1, -1):
-                battle, event_region = battles[j]
+                battle, event_region, event_turn = battles[j]
+                if event_turn < issued:
+                    continue
                 if battle.get("attacker_cqi") != fact["army_cqi"]:
                     continue
                 if region:

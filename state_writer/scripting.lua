@@ -383,6 +383,12 @@ local function read_file(path)
 end
 
 local function write_file_atomic(path, content)
+    if M.native and type(M.native.write_file_atomic) == "function" then
+        local ok_call, ok_nat, nat_msg = pcall(M.native.write_file_atomic, path, content)
+        if ok_call and ok_nat then
+            return true
+        end
+    end
     local tmp = path .. ".tmp"
     local f, open_err = io.open(tmp, "wb")
     if not f then
@@ -396,8 +402,11 @@ local function write_file_atomic(path, content)
     end
     local ok_r, ren_err = os.rename(tmp, path)
     if not ok_r then
-        pcall(os.remove, path)
-        ok_r, ren_err = os.rename(tmp, path)
+        for _ = 1, 5 do
+            pcall(os.remove, path)
+            ok_r, ren_err = os.rename(tmp, path)
+            if ok_r then break end
+        end
     end
     if not ok_r then
         pcall(os.remove, tmp)
@@ -1508,6 +1517,7 @@ local function is_stationary_stance(s)
         or s == "MILITARY_FORCE_ACTIVE_STANCE_TYPE_LAND_RAID"
         or s == "MILITARY_FORCE_ACTIVE_STANCE_TYPE_RAIDING"
         or s == "MILITARY_FORCE_ACTIVE_STANCE_TYPE_SET_CAMP"
+        or s == "MILITARY_FORCE_ACTIVE_STANCE_TYPE_SETTLE"
         or s == "MILITARY_FORCE_ACTIVE_STANCE_TYPE_AMBUSH"
 end
 
@@ -4031,7 +4041,9 @@ local function collect_faction_prep_data(cm, model, world, target_fk, prep)
                                         local ok_ip, ip = pcall(ch.in_port, ch)
                                         in_port = (ok_ip and ip == true)
                                     end
-                                    if reg_name and own_regs[reg_name] and unit_cnt < 20 and ((not ok_nv or not is_nv) or in_port) then
+                                    local ok_hr, is_horde = pcall(mf.is_horde, mf)
+                                    local can_recruit_here = (reg_name and own_regs[reg_name]) or (ok_hr and is_horde == true) or (next(own_regs) == nil and reg_name ~= nil)
+                                    if can_recruit_here and unit_cnt < 20 and ((not ok_nv or not is_nv) or in_port) then
                                         local ok_pr, pr_res = pcall(run_single_action, cm, model, world, {
                                             type = "probe_character_recruit", faction_key = target_fk, character_cqi = ccqi,
                                         })
@@ -4485,7 +4497,7 @@ local function is_completed_on_disk(cmd_id)
         pcall(tick_debug, "completed_read:" .. tostring(raw and #raw or "nil"))
         if raw and not raw:match("^%s*$") then
             local ok_d, prev = pcall(json.decode, raw)
-            if ok_d and type(prev) == "table" and prev.command_id == cmd_id and type(prev.status) == "string" and prev.status ~= "queued" then
+            if ok_d and type(prev) == "table" and prev.command_id == cmd_id and type(prev.status) == "string" then
                 return true
             end
         end

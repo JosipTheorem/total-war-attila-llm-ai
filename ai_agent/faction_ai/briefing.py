@@ -16,6 +16,7 @@ _DERIVED_CACHE_LOCK = threading.Lock()
 STANCE_LABELS = {
     "MILITARY_FORCE_ACTIVE_STANCE_TYPE_DEFAULT": "DEFAULT",
     "MILITARY_FORCE_ACTIVE_STANCE_TYPE_SET_CAMP": "SET_CAMP",
+    "MILITARY_FORCE_ACTIVE_STANCE_TYPE_SETTLE": "SET_CAMP",
     "MILITARY_FORCE_ACTIVE_STANCE_TYPE_MUSTER": "MUSTER",
     "MILITARY_FORCE_ACTIVE_STANCE_TYPE_MARCH": "MARCH",
     "MILITARY_FORCE_ACTIVE_STANCE_TYPE_LAND_RAID": "RAIDING",
@@ -1050,7 +1051,10 @@ def _attach_recruit_options(
         if int(army.get("unit_count") or 0) >= int(army.get("max_units") or 20):
             army["recruit_options"] = []
             continue
-        if army.get("region_key") not in own_region_keys or (army.get("is_at_sea") and not army.get("in_port")):
+        is_horde_army = bool(army.get("is_horde")) or not own_region_keys
+        if (not is_horde_army and army.get("region_key") not in own_region_keys) or (
+            army.get("is_at_sea") and not army.get("in_port")
+        ):
             army["recruit_options"] = []
             continue
         opts: list[dict[str, Any]] = []
@@ -2124,13 +2128,15 @@ def build_briefing(
     player_key = player_faction_key or state.get("player_faction")
     regions = state.get("regions") or []
     db_buildings_raw: dict[str, dict[str, Any]] = state.get("db_buildings") or {}
-    db_buildings = (
-        {**db_buildings_raw, **{str(k): v for k, v in buildable_meta.items() if isinstance(v, dict)}}
-        if isinstance(buildable_meta, dict) and buildable_meta
-        else db_buildings_raw
-    )
     db_units: dict[str, dict[str, Any]] = state.get("db_units") or {}
-    cache_sig = (id(regions), id(db_buildings_raw), id(db_units), len(factions))
+    cache_sig = (
+        id(regions),
+        id(db_buildings_raw),
+        id(db_units),
+        len(factions),
+        state.get("turn"),
+        state.get("request_id"),
+    )
     cached_entry: dict[str, Any] | None = None
     if derived_cache is not None:
         with _DERIVED_CACHE_LOCK:
@@ -2143,7 +2149,7 @@ def build_briefing(
         region_by_key = cached_entry["region_by_key"]
         governor_cqis = cached_entry["governor_cqis"]
         garrisons = cached_entry["garrisons"]
-        by_chain = cached_entry["by_chain"]
+        base_by_chain = cached_entry["by_chain"]
         non_secondary_chains = cached_entry["non_secondary_chains"]
         major_only_chains = cached_entry["major_only_chains"]
         minor_only_chains = cached_entry["minor_only_chains"]
@@ -2156,10 +2162,10 @@ def build_briefing(
             if isinstance(r, dict) and r.get("governor_cqi") is not None
         }
         garrisons = _land_garrisons(factions, regions, db_units, governor_cqis=governor_cqis)
-        by_chain: dict[str, list[tuple[str, dict[str, Any]]]] = {}
-        for bkey, binfo in db_buildings.items():
-            by_chain.setdefault(binfo.get("chain", ""), []).append((bkey, binfo))
-        for items in by_chain.values():
+        base_by_chain: dict[str, list[tuple[str, dict[str, Any]]]] = {}
+        for bkey, binfo in db_buildings_raw.items():
+            base_by_chain.setdefault(binfo.get("chain", ""), []).append((bkey, binfo))
+        for items in base_by_chain.values():
             items.sort(key=lambda kv: (int(kv[1].get("level", 0)), int(kv[1].get("create_cost", 0)), kv[0]))
 
         non_secondary_chains = {
@@ -2194,10 +2200,12 @@ def build_briefing(
         if derived_cache is not None:
             new_entry = {
                 "_sig": cache_sig,
+                # Hold strong references so CPython cannot recycle id() addresses while cached.
+                "_refs": (regions, db_buildings_raw, db_units),
                 "region_by_key": region_by_key,
                 "governor_cqis": governor_cqis,
                 "garrisons": garrisons,
-                "by_chain": by_chain,
+                "by_chain": base_by_chain,
                 "non_secondary_chains": non_secondary_chains,
                 "major_only_chains": major_only_chains,
                 "minor_only_chains": minor_only_chains,
@@ -2205,6 +2213,24 @@ def build_briefing(
             }
             with _DERIVED_CACHE_LOCK:
                 derived_cache["_entry"] = new_entry
+    if isinstance(buildable_meta, dict) and buildable_meta:
+        db_buildings = {**db_buildings_raw, **{str(k): v for k, v in buildable_meta.items() if isinstance(v, dict)}}
+        by_chain: dict[str, list[tuple[str, dict[str, Any]]]] = {ch: list(items) for ch, items in base_by_chain.items()}
+        touched_chains: set[str] = set()
+        for raw_k, binfo in buildable_meta.items():
+            if not isinstance(binfo, dict):
+                continue
+            bkey = str(raw_k)
+            ch = binfo.get("chain", "")
+            existing = [pair for pair in by_chain.get(ch, []) if pair[0] != bkey]
+            existing.append((bkey, binfo))
+            by_chain[ch] = existing
+            touched_chains.add(ch)
+        for ch in touched_chains:
+            by_chain[ch].sort(key=lambda kv: (int(kv[1].get("level", 0)), int(kv[1].get("create_cost", 0)), kv[0]))
+    else:
+        db_buildings = db_buildings_raw
+        by_chain = base_by_chain
     treasury = int(own.get("treasury") or 0)
     is_winter = _is_winter_season(state.get("season"))
     climate_phase = int(state.get("climate_phase_index") or 0)

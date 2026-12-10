@@ -129,7 +129,21 @@ def refresh_live_state(
     if full:
         spec += "|full=1"
     reader_dir.mkdir(parents=True, exist_ok=True)
-    req_path.write_text(spec, encoding="utf-8")
+    tmp_req = reader_dir / f"request.{os.getpid()}.{threading.get_ident()}.tmp"
+    tmp_req.write_text(spec, encoding="utf-8")
+    for attempt in range(5):
+        try:
+            os.replace(tmp_req, req_path)
+            break
+        except PermissionError:
+            if attempt == 4:
+                try:
+                    tmp_req.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                req_path.write_text(spec, encoding="utf-8")
+            else:
+                time.sleep(0.015 * (attempt + 1))
 
     markers = (f'"request_id": "{token}"', f'"request_id":"{token}"')
     last_sig: tuple[int, int] | None = None
@@ -466,7 +480,7 @@ def _project_speculative_turn_start_ap(briefing: dict[str, Any]) -> None:
             continue
         if army.get("stance") != "DEFAULT" or army.get("can_move") or army.get("is_besieging"):
             continue
-        if army.get("in_settlement") and army.get("region") in besieged_regions:
+        if army.get("in_settlement") and (army.get("region_key") or army.get("region")) in besieged_regions:
             continue
         army["movement_remaining_pct"] = 100
         army["can_move"] = True
@@ -647,7 +661,8 @@ def attach_chat_context(
             for msg in diplomatic_chat.thread(
                 chat_dir, faction_key, player_faction_key, since_turn=chat_since_turn, include_unread=False,
             )
-            if msg.get("turn") is None or int(msg["turn"]) <= turn_num
+            if msg.get("turn") is None
+            or (isinstance(msg.get("turn"), int) and not isinstance(msg.get("turn"), bool) and msg["turn"] <= turn_num)
         ]
         if player_chat:
             out["diplomatic_player_chat"] = player_chat
@@ -1995,7 +2010,12 @@ def _filter_followup_orders(
                 continue
         elif otype == "move_army":
             cqi, x, y = order.get("cqi"), order.get("x"), order.get("y")
-            if isinstance(cqi, int) and isinstance(x, (int, float)) and isinstance(y, (int, float)):
+            if (
+                isinstance(cqi, int) and not isinstance(cqi, bool)
+                and isinstance(x, (int, float)) and not isinstance(x, bool)
+                and isinstance(y, (int, float)) and not isinstance(y, bool)
+                and math.isfinite(float(x)) and math.isfinite(float(y))
+            ):
                 if (cqi, int(round(float(x))), int(round(float(y)))) in attempted_moves:
                     suppressed.append({"order": order, "reason": f"already attempted move to ({x}, {y}) for cqi {cqi} this turn"})
                     continue

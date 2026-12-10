@@ -6,6 +6,7 @@ import argparse
 import ctypes
 import ctypes.wintypes as wt
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -62,6 +63,32 @@ def _is_transient_diplomacy_dropdown(snap: dict[str, Any]) -> bool:
     return all(not bool((by_id.get(pid) or {}).get("visible")) for pid in panel_ids if pid in by_id)
 
 
+def _hwnd_is_attila_exe(hwnd: int) -> bool:
+    if sys.platform != "win32":
+        return False
+    try:
+        user32 = ctypes.windll.user32
+        kernel32 = ctypes.windll.kernel32
+        pid = wt.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        if not pid.value or int(pid.value) == os.getpid():
+            return False
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid.value))
+        if not handle:
+            return False
+        try:
+            buf = ctypes.create_unicode_buffer(512)
+            size = wt.DWORD(512)
+            if kernel32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
+                return Path(buf.value).name.lower() == "attila.exe"
+        finally:
+            kernel32.CloseHandle(handle)
+    except Exception:  # noqa: BLE001
+        return False
+    return False
+
+
 def _find_attila_hwnd() -> int | None:
     if sys.platform != "win32":
         return None
@@ -77,10 +104,12 @@ def _find_attila_hwnd() -> int | None:
                 buf = ctypes.create_unicode_buffer(length + 1)
                 user32.GetWindowTextW(hwnd, buf, length + 1)
                 title = buf.value.strip().lower()
-                if title == "total war: attila":
+                if title.startswith(("attila llm ai", "attila smart ai")):
+                    return True
+                if title == "total war: attila" and _hwnd_is_attila_exe(hwnd):
                     exact.append(hwnd)
                     return False
-                if "attila" in title:
+                if _hwnd_is_attila_exe(hwnd):
                     cr = wt.RECT()
                     if user32.GetClientRect(hwnd, ctypes.byref(cr)) and cr.right >= 640 and cr.bottom >= 480:
                         fallback.append(hwnd)

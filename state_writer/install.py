@@ -358,9 +358,9 @@ def inspect_environment(game_root: Path) -> dict[str, object]:
     if twase_cfg.is_file():
         cfg_text = twase_cfg.read_text(encoding="utf-8", errors="ignore")
         for line in cfg_text.splitlines():
-            s = line.strip().lower().replace(" ", "")
-            if s.startswith("auto_load_mods="):
-                auto_load_enabled = s.endswith("=true")
+            clean = line.split("#", 1)[0].strip().lower().replace(" ", "")
+            if clean.startswith("auto_load_mods="):
+                auto_load_enabled = clean == "auto_load_mods=true"
 
     campaigns_dir = game_root / "data" / "campaigns"
     existing_mods: dict[str, list[str]] = {}
@@ -541,26 +541,37 @@ def twase_bundle_dir(root: Path | None = None) -> Path | None:
 
 
 def _enable_twase_auto_load(cfg_path: Path) -> bool:
-    """Set auto_load_mods = true inside TWASE config.ini while preserving other settings."""
+    """Set auto_load_mods = true inside TWASE config.ini while preserving valid TOML and other settings."""
     text = cfg_path.read_text(encoding="utf-8", errors="ignore")
     lines = text.splitlines(keepends=True)
     changed = False
     found = False
+    scripting_header_idx: int | None = None
     new_lines: list[str] = []
     for line in lines:
-        stripped = line.strip().lower().replace(" ", "")
+        code_part = line.split("#", 1)[0]
+        stripped = code_part.strip().lower().replace(" ", "")
+        if stripped == "[scripting]" and scripting_header_idx is None:
+            scripting_header_idx = len(new_lines)
         if stripped.startswith("auto_load_mods="):
             found = True
-            if not stripped.endswith("=true"):
+            if stripped != "auto_load_mods=true":
                 ending = "\r\n" if line.endswith("\r\n") else ("\n" if line.endswith("\n") else "")
                 new_lines.append(f"auto_load_mods = true{ending}")
                 changed = True
                 continue
         new_lines.append(line)
     if not found:
-        if new_lines and not new_lines[-1].endswith(("\n", "\r")):
-            new_lines.append("\n")
-        new_lines.append("[scripting]\nauto_load_mods = true\n")
+        if scripting_header_idx is not None:
+            hdr_line = new_lines[scripting_header_idx]
+            ending = "\r\n" if hdr_line.endswith("\r\n") else "\n"
+            if not hdr_line.endswith(("\n", "\r")):
+                new_lines[scripting_header_idx] = hdr_line + ending
+            new_lines.insert(scripting_header_idx + 1, f"auto_load_mods = true{ending}")
+        else:
+            if new_lines and not new_lines[-1].endswith(("\n", "\r")):
+                new_lines.append("\n")
+            new_lines.append("[scripting]\nauto_load_mods = true\n")
         changed = True
     if changed:
         cfg_path.write_text("".join(new_lines), encoding="utf-8")
@@ -645,16 +656,30 @@ def _norm_ipc_path(path_str: str) -> str:
     return norm.casefold() if os.name == "nt" else norm
 
 
+def _strip_lua_dir_var(content: str, var_name: str) -> str:
+    pattern = re.compile(rf'^local {re.escape(var_name)} = "[^"]*"', re.MULTILINE)
+    return pattern.sub(f'local {var_name} = "<IPC>"', content.replace("\r\n", "\n"), count=1)
+
+
 def inspect_campaign_bridge(
     game_root: Path,
     campaigns: list[str],
     *,
     repo_root: Path | None = None,
 ) -> dict[str, Any]:
-    """Verify state_reader & state_writer scripts exist AND point to this app's IPC directory."""
+    """Verify state_reader & state_writer scripts exist, match this release, and point to this app's IPC dir."""
     data_base = app_paths.data_root() if repo_root is None else repo_root
     expected_reader = _norm_ipc_path(str((data_base / "state_reader").resolve()))
     expected_writer = _norm_ipc_path(str((data_base / "state_writer").resolve()))
+    expected_bodies: dict[str, str | None] = {}
+    for mod_name, src_path, var_name in (
+        ("state_reader", READER_LUA_SOURCE, "DEFAULT_DIR"),
+        ("state_writer", LUA_SOURCE, "DEFAULT_BASE_DIR"),
+    ):
+        try:
+            expected_bodies[mod_name] = _strip_lua_dir_var(src_path.read_text(encoding="utf-8"), var_name)
+        except OSError:
+            expected_bodies[mod_name] = None
 
     issues: list[str] = []
     checked: list[str] = []
@@ -685,6 +710,10 @@ def inspect_campaign_bridge(
             embedded = _extract_lua_dir_var(content, var_name)
             if embedded is None or _norm_ipc_path(embedded) != expected:
                 camp_issues.append(f"{mod_name} path mismatch")
+                continue
+            exp_body = expected_bodies.get(mod_name)
+            if exp_body is not None and _strip_lua_dir_var(content, var_name) != exp_body:
+                camp_issues.append(f"{mod_name} outdated")
         if camp_issues:
             issues.append(f"{camp} ({', '.join(camp_issues)})")
 
@@ -698,6 +727,61 @@ def inspect_campaign_bridge(
     return {"ok": ok, "campaigns": checked, "issues": issues, "detail": detail}
 
 
+def _ansi_safe_ipc_dir(target: Path) -> str:
+    """Return an ASCII-safe POSIX path for 32-bit Lua 5.1 io.open on Windows.
+
+    Lua 5.1 inside Attila.exe uses the legacy Windows ANSI codepage (not UTF-8), so raw
+    UTF-8 non-ASCII characters (e.g. accented/Cyrillic/CJK usernames) fail every io.open().
+    Tries Windows 8.3 GetShortPathNameW first, falling back to a non-admin NTFS junction
+    under %PUBLIC%\\ATTILA_LLM_AI_IPC when 8.3 short names are disabled on the volume.
+    """
+    resolved = target.resolve()
+    posix = resolved.as_posix()
+    if os.name != "nt" or posix.isascii():
+        return posix
+    try:
+        resolved.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return posix
+    # 1. Try Windows 8.3 short path (zero extra directories, resolves back to exact long path).
+    try:
+        import ctypes
+
+        buf = ctypes.create_unicode_buffer(1024)
+        n = ctypes.windll.kernel32.GetShortPathNameW(str(resolved), buf, len(buf))
+        if n and n < len(buf) and buf.value.isascii():
+            return Path(buf.value).as_posix()
+    except Exception:  # noqa: BLE001
+        pass
+    # 2. Fallback when 8.3 names are disabled: non-admin NTFS junction under %PUBLIC%.
+    try:
+        public_root = Path(os.environ.get("PUBLIC") or r"C:\Users\Public")
+        if public_root.is_dir() and str(public_root).isascii():
+            digest = hashlib.sha256(str(resolved).casefold().encode("utf-8")).hexdigest()[:12]
+            junc_parent = public_root / "ATTILA_LLM_AI_IPC"
+            junc_parent.mkdir(parents=True, exist_ok=True)
+            junc = junc_parent / f"{target.name}_{digest}"
+            if junc.exists():
+                try:
+                    if junc.resolve() == resolved:
+                        return junc.as_posix()
+                except OSError:
+                    pass
+            else:
+                subprocess.run(
+                    ["cmd.exe", "/d", "/c", "mklink", "/J", str(junc), str(resolved)],
+                    capture_output=True,
+                    timeout=5,
+                    shell=False,
+                    **_no_window_kwargs(),
+                )
+                if junc.exists() and junc.as_posix().isascii():
+                    return junc.as_posix()
+    except Exception:  # noqa: BLE001
+        pass
+    return posix
+
+
 def render_lua_source(src: Path, kind: str, repo_root: Path | None = None) -> str:
     """Render an additive Lua mod script with this workspace's writable IPC path."""
     text = src.read_text(encoding="utf-8")
@@ -706,7 +790,7 @@ def render_lua_source(src: Path, kind: str, repo_root: Path | None = None) -> st
         return text
     var_name, folder_name = spec
     data_base = app_paths.data_root() if repo_root is None else repo_root
-    target_dir = (data_base / folder_name).resolve().as_posix()
+    target_dir = _ansi_safe_ipc_dir(data_base / folder_name)
     pattern = re.compile(rf'^local {re.escape(var_name)} = "[^"]*"', re.MULTILINE)
     rendered, count = pattern.subn(
         lambda _m: f"local {var_name} = {json.dumps(target_dir, ensure_ascii=False)}",

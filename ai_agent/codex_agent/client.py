@@ -123,6 +123,9 @@ def _fits_exec_instructions_arg(text: str, *, executable: str | None = None) -> 
     return len(subprocess.list2cmdline(["-c", encoded])) <= MAX_WIN_EXEC_CMDLINE_CHARS - 3072
 
 
+from ai_agent.proc_utils import kill_process_tree, positive_cache, run_with_tree_timeout
+
+
 def _no_window_kwargs() -> dict[str, object]:
     """Prevent Windows console windows from flashing and stealing fullscreen focus."""
     if os.name != "nt":
@@ -161,8 +164,7 @@ def _read_cli_output(cmd: list[str], timeout: float = 20.0, *, include_stderr: b
         try:
             out, err = proc.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.communicate()
+            kill_process_tree(proc)
             return None
     except Exception:  # noqa: BLE001 - a failed probe only means "no optional flags"
         return None
@@ -196,9 +198,9 @@ def find_codex() -> str:
     raise FileNotFoundError("codex CLI not found on PATH or standard install locations.")
 
 
-@functools.lru_cache(maxsize=8)
+@positive_cache(maxsize=8)
 def cli_features(executable: str) -> frozenset[str]:
-    """Feature names `codex features list` reports (cached; empty when it cannot be read)."""
+    """Feature names `codex features list` reports (cached on success; empty when it cannot be read)."""
     text = _read_cli_output([executable, "features", "list"])
     names: set[str] = set()
     for line in (text or "").splitlines():
@@ -262,9 +264,9 @@ def lean_catalog_text(raw: str) -> str | None:
     return json.dumps(data, ensure_ascii=False)
 
 
-@functools.lru_cache(maxsize=8)
+@positive_cache(maxsize=8)
 def lean_model_catalog(executable: str) -> str | None:
-    """The installed model catalog (`codex debug models`) without tool fields; cached, None on failure."""
+    """The installed model catalog (`codex debug models`) without tool fields; cached on success, None on failure."""
     raw = _read_cli_output([executable, "debug", "models"], include_stderr=False)
     return lean_catalog_text(raw) if raw else None
 
@@ -400,6 +402,7 @@ class CodexAppServerSession:
         self._req_id = 0
         self._thread_id: str | None = None
         self._workdir: str | None = None
+        self._closed: bool = False
         self.last_usage: dict[str, int] | None = None
         self.usage_log: list[dict[str, int]] = []
 
@@ -409,7 +412,7 @@ class CodexAppServerSession:
 
     @property
     def is_alive(self) -> bool:
-        return self._proc is None or self._proc.poll() is None
+        return not self._closed and (self._proc is None or self._proc.poll() is None)
 
     def _next_id(self) -> int:
         self._req_id += 1
@@ -470,8 +473,11 @@ class CodexAppServerSession:
         return entries
 
     def _ensure_process(self) -> None:
+        if self._closed:
+            raise RuntimeError("codex app-server session is closed")
         if self._proc is not None and self._proc.poll() is not None:
             self.close(kill=True)
+            self._closed = False
         if self._proc is None:
             executable = find_codex()
             if self._external_workdir:
@@ -492,16 +498,20 @@ class CodexAppServerSession:
                 stderr=subprocess.PIPE,
                 text=True,
                 encoding="utf-8",
+                errors="replace",
                 bufsize=1,
                 shell=False,
                 cwd=self._workdir,
                 **_no_window_kwargs(),
             )
+            proc_ref = self._proc
+            events_ref = self._events
+            stderr_ref = self._stderr_chunks
 
             def _read_stdout() -> None:
-                assert self._proc is not None and self._proc.stdout is not None
+                assert proc_ref.stdout is not None
                 try:
-                    for raw in self._proc.stdout:
+                    for raw in proc_ref.stdout:
                         s = raw.strip()
                         if not s:
                             continue
@@ -510,14 +520,19 @@ class CodexAppServerSession:
                         except json.JSONDecodeError:
                             continue
                         if isinstance(evt, dict):
-                            self._events.put(evt)
+                            events_ref.put(evt)
+                except OSError:
+                    pass
                 finally:
-                    self._events.put(None)
+                    events_ref.put(None)
 
             def _read_stderr() -> None:
-                assert self._proc is not None and self._proc.stderr is not None
-                for raw in self._proc.stderr:
-                    self._stderr_chunks.append(raw)
+                assert proc_ref.stderr is not None
+                try:
+                    for raw in proc_ref.stderr:
+                        stderr_ref.append(raw)
+                except OSError:
+                    pass
 
             self._reader_thread = threading.Thread(target=_read_stdout, daemon=True)
             self._stderr_thread = threading.Thread(target=_read_stderr, daemon=True)
@@ -634,6 +649,7 @@ class CodexAppServerSession:
                 return text
 
     def close(self, *, kill: bool = False) -> None:
+        self._closed = True
         proc, workdir, owns_workdir = self._proc, self._workdir, self._owns_workdir
         self._proc, self._workdir, self._owns_workdir = None, None, False
         self._thread_id = None
@@ -650,11 +666,7 @@ class CodexAppServerSession:
                     except subprocess.TimeoutExpired:
                         kill = True
                 if kill:
-                    try:
-                        proc.kill()
-                        proc.wait(timeout=1.5)
-                    except (OSError, subprocess.TimeoutExpired):
-                        pass
+                    kill_process_tree(proc, wait_s=1.5)
             for stream in (proc.stdout, proc.stderr):
                 close_fn = getattr(stream, "close", None)
                 if callable(close_fn):
@@ -748,12 +760,12 @@ class CodexSession:
             try:
                 self.prestart()
                 if self._app is not None:
-                    self._step += 1
                     reply = self._app.ask(prompt)
+                    self._step += 1
                     self.thread_id = self._app.thread_id
                     self.last_usage = dict(self._app.last_usage) if self._app.last_usage else None
                     return reply
-            except (OSError, RuntimeError, ValueError):
+            except (OSError, RuntimeError, ValueError, TimeoutError):
                 if self._app is not None:
                     self._app.close(kill=True)
                     self._app = None
@@ -793,16 +805,12 @@ class CodexSession:
                 overrides=isolation_overrides(executable) + self._catalog,
                 system_prompt=self.system_prompt,
             )
-            res = subprocess.run(
+            res = run_with_tree_timeout(
                 cmd,
                 input=exec_prompt,
-                text=True,
-                encoding="utf-8",
-                capture_output=True,
                 timeout=self.timeout,
-                shell=False,
                 cwd=self._workdir,
-                **_no_window_kwargs(),
+                orig_run=_ORIG_SUBPROCESS_RUN,
             )
             if res.returncode != 0:
                 detail = (res.stderr or res.stdout or "").strip()[-300:]
@@ -881,16 +889,12 @@ def send_message(
                 overrides=overrides,
                 system_prompt=system_prompt,
             )
-            res = subprocess.run(
+            res = run_with_tree_timeout(
                 cmd,
                 input=prompt,
-                text=True,
-                encoding="utf-8",
-                capture_output=True,
                 timeout=timeout,
-                shell=False,
                 cwd=str(wd_path),
-                **_no_window_kwargs(),
+                orig_run=_ORIG_SUBPROCESS_RUN,
             )
         else:
             with tempfile.TemporaryDirectory(prefix="tw_codex_") as tmp_workdir:
@@ -903,16 +907,12 @@ def send_message(
                     overrides=overrides,
                     system_prompt=system_prompt,
                 )
-                res = subprocess.run(
+                res = run_with_tree_timeout(
                     cmd,
                     input=prompt,
-                    text=True,
-                    encoding="utf-8",
-                    capture_output=True,
                     timeout=timeout,
-                    shell=False,
                     cwd=tmp_workdir,
-                    **_no_window_kwargs(),
+                    orig_run=_ORIG_SUBPROCESS_RUN,
                 )
         if res.returncode != 0:
             detail = (res.stderr or res.stdout or "").strip()[-300:]

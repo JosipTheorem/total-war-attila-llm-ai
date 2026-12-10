@@ -8,6 +8,7 @@ MK 1212 AD, The Dawnless Days (LOTR), Ancient Empires, and other mods without ha
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 import re
 import struct
@@ -30,21 +31,27 @@ def list_pack_entries(pack_path: Path) -> dict[str, tuple[int, int]]:
             if len(hdr) < 24:
                 return {}
             flags, _dep_cnt, dep_size, file_cnt, idx_size, _ts = struct.unpack("<6I", hdr)
-            fh.seek(28 + dep_size)
+            if bool(flags & 0x80) or idx_size == 0:
+                return {}
+            # Extended header (0x100) adds 20 bytes between the 28-byte header and dependency table.
+            ext_hdr = 20 if (flags & 0x100) else 0
+            fh.seek(28 + ext_hdr + dep_size)
             idx = fh.read(idx_size)
             if len(idx) < idx_size:
                 return {}
-            off = 28 + dep_size + idx_size
+            off = 28 + ext_hdr + dep_size + idx_size
             pos = 0
             out: dict[str, tuple[int, int]] = {}
-            has_ts = bool(flags & 0x10)
+            # Real PFH4/PFH5 bitmask: 0x40 = HAS_INDEX_WITH_TIMESTAMPS (4 bytes),
+            # PFH5 also adds a 1-byte is_compressed flag immediately before each NUL-terminated path.
+            has_ts = bool(flags & 0x40)
+            is_pfh5 = magic == b"PFH5"
+            entry_prefix = 4 + (4 if has_ts else 0) + (1 if is_pfh5 else 0)
             for _ in range(file_cnt):
-                if pos + 4 > len(idx):
+                if pos + entry_prefix > len(idx):
                     break
                 size = struct.unpack_from("<I", idx, pos)[0]
-                pos += 4
-                if has_ts:
-                    pos += 4
+                pos += entry_prefix
                 nul = idx.find(b"\x00", pos)
                 if nul == -1:
                     break
@@ -168,21 +175,64 @@ def _clean_description(text: str, *, max_chars: int = 750) -> str:
 
 
 def _resolve_active_mod_packs(game_root: Path) -> list[Path]:
-    used_mods = game_root / "used_mods.txt"
-    if not used_mods.is_file():
-        return []
-    try:
-        parsed = parse_used_mods(used_mods, game_root)
-    except OSError:
-        return []
-    search_dirs = [game_root / "data", *(Path(d) for d in (parsed.get("working_directories") or []))]
     packs: list[Path] = []
-    for mod_name in parsed.get("mods") or []:
-        for folder in search_dirs:
-            cand = folder / mod_name
-            if cand.is_file():
-                packs.append(cand)
-                break
+    seen: set[str] = set()
+
+    def _add(p: Path) -> None:
+        if not p.is_file():
+            return
+        try:
+            key = str(p.resolve()).casefold()
+        except OSError:
+            key = str(p).casefold()
+        if key not in seen:
+            seen.add(key)
+            packs.append(p)
+
+    # 1. used_mods.txt + user.script.txt (resolving relative working directories against game_root)
+    script_paths: list[Path] = [game_root / "used_mods.txt"]
+    appdata = os.environ.get("APPDATA", "").strip()
+    if appdata:
+        u_script = Path(appdata) / "The Creative Assembly" / "Attila" / "scripts" / "user.script.txt"
+        if u_script.is_file():
+            script_paths.append(u_script)
+    for sp in script_paths:
+        if not sp.is_file():
+            continue
+        try:
+            parsed = parse_used_mods(sp, game_root)
+        except OSError:
+            continue
+        search_dirs = [game_root / "data"]
+        for d in parsed.get("working_directories") or []:
+            dp = Path(d)
+            search_dirs.append(dp if dp.is_absolute() else (game_root / dp))
+        for mod_name in parsed.get("mods") or []:
+            for folder in search_dirs:
+                cand = folder / mod_name
+                if cand.is_file():
+                    _add(cand)
+                    break
+            else:
+                if mod_name.lower().startswith(("data/", "data\\")):
+                    _add(game_root / mod_name)
+
+    # 2. Movie-type packs (flags & 7 == 4) in data/ are auto-loaded by Attila unconditionally.
+    data_dir = game_root / "data"
+    if data_dir.is_dir():
+        try:
+            for p in sorted(data_dir.glob("*.pack")):
+                try:
+                    with p.open("rb") as fh:
+                        hdr = fh.read(8)
+                    if len(hdr) == 8 and hdr[:4] in (b"PFH4", b"PFH5"):
+                        flags = struct.unpack_from("<I", hdr, 4)[0]
+                        if (flags & 7) == 4:
+                            _add(p)
+                except OSError:
+                    continue
+        except OSError:
+            pass
     return packs
 
 
@@ -213,9 +263,16 @@ def load_campaign_faction_descriptions(
     esf_desc_keys: dict[str, list[str]] = {}
     target_esf = f"campaigns\\{camp}\\startpos.esf"
 
-    # 1. Vanilla fallback: local_en.pack + loose data/campaigns/<camp>/startpos.esf
-    vanilla_loc = root / "data" / "local_en.pack"
-    if vanilla_loc.is_file():
+    # 1. Vanilla fallback: local_en.pack (or any installed local_*.pack for non-English Steam) + loose startpos.esf
+    vanilla_loc_packs: list[Path] = []
+    data_dir = root / "data"
+    if data_dir.is_dir():
+        en_pack = data_dir / "local_en.pack"
+        if en_pack.is_file():
+            vanilla_loc_packs.append(en_pack)
+        else:
+            vanilla_loc_packs.extend(sorted(data_dir.glob("local_*.pack")))
+    for vanilla_loc in vanilla_loc_packs:
         v_entries = list_pack_entries(vanilla_loc)
         for vname, (off, sz) in v_entries.items():
             if vname.endswith(".loc") and "start_pos_factions" in vname:

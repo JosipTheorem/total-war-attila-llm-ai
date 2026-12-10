@@ -34,9 +34,9 @@ OPTION1_FACTIONS: tuple[str, ...] = (
 OPTION1_AI: dict[str, config.AISettings] = {
     "mk_fact_venice": config.AISettings("codex", "gpt-6-luna", "medium"),
     "mk_fact_milan": config.AISettings("agy", "gemini-4-hydrogen-low", "low"),
-    "mk_fact_austria": config.AISettings("agy", "gemini-3.8-flash-low", "low"),
+    "mk_fact_austria": config.AISettings("agy", "gemini-4-hydrogen-low", "low"),
     "mk_fact_bulgaria": config.AISettings("agy", "gemini-4-hydrogen-low", "low"),
-    "mk_fact_nicaea": config.AISettings("agy", "gemini-3.8-flash-low", "low"),
+    "mk_fact_nicaea": config.AISettings("agy", "gemini-4-hydrogen-low", "low"),
 }
 
 DATA_DIR = app_paths.launcher_data_dir()
@@ -860,17 +860,26 @@ def read_faction_memory(profile_name: str, faction_key: str, base: Path = DATA_D
 
 def reset_faction_memory(profile_name: str, faction_key: str | None = None, base: Path = DATA_DIR) -> int:
     folder = memory_dir(profile_name, base)
-    if not folder.is_dir():
-        return 0
+    removed = 0
     if faction_key is not None:
+        if not folder.is_dir():
+            return 0
         target = folder / f"{_key(faction_key, 'faction')}.json"
         if target.is_file():
             target.unlink()
             return 1
         return 0
-    removed = 0
-    for path in folder.glob("*.json"):
-        if path.is_file():
-            path.unlink()
-            removed += 1
+    if folder.is_dir():
+        for path in folder.glob("*.json"):
+            if path.is_file():
+                path.unlink()
+                removed += 1
+    session_dir = base / "sessions" / _profile_id(profile_name)
+    for slot_file in ("campaign_slots.json", "campaign_slot_swap.json"):
+        p = session_dir / slot_file
+        if p.is_file():
+            try:
+                p.unlink()
+            except OSError:
+                pass
     return removed

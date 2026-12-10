@@ -57,6 +57,11 @@ _QUIET_ENV = {
 }
 
 
+from ai_agent.proc_utils import kill_process_tree, positive_cache, run_with_tree_timeout
+
+_ORIG_SUBPROCESS_RUN = subprocess.run
+
+
 def _no_window_kwargs() -> dict[str, Any]:
     """Prevent Windows console windows from flashing and stealing fullscreen focus."""
     if os.name != "nt":
@@ -96,23 +101,19 @@ def find_claude() -> str:
     raise FileNotFoundError("claude CLI not found on PATH or standard install locations.")
 
 
-@functools.lru_cache(maxsize=8)
+@positive_cache(maxsize=8)
 def cli_help(executable: str) -> str:
-    """Return `claude --help` text (cached), or "" when it cannot be read."""
+    """Return `claude --help` text (cached on success), or "" when it cannot be read."""
     try:
-        res = subprocess.run(
+        res = run_with_tree_timeout(
             [executable, "--help"],
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            capture_output=True,
-            timeout=20,
-            shell=False,
-            **_no_window_kwargs(),
+            timeout=20.0,
+            orig_run=_ORIG_SUBPROCESS_RUN,
         )
     except (OSError, subprocess.SubprocessError):
         return ""
-    return f"{res.stdout or ''}\n{res.stderr or ''}"
+    text = f"{res.stdout or ''}\n{res.stderr or ''}"
+    return text if text.strip() else ""
 
 
 def _supports(help_text: str, flag: str) -> bool:
@@ -295,6 +296,7 @@ class ClaudeSession:
         self._lines: queue.Queue[str | None] = queue.Queue()
         self._stderr_chunks: deque[str] = deque(maxlen=200)
         self._turns_completed = 0
+        self._closed = False
         self.last_usage: dict[str, int] | None = None
         self.usage_log: list[dict[str, int]] = []
 
@@ -314,13 +316,15 @@ class ClaudeSession:
 
     @property
     def is_alive(self) -> bool:
-        return self._proc is None or self._proc.poll() is None
+        return not self._closed and (self._proc is None or self._proc.poll() is None)
 
     def prestart(self) -> None:
         """Spawn the CLI early so it idles on stdin; no model call happens until ask()."""
         self._start()
 
     def _start(self) -> None:
+        if self._closed:
+            raise RuntimeError("claude session is closed")
         if self._proc is not None:
             return
         executable = find_claude()
@@ -355,6 +359,7 @@ class ClaudeSession:
             stderr=subprocess.PIPE,
             text=True,
             encoding="utf-8",
+            errors="replace",
             bufsize=1,
             shell=False,
             cwd=self._workdir,
@@ -433,11 +438,13 @@ class ClaudeSession:
             if self._turns_completed != 0 or str(exc).startswith("claude error:"):
                 raise
             self.close(kill=True)
+            self._closed = False
             reply = self._ask_once(prompt)
         self._turns_completed += 1
         return reply
 
     def close(self, *, kill: bool = False) -> None:
+        self._closed = True
         proc, workdir, owns_workdir = self._proc, self._workdir, self._owns_workdir
         self._proc, self._workdir, self._owns_workdir = None, None, False
         if proc is not None:
@@ -452,11 +459,7 @@ class ClaudeSession:
                 except subprocess.TimeoutExpired:
                     kill = True
             if kill and proc.poll() is None:
-                try:
-                    proc.kill()
-                    proc.wait(timeout=2.0)
-                except (OSError, subprocess.TimeoutExpired):
-                    pass
+                kill_process_tree(proc, wait_s=2.0)
         if workdir and owns_workdir:
             shutil.rmtree(workdir, ignore_errors=True)
 
@@ -506,31 +509,23 @@ def send_message(
     if workdir is not None:
         wd_path = Path(workdir)
         wd_path.mkdir(parents=True, exist_ok=True)
-        res = subprocess.run(
+        res = run_with_tree_timeout(
             cmd,
             input=prompt,
-            text=True,
-            encoding="utf-8",
-            capture_output=True,
             timeout=timeout,
-            shell=False,
             cwd=str(wd_path),
             env=build_env(thinking, help_text),
-            **_no_window_kwargs(),
+            orig_run=_ORIG_SUBPROCESS_RUN,
         )
     else:
         with tempfile.TemporaryDirectory(prefix="tw_claude_") as tmp_workdir:
-            res = subprocess.run(
+            res = run_with_tree_timeout(
                 cmd,
                 input=prompt,
-                text=True,
-                encoding="utf-8",
-                capture_output=True,
                 timeout=timeout,
-                shell=False,
                 cwd=tmp_workdir,
                 env=build_env(thinking, help_text),
-                **_no_window_kwargs(),
+                orig_run=_ORIG_SUBPROCESS_RUN,
             )
     if res.returncode != 0:
         detail = (res.stderr or res.stdout or "").strip()[-300:]

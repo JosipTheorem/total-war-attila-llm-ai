@@ -361,7 +361,7 @@ BUILTIN_PROFILES: dict[str, tuple[str, str, tuple[str, str | None, str | None]]]
     "vanilla-ollama": ("Vanilla · Ollama (local)",
                        "Vanilla ATTILA · Western Roman Empire on a free local model via Ollama (no thinking). "
                        "Pick one of your installed models in Settings if this one is missing.",
-                       ("ollama", "qwen3.5:9b-q4_K_M", "none")),
+                       ("ollama", "qwen3.5:9b", "none")),
 }
 DEFAULT_PROFILE = "vanilla-agy"
 PROFILE_LABELS = {name: label for name, (label, _hint, _ai) in BUILTIN_PROFILES.items()}
@@ -388,7 +388,7 @@ PERSONALITIES = {
     "austria_alpine_survivor.txt": "Austria Alpine Survivor",
     "lotr_erebor.txt": "Erebor",
 }
-BRIDGE_CHECKS = {"Reader and writer campaign scripts", "Writer DLL"}
+BRIDGE_CHECKS = {"TWASE and auto-load", "Reader and writer campaign scripts", "Writer DLL"}
 BG, PANEL, INSET, EDGE = "#181e25", "#222a33", "#191f27", "#36424e"
 TEXT, MUTED, GOLD = "#f3ede0", "#b6c1ca", "#eac583"
 BADGES = {
@@ -1810,6 +1810,10 @@ class Launcher:
         ))
 
     def _load_selected(self) -> None:
+        if self.phase != "idle":
+            self.profile_display.set(self.profile_labels.get(self.profile_name.get(), self.profile_name.get()))
+            self._set_status("Stop the current session before switching profiles.", tone="warn")
+            return
         display = self.profile_display.get()
         name = next((key for key, label in self.profile_labels.items() if label == display), display)
         if name.strip() == self.profile_name.get().strip():
@@ -1934,6 +1938,9 @@ class Launcher:
             self._save(new_id.strip(), parent=self.root, save_as=True)
 
     def _delete_profile(self, parent: tk.Misc | None = None) -> None:
+        if self.phase != "idle":
+            self._set_status("Stop the current session before deleting a profile.", tone="warn")
+            return
         pid = self.profile_name.get().strip()
         if pid in ("mk1212", "custom"):
             return
@@ -1949,7 +1956,10 @@ class Launcher:
             return
         self._profile_names()
         self.saved_snapshot = ""
-        self._load(DEFAULT_PROFILE)
+        try:
+            self._load(DEFAULT_PROFILE)
+        except (OSError, ValueError, TypeError):
+            self._apply(_profile_template(DEFAULT_PROFILE))
         self._set_status(f"Deleted profile '{pid}'.")
         if parent is not None and isinstance(parent, tk.Toplevel):
             parent.destroy()
@@ -2981,24 +2991,34 @@ class Launcher:
             else:
                 profile = self._profile()
                 action_profile = self._check_signature()
-                resolved = profiles.resolve_profile(profile)
-                if name == "start" and not resolved.save_name:
-                    raise ValueError("Select a Save game before launching Attila (or open Attila and use Attach).")
-                if name == "install" and not messagebox.askokcancel(
-                    "Install bridge",
-                    f"Install/sync the reader, writer and writer DLL for all detected campaigns "
-                    f"(vanilla, DLCs, and active mods) under\n"
-                    f"{resolved.game_root}? Attila must be closed.", parent=self.advanced or self.root,
-                ):
-                    return
-                if name == "uninstall" and not messagebox.askokcancel(
-                    "Uninstall bridge",
-                    f"Remove the LLM AI bridge scripts and state_writer.dll from\n"
-                    f"{resolved.game_root}?\n(TWASE is kept so other mods keep working. Attila must be closed.)",
-                    parent=self.advanced or self.root,
-                ):
-                    return
-                command = {"cmd": name, "profile": profile}
+                if name in ("install", "uninstall"):
+                    self._cancel_check()
+                    raw_root = str(profile.get("game_root") or "").strip()
+                    if not raw_root:
+                        raise ValueError("Choose your Total War: ATTILA folder in Settings first.")
+                    bridge_root = Path(raw_root).expanduser().resolve()
+                    if name == "install" and not messagebox.askokcancel(
+                        "Install bridge",
+                        f"Install/sync the reader, writer and writer DLL for all detected campaigns "
+                        f"(vanilla, DLCs, and active mods) under\n"
+                        f"{bridge_root}? Attila must be closed.", parent=self.advanced or self.root,
+                    ):
+                        return
+                    if name == "uninstall" and not messagebox.askokcancel(
+                        "Uninstall bridge",
+                        f"Remove the LLM AI bridge scripts and state_writer.dll from\n"
+                        f"{bridge_root}?\n(TWASE is kept so other mods keep working. Attila must be closed.)",
+                        parent=self.advanced or self.root,
+                    ):
+                        return
+                    if self.phase != "idle" or self.closing:
+                        return
+                    command = {"cmd": name, "profile": profile}
+                else:
+                    resolved = profiles.resolve_profile(profile)
+                    if name == "start" and not resolved.save_name:
+                        raise ValueError("Select a Save game before launching Attila (or open Attila and use Attach).")
+                    command = {"cmd": name, "profile": profile}
             self.client.send(command)
         except (OSError, ValueError, TypeError) as exc:
             self.status.set(str(exc))
@@ -3027,10 +3047,16 @@ class Launcher:
         self._render_checks()
 
     def _control(self, name: str) -> None:
+        pending_ctrl = getattr(self, "_pending_control", None)
+        if name in ("pause", "resume", "recover") and pending_ctrl == (name, self.phase):
+            return
         try:
             self.client.send({"cmd": name})
         except (OSError, ValueError) as exc:
             self.status.set(str(exc))
+            return
+        if name in ("pause", "resume", "recover"):
+            self._pending_control = (name, self.phase)
 
     def _chat_visible(self) -> bool:
         return self.tabs.select() == str(self.chat_tab) or (hasattr(self, "overlay") and self.overlay.is_visible)
@@ -3068,9 +3094,18 @@ class Launcher:
         self._read_court()
         self._set_buttons()
 
-    def _overlay_send(self, text: str) -> None:
-        self.message.set(text)
-        self._send_chat()
+    def _overlay_send(self, text: str) -> bool:
+        if self.phase != "watching" or not self._court_open(self.court.get()) or self.pending_message is not None:
+            return False
+        clean = text.strip()
+        if not clean or len(clean) > MAX_CHAT_TEXT:
+            self.status.set(f"Enter a message up to {MAX_CHAT_TEXT} characters.")
+            return False
+        if self._control_court("send_chat", text=clean):
+            self.pending_message = clean
+            self._set_buttons()
+            return True
+        return False
 
     def _apply_borderless(self, *, quiet: bool = False) -> None:
         ok, msg = overlay_mod.apply_borderless_attila()
@@ -3296,6 +3331,7 @@ class Launcher:
     def _handle_session(self, record: dict[str, Any]) -> None:
         previous = self.phase
         self.phase = record.get("phase", "idle")
+        self._pending_control = None
         if self.phase != "watching":
             self.turn_faction = None
             self.thinking_faction = None
@@ -3376,13 +3412,18 @@ class Launcher:
             self._update_choices()
             watched_before = list(self.raw.get("watched", []))
             inv_before = self._invalid_roster_keys()
+            pruned_human: list[str] = []
             pruned_dead: list[str] = []
-            # Automatically clear dead/eliminated factions from the watched selection when loading/scanning
-            # a save from the same campaign (at least 1 watched faction is still alive). If ALL watched
-            # factions are missing (e.g. wrong mod/campaign loaded), keep them flagged for manual review.
-            if inv_before and len(inv_before) < len(watched_before):
+            # Only auto-prune the editable roster during idle Scan; during active Play/Attach/Resume
+            # let the worker exclude dead/human factions for this session without dirtying the saved profile.
+            if self.phase in ("idle", "checking") and inv_before and len(inv_before) < len(watched_before):
                 inv_set = set(inv_before)
-                pruned_dead = [k for k in watched_before if k in inv_set]
+                for k in watched_before:
+                    if k in inv_set:
+                        if self.scanned_player and k == self.scanned_player:
+                            pruned_human.append(k)
+                        else:
+                            pruned_dead.append(k)
                 self.raw["watched"] = [k for k in watched_before if k not in inv_set]
                 self._mark_profile_dirty()
             self._refresh_roster(self._selected_faction())
@@ -3390,13 +3431,16 @@ class Launcher:
             turn = record.get("turn")
             player_str = f" · Player: {self._faction_name(self.scanned_player)}" if self.scanned_player else ""
             inv = self._invalid_roster_keys()
-            pruned_str = (
-                f" · Cleared {len(pruned_dead)} dead/unavailable ({', '.join(self._faction_name(k) for k in pruned_dead[:4])}"
-                + ("…" if len(pruned_dead) > 4 else "")
-                + ")"
-                if pruned_dead
-                else ""
-            )
+            pruned_notes: list[str] = []
+            if pruned_human:
+                pruned_notes.append(f"Excluded your faction ({self._faction_name(pruned_human[0])})")
+            if pruned_dead:
+                pruned_notes.append(
+                    f"Cleared {len(pruned_dead)} dead/unavailable ({', '.join(self._faction_name(k) for k in pruned_dead[:4])}"
+                    + ("…" if len(pruned_dead) > 4 else "")
+                    + ")"
+                )
+            pruned_str = (" · " + "; ".join(pruned_notes)) if pruned_notes else ""
             inv_str = f" · ⚠ {len(inv)} roster entry invalid (click Remove Invalid)" if inv else ""
             self.choice_status.set(
                 f"Scanned open campaign ({self.scanned_campaign or 'live'}): {count} AI factions"
@@ -3406,10 +3450,9 @@ class Launcher:
                 + inv_str
                 + "."
             )
-            if pruned_dead:
+            if pruned_notes:
                 self._set_status(
-                    f"Removed {len(pruned_dead)} dead/eliminated faction(s) from selection: "
-                    + ", ".join(self._faction_name(k) for k in pruned_dead),
+                    "Updated selection from open campaign: " + "; ".join(pruned_notes) + ".",
                     tone="warn",
                 )
         elif event == "preflight":
@@ -3456,6 +3499,7 @@ class Launcher:
             if key == self.court.get():
                 self._render_chat()
         elif event == "error":
+            self._pending_control = None
             was_sending = self.pending_message is not None
             self.pending_message = None
             err_msg = str(record.get("error") or "Unknown error").strip()
@@ -3543,6 +3587,25 @@ class Launcher:
             self.root.destroy()
 
 
+def _should_keep_bridge_results() -> bool:
+    """Honor config.DEBUG_KEEP_BRIDGE_RESULTS or any saved profile with debug_keep_bridge_results=True."""
+    if getattr(config, "DEBUG_KEEP_BRIDGE_RESULTS", False):
+        return True
+    try:
+        prof_dir = profiles.DATA_DIR / "profiles"
+        if prof_dir.is_dir():
+            for p in prof_dir.glob("*.json"):
+                try:
+                    raw = json.loads(p.read_text(encoding="utf-8"))
+                    if isinstance(raw, dict) and raw.get("debug_keep_bridge_results") is True:
+                        return True
+                except (OSError, ValueError):
+                    continue
+    except OSError:
+        pass
+    return False
+
+
 def _prune_old_bridge_results() -> None:
     """Remove old per-command result files left by earlier sessions (runs in the background)."""
     try:
@@ -3555,7 +3618,7 @@ def _prune_old_bridge_results() -> None:
 
 
 def main() -> None:
-    if not getattr(config, "DEBUG_KEEP_BRIDGE_RESULTS", False):
+    if not _should_keep_bridge_results():
         threading.Thread(target=_prune_old_bridge_results, name="prune-results", daemon=True).start()
     root = tk.Tk()
     icon_path = app_paths.bundle_root() / "campaign_data" / "launcher" / "assets" / "app_icon.ico"

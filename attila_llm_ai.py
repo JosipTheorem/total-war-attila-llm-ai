@@ -73,6 +73,17 @@ def main(argv: list[str] | None = None) -> None:
         return
 
     if "--diplomatic-chat" in args:
+        _install_crash_hook()
+        if sys.platform == "win32" and (sys.stdin is None or sys.stdout is None):
+            try:
+                import ctypes
+
+                ctypes.windll.kernel32.AllocConsole()
+                sys.stdin = open("CONIN$", "r", encoding="utf-8", errors="replace")
+                sys.stdout = open("CONOUT$", "w", encoding="utf-8", errors="replace", buffering=1)
+                sys.stderr = open("CONOUT$", "w", encoding="utf-8", errors="replace", buffering=1)
+            except OSError:
+                pass
         sys.argv = [sys.argv[0], *[arg for arg in args if arg != "--diplomatic-chat"]]
         from ai_agent.faction_ai.diplomatic_chat import main as chat_main
 

@@ -1,4 +1,5 @@
 import argparse
+import os
 from pathlib import Path
 import sys
 import time
@@ -25,7 +26,21 @@ if args.focus.strip():
 if args.full:
     spec += "|full=1"
 DIR.mkdir(parents=True, exist_ok=True)
-REQ.write_text(spec, encoding="utf-8")
+tmp_req = DIR / f"request.{os.getpid()}.tmp"
+tmp_req.write_text(spec, encoding="utf-8")
+for attempt in range(5):
+    try:
+        os.replace(tmp_req, REQ)
+        break
+    except PermissionError:
+        if attempt == 4:
+            try:
+                tmp_req.unlink(missing_ok=True)
+            except OSError:
+                pass
+            REQ.write_text(spec, encoding="utf-8")
+        else:
+            time.sleep(0.015 * (attempt + 1))
 
 markers = (f'"request_id": "{token}"', f'"request_id":"{token}"')
 last_sig: tuple[int, int] | None = None

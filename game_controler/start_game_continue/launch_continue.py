@@ -234,6 +234,28 @@ def is_attila_running() -> bool:
     return is_process_running("Attila.exe")
 
 
+def _read_mod_script_text(path: Path) -> str:
+    raw = path.read_bytes()
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return raw.decode("utf-16", errors="replace")
+    if raw.startswith(b"\xef\xbb\xbf"):
+        return raw.decode("utf-8-sig", errors="replace")
+    if b"\x00" in raw[:64]:
+        try:
+            return raw.decode("utf-16le", errors="replace")
+        except UnicodeError:
+            pass
+    return raw.decode("utf-8", errors="replace")
+
+
+_FLEX_WORKING_DIR_RE = re.compile(
+    r'^\s*add_working_directory\s+(?:"([^"]+)"|([^;\s]+))\s*;?\s*$', re.IGNORECASE
+)
+_FLEX_MOD_PACK_RE = re.compile(
+    r'^\s*mod\s+(?:"([^"]+)"|([^;\s]+))\s*;?\s*$', re.IGNORECASE
+)
+
+
 def parse_used_mods(
     used_mods_path: Path,
     game_root: Path,
@@ -245,24 +267,42 @@ def parse_used_mods(
         raise FileNotFoundError(f"used_mods.txt not found: {used_mods_path}")
 
     working_dirs: list[str] = []
+    resolved_dirs: list[Path] = []
     mods: list[str] = []
-    for raw_line in used_mods_path.read_text(encoding="utf-8", errors="replace").splitlines():
+    for raw_line in _read_mod_script_text(used_mods_path).splitlines():
         line = raw_line.strip()
+        if not line or line.startswith(("#", "--", "//")):
+            continue
+        # Strip inline trailing comments outside quotes
+        for marker in ("//", "--", "#"):
+            idx = line.find(marker)
+            if idx != -1 and line[:idx].count('"') % 2 == 0:
+                line = line[:idx].strip()
         if not line:
             continue
-        m_dir = _WORKING_DIR_RE.match(line)
+        m_dir = _FLEX_WORKING_DIR_RE.match(line)
         if m_dir:
-            working_dirs.append(m_dir.group(1))
+            raw_d = (m_dir.group(1) or m_dir.group(2) or "").strip()
+            p_d = Path(raw_d)
+            resolved = p_d if p_d.is_absolute() else (game_root / p_d)
+            working_dirs.append(str(resolved))
+            resolved_dirs.append(resolved)
             continue
-        m_mod = _MOD_PACK_RE.match(line)
+        m_mod = _FLEX_MOD_PACK_RE.match(line)
         if m_mod:
-            mods.append(m_mod.group(1))
+            mods.append((m_mod.group(1) or m_mod.group(2) or "").strip())
 
-    missing_dirs = [d for d in working_dirs if not Path(d).is_dir()]
-    search_roots = [game_root / "data", *(Path(d) for d in working_dirs)]
-    missing_packs = [
-        pack for pack in mods if not any((root / pack).is_file() for root in search_roots)
-    ]
+    missing_dirs = [str(d) for d in resolved_dirs if not d.is_dir()]
+    search_roots = [game_root / "data", *resolved_dirs]
+
+    def _pack_exists(pack: str) -> bool:
+        if any((root / pack).is_file() for root in search_roots):
+            return True
+        if pack.lower().startswith(("data/", "data\\")) and (game_root / pack).is_file():
+            return True
+        return False
+
+    missing_packs = [pack for pack in mods if not _pack_exists(pack)]
 
     return {
         "path": str(used_mods_path),

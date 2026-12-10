@@ -77,19 +77,56 @@ def _valid_id(value: Any) -> bool:
     )
 
 
-def load_index(folder: Path) -> dict[str, Any]:
+def _quarantine_corrupt(path: Path) -> None:
     try:
-        index = json.loads((folder / INDEX_FILE).read_text(encoding="utf-8"))
+        backup = path.with_name(path.name + ".corrupt.bak")
+        if backup.exists():
+            backup.unlink(missing_ok=True)
+        path.replace(backup)
+    except OSError:
+        pass
+
+
+def _has_existing_slot_data(folder: Path) -> bool:
+    if (folder / "campaigns").is_dir():
+        return True
+    return any((folder / item).exists() for item in SLOT_ITEMS)
+
+
+def load_index(folder: Path) -> dict[str, Any]:
+    path = folder / INDEX_FILE
+    try:
+        index = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return {"active": None, "campaigns": {}}
+    except (OSError, ValueError, TypeError) as exc:
+        if not _has_existing_slot_data(folder):
+            _quarantine_corrupt(path)
+            return {"active": None, "campaigns": {}}
+        raise ValueError(
+            f"Campaign slot index is corrupt ({path}). "
+            "Use 'AI Memory -> Reset All (New Campaign)' to recover."
+        ) from exc
     campaigns = index.get("campaigns") if isinstance(index, dict) else None
     if not isinstance(campaigns, dict) or any(
         not _valid_id(cid) or not isinstance(meta, dict) for cid, meta in campaigns.items()
     ):
-        raise ValueError(f"Invalid campaign slot index: {folder / INDEX_FILE}")
+        if not _has_existing_slot_data(folder):
+            _quarantine_corrupt(path)
+            return {"active": None, "campaigns": {}}
+        raise ValueError(
+            f"Invalid campaign slot index ({path}). "
+            "Use 'AI Memory -> Reset All (New Campaign)' to recover."
+        )
     active = index.get("active")
     if active is not None and (not _valid_id(active) or active not in campaigns):
-        raise ValueError(f"Invalid active campaign slot: {active!r}")
+        if not _has_existing_slot_data(folder):
+            _quarantine_corrupt(path)
+            return {"active": None, "campaigns": {}}
+        raise ValueError(
+            f"Invalid active campaign slot: {active!r}. "
+            "Use 'AI Memory -> Reset All (New Campaign)' to recover."
+        )
     return index
 
 
@@ -146,13 +183,21 @@ def _recover_swap(folder: Path, active: str | None) -> None:
         swap = json.loads(journal.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return
-    old, new = swap["old"], swap["new"]
-    outgoing, incoming = swap["outgoing"], swap["incoming"]
+    except (OSError, ValueError, TypeError):
+        _quarantine_corrupt(journal)
+        return
+    if not isinstance(swap, dict):
+        _quarantine_corrupt(journal)
+        return
+    old, new = swap.get("old"), swap.get("new")
+    outgoing, incoming = swap.get("outgoing"), swap.get("incoming")
     if (
         (old is not None and not _valid_id(old)) or not _valid_id(new)
+        or not isinstance(outgoing, list) or not isinstance(incoming, list)
         or any(name not in SLOT_ITEMS for name in outgoing + incoming)
     ):
-        raise ValueError(f"Invalid campaign slot journal: {journal}")
+        _quarantine_corrupt(journal)
+        return
 
     if active != new:
         # The index never committed. Reverse imports first so the active paths are free for the old slot.

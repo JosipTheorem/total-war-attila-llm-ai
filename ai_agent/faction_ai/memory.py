@@ -7,13 +7,14 @@ import json
 import os
 import re
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
 from . import config
 
 MAX_CHECKPOINTS = 10
-_MILESTONE_TURN_RE = re.compile(r"^T(\d+):")
+_MILESTONE_TURN_RE = re.compile(r"^T(\d+)(?:\s*\([^)]*\))?:")
 _HISTORY_TURN_RE = re.compile(r"^Turn (\d+):")
 _CHECKPOINT_KEYS = (
     "last_turn",
@@ -234,13 +235,36 @@ def memory_for_prompt(memory: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _safe_int(value: Any, default: int = 0) -> int:
+    if isinstance(value, bool) or value is None:
+        return default
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _quarantine_corrupt_file(path: Path) -> None:
+    try:
+        backup = path.with_name(path.name + ".corrupt.bak")
+        if backup.exists():
+            backup.unlink(missing_ok=True)
+        path.replace(backup)
+    except OSError:
+        pass
+
+
 def load_memory(path: Path, faction_key: str) -> dict[str, Any]:
-    """Load memory JSON from disk or initialize a fresh memory dict."""
+    """Load memory JSON from disk or initialize a fresh memory dict (quarantining corrupt files)."""
     if not path.is_file():
         return default_memory(faction_key)
-    data = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(data, dict):
-        raise ValueError(f"Memory file {path} must contain a JSON object")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError(f"Memory file {path} must contain a JSON object")
+    except (OSError, ValueError, TypeError):
+        _quarantine_corrupt_file(path)
+        return default_memory(faction_key)
     mem = default_memory(faction_key)
     mem.update(data)
     for list_key in (
@@ -263,14 +287,14 @@ def load_memory(path: Path, faction_key: str) -> dict[str, Any]:
 
 def sync_memory_for_turn(memory: dict[str, Any], current_turn: int) -> bool:
     """Roll back/trim future-turn AI memory when an earlier save or branch is loaded (#26)."""
-    last_turn = int(memory.get("last_turn") or 0)
+    last_turn = _safe_int(memory.get("last_turn"), 0)
     if current_turn <= 0:
         return False
     accepted = memory.get("accepted_offers_unconfirmed") or []
     # Offers answered after a turn are not checkpointed. Preserve equal-turn offers for treaty
     # reconciliation, but drop future offers even when no AI turn had been played yet.
     remaining = [offer for offer in accepted
-                 if isinstance(offer, dict) and int(offer.get("turn") or 0) <= current_turn]
+                 if isinstance(offer, dict) and _safe_int(offer.get("turn"), 0) <= current_turn]
     removed_offers = len(remaining) != len(accepted)
     if removed_offers:
         memory["accepted_offers_unconfirmed"] = remaining
@@ -316,6 +340,12 @@ def sync_memory_for_turn(memory: dict[str, Any], current_turn: int) -> bool:
                         memory[key] = restored[key]
                     elif key in ("strategic_plan", "current_goal", "plan_notes", "_retired_strategy", "_retired_turn_plan"):
                         memory.pop(key, None)
+        else:
+            # No prior checkpoint exists before current_turn: clear transient per-turn artifacts from abandoned timeline.
+            memory["last_order_results"] = []
+            memory["locked_slots"] = {}
+            memory.pop("_busy_slots", None)
+            memory.pop("_prev_snapshot", None)
 
     milestones_out: list[str] = []
     for item in memory.get("milestones") or []:
@@ -348,21 +378,21 @@ def sync_memory_for_turn(memory: dict[str, Any], current_turn: int) -> bool:
     memory["recent_history"] = history_out
     memory["combat_history"] = [
         fact for fact in memory.get("combat_history") or []
-        if isinstance(fact, dict) and int(fact.get("turn") or 0) < current_turn
-        and int(fact.get("resolved_turn") or 0) < current_turn
+        if isinstance(fact, dict) and _safe_int(fact.get("turn"), 0) < current_turn
+        and _safe_int(fact.get("resolved_turn"), 0) < current_turn
     ]
 
     declined = memory.get("declined_deals")
     if isinstance(declined, dict):
         for dk in list(declined.keys()):
             rec = declined.get(dk)
-            if isinstance(rec, dict) and int(rec.get("last_turn") or 0) >= current_turn:
+            if isinstance(rec, dict) and _safe_int(rec.get("last_turn"), 0) >= current_turn:
                 del declined[dk]
 
     pending = memory.get("pending_human_deals")
     if isinstance(pending, list):
         memory["pending_human_deals"] = [
-            d for d in pending if isinstance(d, dict) and int(d.get("turn") or 0) < current_turn
+            d for d in pending if isinstance(d, dict) and _safe_int(d.get("turn"), 0) < current_turn
         ]
 
     prev_snap = memory.get("_prev_snapshot")
@@ -997,12 +1027,26 @@ def apply_memory_update(
 
 
 def save_memory(path: Path, memory: dict[str, Any]) -> None:
-    """Persist memory JSON atomically to disk."""
+    """Persist memory JSON atomically to disk with short Windows lock retries."""
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = json.dumps(memory, indent=2, ensure_ascii=False) + "\n"
     tmp_path = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     tmp_path.write_text(payload, encoding="utf-8")
-    os.replace(tmp_path, path)
+    try:
+        for attempt in range(6):
+            try:
+                os.replace(tmp_path, path)
+                return
+            except PermissionError:
+                if attempt == 5:
+                    raise
+                time.sleep(0.015 * (attempt + 1))
+    except Exception:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
 
 
 def detect_strategic_shock(

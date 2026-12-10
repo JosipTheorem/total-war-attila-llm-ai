@@ -1194,6 +1194,7 @@ class LauncherPresentationTests(unittest.TestCase):
                 ],
             }
             with mock.patch.object(w, "_attach_snapshot", return_value=state_after_death), \
+                 mock.patch.object(w, "_bind_campaign_memory"), \
                  mock.patch.object(w, "_watch") as watch_mock:
                 w._perform({"cmd": "resume"})
             watch_mock.assert_called_once()
@@ -1292,7 +1293,7 @@ class PackagingAndPathsTests(unittest.TestCase):
             "vanilla-agy": ("agy", "gemini-4-hydrogen-low", "low"),
             "vanilla-codex": ("codex", "gpt-6.1-terra", "medium"),
             "vanilla-claude": ("claude", "sonnet", "medium"),
-            "vanilla-ollama": ("ollama", "qwen3.5:9b-q4_K_M", "none"),
+            "vanilla-ollama": ("ollama", "qwen3.5:9b", "none"),
         }
         for name, ai in expected.items():
             with self.subTest(name=name):

@@ -32,6 +32,7 @@ STANCE_MAP = {
     "AMBUSH": "MILITARY_FORCE_ACTIVE_STANCE_TYPE_AMBUSH",
     "RAIDING": "MILITARY_FORCE_ACTIVE_STANCE_TYPE_LAND_RAID",
 }
+HORDE_CAMP_STANCE_KEY = "MILITARY_FORCE_ACTIVE_STANCE_TYPE_SETTLE"
 
 ARMY_ORDER_TYPES = (
     "move_army",
@@ -452,11 +453,12 @@ def validate_orders(
         idx, raw = item
         if isinstance(raw, dict):
             ot = raw.get("type")
-            if ot == "break_treaty" and raw.get("target_faction_key") in war_targets:
+            tk = raw.get("target_faction_key")
+            if ot == "break_treaty" and isinstance(tk, str) and tk in war_targets:
                 return (0, idx)
             if ot == "hold":
                 return (4, idx)
-            if ot in DIPLOMACY_ORDER_TYPES:
+            if isinstance(ot, str) and ot in DIPLOMACY_ORDER_TYPES:
                 return (1, idx)
             if ot == "set_stance" and str(raw.get("stance") or "").strip().upper() in ("DEFAULT", "MARCH"):
                 return (2, idx)
@@ -872,7 +874,8 @@ def validate_orders(
                 rejected.append({"order": order, "reason": "recruit_unit requires non-empty unit_key"})
                 continue
             reg_key = army.get("region_key")
-            if reg_key not in own_regions:
+            is_horde_army = bool(army.get("is_horde")) or not own_regions
+            if not is_horde_army and reg_key not in own_regions:
                 rejected.append({"order": order, "reason": f"army {cqi} is not in a friendly owned region (region={reg_key!r})"})
                 continue
             if army.get("is_at_sea") and not army.get("in_port"):
@@ -903,15 +906,18 @@ def validate_orders(
             remaining_treasury -= cost
             recruit_counts[cqi] = rec_done + 1
             is_instant = bool(matched_opt.get("instant"))
+            recruit_stance = "SET_CAMP" if is_horde_army else "MUSTER"
             valid.append(
                 {
                     "type": "recruit_unit",
                     "cqi": cqi,
                     "unit_key": unit_key,
                     "cost": cost,
+                    "is_horde": is_horde_army,
+                    "recruit_stance": recruit_stance,
                     "needs_muster": (
                         not is_instant
-                        and (army.get("stance") != "MUSTER" or cqi in moved_cqis or cqi in stance_reset_to_default)
+                        and (army.get("stance") != recruit_stance or cqi in moved_cqis or cqi in stance_reset_to_default)
                         and cqi not in muster_cqis
                     ),
                     "instant": is_instant,
@@ -922,9 +928,11 @@ def validate_orders(
 
         if otype != "merge_units" and recruit_counts.get(cqi, 0) > 0:
             req_st = str(order.get("stance") or "").strip().upper() if otype == "set_stance" else ""
+            is_horde_army = bool(army.get("is_horde") or not own_regions)
+            allowed_rec_stances = ("MUSTER", "SET_CAMP", "DEFAULT") if is_horde_army else ("MUSTER", "DEFAULT")
             allow_with_recruit = (
                 (otype == "move_army" and cqi not in muster_cqis)
-                or (otype == "set_stance" and req_st in ("MUSTER", "DEFAULT"))
+                or (otype == "set_stance" and req_st in allowed_rec_stances)
             )
             if not allow_with_recruit:
                 rejected.append({"order": order, "reason": f"cannot combine {otype} with recruit_unit on army cqi {cqi}"})
@@ -1235,6 +1243,13 @@ def validate_orders(
                 muster_cqis.add(cqi)
                 stance_reset_to_default.discard(cqi)
                 stance_set_to_march.discard(cqi)
+            elif stance == "SET_CAMP" and (army.get("is_horde") or not own_regions):
+                if cqi in muster_cqis:
+                    rejected.append({"order": order, "reason": f"duplicate order for army cqi {cqi}"})
+                    continue
+                muster_cqis.add(cqi)
+                stance_reset_to_default.discard(cqi)
+                stance_set_to_march.discard(cqi)
             else:
                 if stance in ("DEFAULT", "MARCH"):
                     stance_changed_cqis.add(cqi)
@@ -1253,7 +1268,11 @@ def validate_orders(
                     "type": "set_stance",
                     "cqi": cqi,
                     "stance": stance,
-                    "stance_key": STANCE_MAP[stance],
+                    "stance_key": (
+                        HORDE_CAMP_STANCE_KEY
+                        if stance == "SET_CAMP" and (army.get("is_horde") or not own_regions)
+                        else STANCE_MAP[stance]
+                    ),
                     "reason": order.get("reason", ""),
                 }
             )
@@ -1863,11 +1882,16 @@ def build_state_writer_batches(
             needs_muster = bool(order.get("needs_muster")) or (not order.get("instant") and cqi in moved_cqis)
             if needs_muster and cqi not in auto_muster_added:
                 auto_muster_added.add(cqi)
+                rec_stance_key = (
+                    HORDE_CAMP_STANCE_KEY
+                    if order.get("is_horde")
+                    else STANCE_MAP.get(str(order.get("recruit_stance") or "MUSTER"), STANCE_MAP["MUSTER"])
+                )
                 stance_act = {
                     "type": "force_character_force_into_stance",
                     "faction_key": faction_key,
                     "character_cqi": cqi,
-                    "stance_key": STANCE_MAP["MUSTER"],
+                    "stance_key": rec_stance_key,
                 }
                 if mid_turn:
                     if cqi in moved_cqis:
@@ -2269,13 +2293,16 @@ def _retry_transient_immediate_batch(
     return cur_ack
 
 
+_RECRUIT_STANCE_KEYS = (STANCE_MAP["MUSTER"], STANCE_MAP["SET_CAMP"], HORDE_CAMP_STANCE_KEY)
+
+
 def _observed_muster(ack: dict[str, Any]) -> set[int]:
     """Only an engine snapshot can confirm the asynchronous stance change."""
     return {
         char["cqi"]
         for action in ack.get("actions") or []
         if action.get("ok") is True
-        and (char := (action.get("after") or {}).get("character") or {}).get("stance") == STANCE_MAP["MUSTER"]
+        and (char := (action.get("after") or {}).get("character") or {}).get("stance") in _RECRUIT_STANCE_KEYS
         and _is_int(char.get("cqi"))
     }
 
@@ -2399,6 +2426,19 @@ def submit_batches(
     timing_step: int | None = None,
 ) -> list[dict[str, Any]]:
     """Queue validated command batches into state_writer/command.json (bundling eligible batches)."""
+    # Multi-faction LLM-to-LLM deals block Attila inside Hook_CAI_RespondToNeg (up to 45s per deal)
+    # while the target LLM decides; extend the default IPC wait so we don't time out prematurely at 15s.
+    if timeout_s >= 15.0:
+        watched_targets = config.LLM_CONTROLLED_FACTIONS
+        if watched_targets:
+            watched_deal_count = sum(
+                1
+                for batch in batches
+                for action in (batch.get("actions") or [])
+                if action.get("type") == "propose_deal" and action.get("target_faction_key") in watched_targets
+            )
+            if watched_deal_count:
+                timeout_s = max(timeout_s, min(240.0, 15.0 + 50.0 * watched_deal_count))
     def measure(phase: str):
         return timing.measure(phase, step=timing_step) if timing else nullcontext({})
     immediate_actions = [
@@ -2409,7 +2449,7 @@ def submit_batches(
     }
     muster_dependencies = recruit_cqis & {
         a.get("character_cqi") for a in immediate_actions
-        if a.get("type") == "force_character_force_into_stance" and a.get("stance_key") == STANCE_MAP["MUSTER"]
+        if a.get("type") == "force_character_force_into_stance" and a.get("stance_key") in _RECRUIT_STANCE_KEYS
     }
     if (
         stance_wait_s <= 0.0
@@ -2504,7 +2544,7 @@ def submit_batches(
                 a.get("character_cqi")
                 for a in acts
                 if a.get("type") == "force_character_force_into_stance"
-                and a.get("stance_key") == STANCE_MAP["MUSTER"]
+                and a.get("stance_key") in _RECRUIT_STANCE_KEYS
             }
         ) if batch["turn_phase"] == "immediate" and saw_move_to else set()
         if waiting_move_cqis:

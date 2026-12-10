@@ -20,6 +20,7 @@ HIDDEN_IMPORTS = (
     "campaign_data.launcher.profiles",
     "campaign_data.launcher.overlay",
     "ai_agent",
+    "ai_agent.proc_utils",
     "ai_agent.model_catalog",
     "ai_agent.agy_agent",
     "ai_agent.agy_agent.client",

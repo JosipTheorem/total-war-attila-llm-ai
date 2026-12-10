@@ -56,6 +56,11 @@ _USAGE_KEYS = ("input_tokens", "cache_read_tokens", "thinking_tokens", "output_t
 last_usage: dict[str, int] | None = None
 
 
+from ai_agent.proc_utils import kill_process_tree, positive_cache, run_with_tree_timeout
+
+_ORIG_SUBPROCESS_RUN = subprocess.run
+
+
 def _no_window_kwargs() -> dict[str, Any]:
     """Prevent Windows console windows from flashing and stealing fullscreen focus."""
     if os.name != "nt":
@@ -94,8 +99,7 @@ def _read_cli_output(cmd: list[str], timeout: float = 20.0) -> str | None:
         try:
             out, err = proc.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.communicate()
+            kill_process_tree(proc)
             return None
     except Exception:  # noqa: BLE001 - a failed probe only means "no optional flags"
         return None
@@ -124,9 +128,9 @@ def find_agy() -> str:
     raise FileNotFoundError("agy CLI not found on PATH or standard install locations.")
 
 
-@functools.lru_cache(maxsize=8)
+@positive_cache(maxsize=8)
 def cli_help(executable: str) -> str:
-    """Return `agy --help` text (cached), or "" when it cannot be read."""
+    """Return `agy --help` text (cached on success), or "" when it cannot be read."""
     return _read_cli_output([executable, "--help"]) or ""
 
 
@@ -333,6 +337,7 @@ class AgySession:
         self._stderr_thread: threading.Thread | None = None
         self._turns_completed: int = 0
         self._workdir: str | None = None
+        self._closed: bool = False
         self.last_usage: dict[str, int] | None = None
         self.usage_log: list[dict[str, int]] = []
 
@@ -349,7 +354,7 @@ class AgySession:
 
     @property
     def is_alive(self) -> bool:
-        return self._proc is None or self._proc.poll() is None
+        return not self._closed and (self._proc is None or self._proc.poll() is None)
 
     def prestart(self) -> None:
         """Spawn the stream-json subprocess early so it idles silently on stdin with zero LLM call."""
@@ -357,14 +362,19 @@ class AgySession:
 
     def _reset_proc(self) -> None:
         self.close(kill=True)
+        self._closed = False
         self._lines = queue.Queue()
         self._stderr_chunks = []
         self._reader_thread = None
         self._stderr_thread = None
 
     def _start(self) -> None:
+        if self._closed:
+            raise RuntimeError("agy session is closed")
         if self._proc is not None:
             return
+        self._lines = queue.Queue()
+        self._stderr_chunks = []
         executable = find_agy()
         stream_timeout = (
             self.session_timeout_s
@@ -395,6 +405,7 @@ class AgySession:
             stderr=subprocess.PIPE,
             text=True,
             encoding="utf-8",
+            errors="replace",
             bufsize=1,
             shell=False,
             cwd=self._workdir,
@@ -506,6 +517,7 @@ class AgySession:
             raise
 
     def close(self, *, kill: bool = False) -> None:
+        self._closed = True
         proc, workdir, owns_workdir = self._proc, self._workdir, self._owns_workdir
         self._proc, self._workdir, self._owns_workdir = None, None, False
         if proc is not None:
@@ -520,11 +532,7 @@ class AgySession:
                 except subprocess.TimeoutExpired:
                     kill = True
             if kill and proc.poll() is None:
-                try:
-                    proc.kill()
-                    proc.wait(timeout=2.0)
-                except (OSError, subprocess.TimeoutExpired):
-                    pass
+                kill_process_tree(proc, wait_s=2.0)
         if workdir and owns_workdir:
             # The folder may still be in use for a moment after a kill; never fail on it.
             shutil.rmtree(workdir, ignore_errors=True)
@@ -574,30 +582,22 @@ def send_message(
         wd_path = Path(workdir)
         wd_path.mkdir(parents=True, exist_ok=True)
         _prepare_workdir(cmd, wd_path, system_prompt=system_prompt)
-        res = subprocess.run(
+        res = run_with_tree_timeout(
             cmd,
             input=stdin_line,
-            text=True,
-            encoding="utf-8",
-            capture_output=True,
             timeout=timeout,
-            shell=False,
             cwd=str(wd_path),
-            **_no_window_kwargs(),
+            orig_run=_ORIG_SUBPROCESS_RUN,
         )
     else:
         with tempfile.TemporaryDirectory(prefix="tw_agy_", ignore_cleanup_errors=True) as tmp_workdir:
             _prepare_workdir(cmd, tmp_workdir, system_prompt=system_prompt)
-            res = subprocess.run(
+            res = run_with_tree_timeout(
                 cmd,
                 input=stdin_line,
-                text=True,
-                encoding="utf-8",
-                capture_output=True,
                 timeout=timeout,
-                shell=False,
                 cwd=tmp_workdir,
-                **_no_window_kwargs(),
+                orig_run=_ORIG_SUBPROCESS_RUN,
             )
     if res.returncode != 0:
         detail = (res.stderr or res.stdout or "").strip()[-300:]

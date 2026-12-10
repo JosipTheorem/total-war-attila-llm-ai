@@ -1171,7 +1171,7 @@ def extract_diplomacy_decision(raw_text: str) -> dict[str, Any]:
     """Extract and validate a binary accept/reject diplomacy decision from model output."""
     parsed = _strip_json_fences(raw_text)
     if not isinstance(parsed.get("accept"), bool):
-        raise ValueError(f"AI diplomacy JSON missing boolean 'accept': {parsed}")
+        raise ValueError(f"AI diplomacy JSON missing boolean 'accept' (keys={sorted(parsed.keys())})")
     return {
         "accept": parsed["accept"],
         "reason": str(parsed.get("reason") or ""),
@@ -1183,7 +1183,7 @@ def extract_player_chat_reply(raw_text: str) -> dict[str, Any]:
     """Extract and validate an in-character player chat reply + optional memory note."""
     parsed = _strip_json_fences(raw_text)
     if "reply" not in parsed or (parsed.get("reply") is not None and not isinstance(parsed.get("reply"), str)):
-        raise ValueError(f"AI chat JSON missing string/null 'reply': {parsed}")
+        raise ValueError(f"AI chat JSON missing string/null 'reply' (keys={sorted(parsed.keys())})")
     reply = (parsed.get("reply") or "").strip() or None
     note = str(parsed.get("memory_note") or "").strip()
     return {"reply": reply, "memory_note": note}
@@ -1234,6 +1234,7 @@ def _invoke_agent_text(
     timeout: float = 60.0,
     system_prompt: str | None = None,
     workdir_key: str | None = None,
+    enforce_min_timeout: bool = True,
 ) -> str:
     extra: dict[str, Any] = {}
     if agent == "codex":
@@ -1276,8 +1277,11 @@ def _invoke_agent_text(
             **extra,
         )
     elif agent == "ollama":
-        if send_ollama_message is _ORIG_SEND_OLLAMA and system_prompt:
-            extra["system_prompt"] = system_prompt
+        if send_ollama_message is _ORIG_SEND_OLLAMA:
+            if system_prompt:
+                extra["system_prompt"] = system_prompt
+            if not enforce_min_timeout:
+                extra["enforce_min_timeout"] = False
         raw_reply = send_ollama_message(
             prompt,
             model=model,
@@ -1450,18 +1454,31 @@ class TurnSession:
         if not self._closed and self._native is not None and hasattr(self._native, "prestart"):
             self._native.prestart()
 
-    def ask_parsed(self, prompt: str, parser: Callable[[str], dict[str, Any]]) -> dict[str, Any]:
+    def ask_parsed(
+        self,
+        prompt: str,
+        parser: Callable[[str], dict[str, Any]],
+        *,
+        timeout: float | None = None,
+    ) -> dict[str, Any]:
         if self._closed:
             raise RuntimeError("TurnSession is closed")
         if self._native is not None:
-            raw_reply = self._native.ask(prompt)
+            if timeout is not None and self.agent == "ollama":
+                try:
+                    raw_reply = self._native.ask(prompt, timeout=timeout)
+                except TypeError:
+                    raw_reply = self._native.ask(prompt)
+            else:
+                raw_reply = self._native.ask(prompt)
         else:
             raw_reply = _invoke_agent_text(
                 agent=self.agent,
                 prompt=prompt,
                 model=self.model,
                 thinking=self.thinking,
-                timeout=self.timeout,
+                timeout=timeout if timeout is not None else self.timeout,
+                enforce_min_timeout=(timeout is None),
             )
         if not isinstance(raw_reply, str):
             raise RuntimeError(f"Unexpected non-text reply from {self.agent}: {raw_reply!r}")
@@ -1943,15 +1960,26 @@ def plan_diplomacy_response(
             json.dumps(session_payload, **_COMPACT_JSON),
         ]
         session_prompt = "\n".join(session_prompt_lines)
+        deadline = time.monotonic() + float(timeout)
         try:
-            res = session.ask_parsed(session_prompt, extract_diplomacy_decision)
+            try:
+                res = session.ask_parsed(session_prompt, extract_diplomacy_decision, timeout=float(timeout))
+            except TypeError:
+                res = session.ask_parsed(session_prompt, extract_diplomacy_decision)
             return {
                 "prompt": res["prompt"],
                 "raw_reply": res["raw_reply"],
                 **res["parsed"],
             }
-        except (OSError, RuntimeError, TimeoutError, ValueError):
+        except TimeoutError:
             session.close()
+            raise
+        except (OSError, RuntimeError, ValueError):
+            session.close()
+            remaining = deadline - time.monotonic()
+            if remaining < 3.0:
+                raise TimeoutError(f"Diplomacy RPC timed out after {timeout:.1f}s (no budget left for fallback)")
+            timeout = remaining
 
     sys_prompt, user_prompt = build_diplomacy_response_messages(
         personality_prompt, memory, briefing, offer, conversation=conversation,
@@ -1966,6 +1994,7 @@ def plan_diplomacy_response(
             timeout=timeout,
             system_prompt=sys_prompt,
             workdir_key=f"{faction_key}_dip",
+            enforce_min_timeout=False,
         )
         prompt = user_prompt
     else:
@@ -1978,6 +2007,7 @@ def plan_diplomacy_response(
             model=model,
             thinking=thinking,
             timeout=timeout,
+            enforce_min_timeout=False,
         )
     decision = extract_diplomacy_decision(raw_reply)
     return {
@@ -2382,7 +2412,7 @@ def plan_player_chat_reply(
                 "used_session": uses_sess,
                 **res["parsed"],
             }
-        except (OSError, RuntimeError, TimeoutError):
+        except (OSError, RuntimeError, TimeoutError, ValueError):
             session.close()
 
     ruler_block = format_leader_profile_block(briefing)
@@ -2538,7 +2568,7 @@ def plan_court_reply(
         try:
             res = session.ask_parsed(prompt, _parse_court)
             return res["parsed"]["reply"]
-        except (OSError, RuntimeError, TimeoutError):
+        except (OSError, RuntimeError, TimeoutError, ValueError):
             session.close()
 
     ruler_block = format_leader_profile_block(briefing)

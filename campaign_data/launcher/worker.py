@@ -148,8 +148,9 @@ def preflight(profile: profiles.Profile, *, starting: bool) -> tuple[dict[str, A
         checks.append({"label": label, "ok": ok, "detail": detail})
 
     add("Attila and Steam App ID", env["exe_exists"] and env["steam_appid_ok"], env["exe_path"])
-    add("Active mod list", env["used_mods"]["valid"], str(env["used_mods"]["path"]))
-    if profile.preset == "mk1212":
+    if starting or env["used_mods"]["valid"]:
+        add("Active mod list", env["used_mods"]["valid"], str(env["used_mods"]["path"]))
+    if starting and profile.preset == "mk1212":
         packs = {name.lower() for name in env["used_mods"].get("mods", [])}
         add("MK 1212 scripts pack", "1-1212scripts.pack" in packs, "1-1212scripts.pack")
     add("Compatible game engine", setup["engine_sha256_ok"], str(setup["engine_dll"]))
@@ -162,12 +163,17 @@ def preflight(profile: profiles.Profile, *, starting: bool) -> tuple[dict[str, A
     bridge = install.inspect_campaign_bridge(profile.game_root, required_campaigns)
     add("Reader and writer campaign scripts", bridge["ok"], bridge["detail"])
     dll = profile.game_root / "state_writer.dll"
+    dll_detail = str(dll)
     try:
         pe = install.parse_pe_exports(dll)
         dll_ok = pe["is_x86"] and "luaopen_state_writer" in pe["exports"]
+        if dll_ok and install.DLL_SOURCE.is_file() and dll.is_file():
+            if install.file_sha256(dll) != install.file_sha256(install.DLL_SOURCE):
+                dll_ok = False
+                dll_detail = f"{dll} (outdated — click Fix / Install Bridge)"
     except (OSError, ValueError, RuntimeError, struct.error):
         dll_ok = False
-    add("Writer DLL", dll_ok, str(dll))
+    add("Writer DLL", dll_ok, dll_detail)
     if starting:
         target_save = env.get("target_save")
         save_path = Path(target_save["path"]) if isinstance(target_save, dict) and target_save.get("path") else None
@@ -175,8 +181,10 @@ def preflight(profile: profiles.Profile, *, starting: bool) -> tuple[dict[str, A
         detail = str(save_path) if save_path is not None else f"Missing save: {profile.save_name or '(none selected)'}"
         add("Selected save", save_ok, detail)
         add("Attila save directory", profile.save_dir == launch.default_save_dir().resolve(), str(profile.save_dir))
+    if starting and env.get("steam_running") is False:
+        add("Steam client", False, "Start Steam before clicking 'Play (Launch Attila)'.")
     agents = [faction.ai.agent for faction in profile.factions]
-    if profile.emperor_ai is not None and profile.imperial_mode in ("auto", "council"):
+    if profile.emperor_ai is not None and profile.imperial_mode == "council":
         agents.append(profile.emperor_ai.agent)
     for agent in dict.fromkeys(agents):
         if agent == "ollama":
@@ -189,7 +197,7 @@ def preflight(profile: profiles.Profile, *, starting: bool) -> tuple[dict[str, A
             add(f"{agent} CLI", True, str(program))
     ollama_ais = [faction.ai for faction in profile.factions if faction.ai.agent == "ollama"]
     if (profile.emperor_ai is not None and profile.emperor_ai.agent == "ollama"
-            and profile.imperial_mode in ("auto", "council")):
+            and profile.imperial_mode == "council"):
         ollama_ais.append(profile.emperor_ai)
     if ollama_ais:
         _check_ollama(add, ollama_ais)
@@ -309,6 +317,7 @@ class SessionWorker:
         self.pause = threading.Event()
         self.closing = threading.Event()
         self.lock = threading.RLock()
+        self.slot_lock = threading.Lock()
         self.phase = "idle"
         self.profile: profiles.Profile | None = None
         self.player: str | None = None
@@ -438,18 +447,26 @@ class SessionWorker:
         if recipient not in {faction.key for faction in profile.factions}:
             raise ValueError("Choose a watched faction.")
         folder = profile.folder(self.data_dir) / "chat"
-        self._refresh_dead_courts(profile)
         if send:
-            if recipient in self.dead_courts:
-                raise ValueError("This faction has been eliminated; its court can no longer receive messages.")
             if self.phase != "watching" or self.stop.is_set() or self.pause.is_set():
                 raise ValueError("Resume the session to send a message.")
             message = command.get("text")
             if not isinstance(message, str) or not message.strip() or len(message) > MAX_CHAT_TEXT:
                 raise ValueError(f"Enter a message up to {MAX_CHAT_TEXT} characters.")
-            diplomatic_chat.send(folder, player, recipient, message)
-            self.emit("chat_sent", faction_key=recipient)
-        messages = diplomatic_chat.thread(folder, player, recipient)[-16:]
+        self._refresh_dead_courts(profile)
+        if not self.slot_lock.acquire(blocking=False):
+            if send:
+                raise ValueError("Session is switching campaign slots; try again in a moment.")
+            return
+        try:
+            if send:
+                if recipient in self.dead_courts:
+                    raise ValueError("This faction has been eliminated; its court can no longer receive messages.")
+                diplomatic_chat.send(folder, player, recipient, message)
+                self.emit("chat_sent", faction_key=recipient)
+            messages = diplomatic_chat.thread(folder, player, recipient)[-16:]
+        finally:
+            self.slot_lock.release()
         self.emit("chat_history", faction_key=recipient, messages=[
             {
                 "sender": msg.get("sender"), "recipient": msg.get("recipient"),
@@ -521,42 +538,57 @@ class SessionWorker:
             finally:
                 self.process = None
 
-    def _setup_action(self, name: str, profile: profiles.Profile) -> None:
+    def _setup_action(
+        self,
+        name: str,
+        profile: profiles.Profile | None,
+        *,
+        game_root: Path | None = None,
+        campaign_folder: str = "main_attila",
+    ) -> None:
+        target_root = profile.game_root if profile is not None else game_root
+        target_campaign = profile.campaign_folder if profile is not None else (campaign_folder or "main_attila")
+        if target_root is None:
+            raise ValueError("Choose your Total War: ATTILA folder in Settings first.")
         with bridge_lock(self.data_dir):
             self._check_cancel()
             if name == "install":
                 if install.is_attila_running():
                     raise RuntimeError("Exit Attila before installing the bridge.")
-                probe_env = install.inspect_environment(profile.game_root)
+                probe_env = install.inspect_environment(target_root)
                 twase_installed: list[str] = []
                 if not probe_env["twase_present"] or probe_env["twase_auto_load_mods"] is not True:
                     bundle = install.twase_bundle_dir()
                     if bundle is not None:
-                        twase_res = install.install_twase(profile.game_root, bundle_dir=bundle)
+                        twase_res = install.install_twase(target_root, bundle_dir=bundle)
                         twase_installed = list(twase_res.get("installed_files") or [])
+                    elif probe_env["twase_present"]:
+                        twase_cfg = target_root / "TWASE" / "config.ini"
+                        if twase_cfg.is_file() and install._enable_twase_auto_load(twase_cfg):
+                            twase_installed = [str(twase_cfg)]
                 required_fold = {
                     c.casefold()
                     for c in (
-                        profile.campaign_folder,
-                        *install.discover_active_mod_campaigns(profile.game_root),
+                        target_campaign,
+                        *install.discover_active_mod_campaigns(target_root),
                     )
                     if c
                 }
                 discovered = install.discover_campaigns(
-                    profile.game_root,
+                    target_root,
                     None,
                     discover_logs=True,
                     discover_packs=True,
                 )
                 target_campaigns = list(discovered)
-                if profile.campaign_folder and profile.campaign_folder.casefold() not in {
+                if target_campaign and target_campaign.casefold() not in {
                     c.casefold() for c in target_campaigns
                 }:
-                    target_campaigns.append(profile.campaign_folder)
+                    target_campaigns.append(target_campaign)
                 optional_camps = {c for c in target_campaigns if c.casefold() not in required_fold}
                 plan = install.plan_install(
-                    profile.game_root,
-                    target_campaigns or [profile.campaign_folder],
+                    target_root,
+                    target_campaigns or [target_campaign],
                     discover_logs=False,
                     discover_packs=False,
                     create_missing=True,
@@ -578,18 +610,19 @@ class SessionWorker:
             elif name == "uninstall":
                 self._check_cancel()
                 result = install.uninstall(
-                    profile.game_root,
+                    target_root,
                     dry_run=False,
                     discover_logs=True,
                 )
                 self.emit("uninstall_complete", removed=result["removed"])
-            env, checks = preflight(profile, starting=profile.save_name is not None)
-            self.emit(
-                "preflight",
-                checks=checks,
-                attila_running=bool(env.get("attila_running")),
-                active_mods=list(env.get("used_mods", {}).get("mods") or []),
-            )
+            if profile is not None:
+                env, checks = preflight(profile, starting=profile.save_name is not None)
+                self.emit(
+                    "preflight",
+                    checks=checks,
+                    attila_running=bool(env.get("attila_running")),
+                    active_mods=list(env.get("used_mods", {}).get("mods") or []),
+                )
 
     def _start(self, name: str, profile: profiles.Profile) -> None:
         self.lease = contextlib.ExitStack()
@@ -646,9 +679,10 @@ class SessionWorker:
     def _bind_campaign_memory(self, profile: profiles.Profile, state: dict[str, Any]) -> None:
         """Pick the attached campaign's memory slot (campaign ID in the save, else region fingerprint)."""
         assert self.process is not None
-        result = campaign_slots.resolve_campaign(
-            profile.folder(self.data_dir), state, read_id=self._read_campaign_id, write_id=self._write_campaign_id,
-        )
+        with self.slot_lock:
+            result = campaign_slots.resolve_campaign(
+                profile.folder(self.data_dir), state, read_id=self._read_campaign_id, write_id=self._write_campaign_id,
+            )
         self.emit("campaign_slot", **result)
 
     def _saved_value_command(self, action: dict[str, Any]) -> dict[str, Any]:
@@ -931,6 +965,21 @@ class SessionWorker:
         elif name == "scan":
             self._check_cancel()
             self._scan_factions(command.get("game_root"))
+            self._phase("idle")
+        elif name in ("install", "uninstall"):
+            raw_prof = command.get("profile")
+            profile_obj: profiles.Profile | None = None
+            try:
+                profile_obj = profiles.resolve_profile(raw_prof)
+            except (OSError, ValueError, TypeError):
+                raw_root = str((raw_prof or {}).get("game_root") or "").strip() if isinstance(raw_prof, dict) else ""
+                if not raw_root:
+                    raise
+                camp = str((raw_prof or {}).get("campaign_folder") or "main_attila").strip() if isinstance(raw_prof, dict) else "main_attila"
+                self._setup_action(name, None, game_root=Path(raw_root).expanduser().resolve(), campaign_folder=camp)
+                self._phase("idle")
+                return
+            self._setup_action(name, profile_obj)
             self._phase("idle")
         else:
             profile = profiles.resolve_profile(command.get("profile"))

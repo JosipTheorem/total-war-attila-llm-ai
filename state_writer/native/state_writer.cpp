@@ -396,11 +396,35 @@ inline bool IsAlignedPtr(const void* p) {
     return IsCanonicalPtr(p) && ((reinterpret_cast<uintptr_t>(p) & 0x3u) == 0);
 }
 
-bool ComputeFileSha256(const char* path, char* hex_out, char* err_out, size_t err_cap) {
-    HANDLE file = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+bool Utf8OrAcpToWide(const char* src, wchar_t* dst, size_t dst_cap) {
+    if (!src || !dst || dst_cap == 0) return false;
+    dst[0] = L'\0';
+    if (!src[0]) return true;
+    int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, src, -1, dst, static_cast<int>(dst_cap));
+    if (n > 0) return true;
+    n = MultiByteToWideChar(CP_ACP, 0, src, -1, dst, static_cast<int>(dst_cap));
+    return n > 0;
+}
+
+bool MoveFileReplaceWithRetryW(const wchar_t* tmp_path, const wchar_t* dst_path, DWORD flags) {
+    for (int attempt = 0; attempt < 12; ++attempt) {
+        if (MoveFileExW(tmp_path, dst_path, flags)) {
+            return true;
+        }
+        const DWORD err = GetLastError();
+        if (err != ERROR_SHARING_VIOLATION && err != ERROR_ACCESS_DENIED && err != ERROR_LOCK_VIOLATION) {
+            return false;
+        }
+        Sleep(5);
+    }
+    return false;
+}
+
+bool ComputeFileSha256W(const wchar_t* path, char* hex_out, char* err_out, size_t err_cap) {
+    HANDLE file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                               nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
     if (file == INVALID_HANDLE_VALUE) {
-        std::snprintf(err_out, err_cap, "CreateFileA failed (%lu)", GetLastError());
+        std::snprintf(err_out, err_cap, "CreateFileW failed (%lu)", GetLastError());
         return false;
     }
 
@@ -512,14 +536,14 @@ void EnsureInit() {
     g_state.lua.createtable = reinterpret_cast<fn_lua_createtable>(base + RVA_lua_createtable);
     g_state.lua.setfield = reinterpret_cast<fn_lua_setfield>(base + RVA_lua_setfield);
 
-    char mod_path[MAX_PATH] = {};
-    if (!GetModuleFileNameA(mod, mod_path, MAX_PATH)) {
-        std::snprintf(g_state.status, sizeof(g_state.status), "GetModuleFileNameA failed");
+    wchar_t mod_path[1024] = {};
+    if (!GetModuleFileNameW(mod, mod_path, 1024)) {
+        std::snprintf(g_state.status, sizeof(g_state.status), "GetModuleFileNameW failed");
         return;
     }
 
     char hash_err[128] = {};
-    if (!ComputeFileSha256(mod_path, g_state.sha256_hex, hash_err, sizeof(hash_err))) {
+    if (!ComputeFileSha256W(mod_path, g_state.sha256_hex, hash_err, sizeof(hash_err))) {
         std::snprintf(g_state.status, sizeof(g_state.status), "SHA-256 check error: %s", hash_err);
         return;
     }
@@ -1593,7 +1617,7 @@ constexpr size_t kMaxDealActions = 28;
 struct CapturedDeal {
     char proposer[64];
     char recipient[64];
-    char types_csv[128];
+    char types_csv[256];
     int32_t score_x100;
     bool has_score;
 };
@@ -1656,8 +1680,8 @@ struct DiplomacyHookState {
     uintptr_t trampoline_addr;
     uint32_t human_wait_ms;
     uint32_t seq;
-    char watched_factions[1024];
-    char rpc_dir[MAX_PATH];
+    char watched_factions[4096];
+    char rpc_dir[1024];
     CapturedDeal queue[kMaxIncomingOffers];
     size_t queue_head;
     size_t queue_count;
@@ -2259,22 +2283,53 @@ int SehProposeDeal(uintptr_t base, void* world, void* fac_a, void* fac_b,
     }
 }
 
-bool WriteTextFileAtomic(const char* dir_path, const char* filename, const char* content) {
-    char tmp_path[MAX_PATH] = {};
-    char dst_path[MAX_PATH] = {};
-    std::snprintf(tmp_path, sizeof(tmp_path), "%s\\%s.tmp", dir_path, filename);
-    std::snprintf(dst_path, sizeof(dst_path), "%s\\%s", dir_path, filename);
-    HANDLE hf = CreateFileA(tmp_path, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (hf == INVALID_HANDLE_VALUE) return false;
-    DWORD written = 0;
-    const DWORD len = static_cast<DWORD>(std::strlen(content));
-    const BOOL ok = WriteFile(hf, content, len, &written, nullptr);
-    CloseHandle(hf);
-    if (!ok || written != len) {
-        DeleteFileA(tmp_path);
+bool WriteBytesFileAtomicUtf8(const char* dst_utf8, const void* data, DWORD len, DWORD* last_err_out = nullptr) {
+    wchar_t dst_w[1024] = {};
+    if (!Utf8OrAcpToWide(dst_utf8, dst_w, 1024)) {
+        if (last_err_out) *last_err_out = ERROR_INVALID_NAME;
         return false;
     }
-    return MoveFileExA(tmp_path, dst_path, MOVEFILE_REPLACE_EXISTING) != 0;
+    wchar_t tmp_w[1040] = {};
+    if (_snwprintf(tmp_w, 1040, L"%s.tmp", dst_w) <= 0) {
+        if (last_err_out) *last_err_out = ERROR_FILENAME_EXCED_RANGE;
+        return false;
+    }
+    tmp_w[1039] = L'\0';
+    HANDLE hf = CreateFileW(tmp_w, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                            nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (hf == INVALID_HANDLE_VALUE) {
+        if (last_err_out) *last_err_out = GetLastError();
+        return false;
+    }
+    DWORD total = 0;
+    const uint8_t* ptr = static_cast<const uint8_t*>(data);
+    BOOL ok = TRUE;
+    while (total < len) {
+        DWORD chunk = 0;
+        if (!WriteFile(hf, ptr + total, len - total, &chunk, nullptr) || chunk == 0) {
+            ok = FALSE;
+            break;
+        }
+        total += chunk;
+    }
+    CloseHandle(hf);
+    if (!ok) {
+        if (last_err_out) *last_err_out = GetLastError();
+        DeleteFileW(tmp_w);
+        return false;
+    }
+    if (!MoveFileReplaceWithRetryW(tmp_w, dst_w, MOVEFILE_REPLACE_EXISTING)) {
+        if (last_err_out) *last_err_out = GetLastError();
+        DeleteFileW(tmp_w);
+        return false;
+    }
+    return true;
+}
+
+bool WriteTextFileAtomic(const char* dir_path, const char* filename, const char* content) {
+    char dst_path[1024] = {};
+    std::snprintf(dst_path, sizeof(dst_path), "%s\\%s", dir_path, filename);
+    return WriteBytesFileAtomicUtf8(dst_path, content, static_cast<DWORD>(std::strlen(content)));
 }
 
 static const char* kDipRpcPipeName = "\\\\.\\pipe\\tw_attila_dip_rpc";
@@ -2363,11 +2418,13 @@ static bool TryNamedPipeRpcDiplomacy(const char* pipe_name, const char* req_json
 }
 
 bool PollRpcDiplomacyDecision(const char* rpc_dir, const char* req_id, uint32_t timeout_ms, bool* accept_out) {
-    char resp_path[MAX_PATH] = {};
+    char resp_path[1024] = {};
     std::snprintf(resp_path, sizeof(resp_path), "%s\\diplomacy_response.json", rpc_dir);
+    wchar_t resp_w[1024] = {};
+    if (!Utf8OrAcpToWide(resp_path, resp_w, 1024)) return false;
     const DWORD start = GetTickCount();
     while (static_cast<uint32_t>(GetTickCount() - start) < timeout_ms) {
-        HANDLE hf = CreateFileA(resp_path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+        HANDLE hf = CreateFileW(resp_w, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                                 nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (hf != INVALID_HANDLE_VALUE) {
             char buf[4096] = {};
@@ -2377,7 +2434,7 @@ bool PollRpcDiplomacyDecision(const char* rpc_dir, const char* req_id, uint32_t 
             if (ok && rd > 0) {
                 buf[rd] = '\0';
                 if (ParseRpcAcceptJson(buf, req_id, accept_out)) {
-                    DeleteFileA(resp_path);
+                    DeleteFileW(resp_w);
                     return true;
                 }
             }
@@ -2418,6 +2475,77 @@ bool IsRoutinePolicyCsv(const char* csv) {
     return count > 0;
 }
 
+struct ExtractedNegDeal {
+    bool ok;
+    bool watched_recipient;
+    bool proposer_is_human;
+    bool proposer_is_watched_llm;
+    bool known_proposer;
+    bool proposer_is_a;
+    bool multiple_payments;
+    void* payment_action;
+    CapturedDeal deal;
+};
+
+void SehExtractNegDeal(void* neg, const char* watched, ExtractedNegDeal* out) {
+    std::memset(out, 0, sizeof(*out));
+    __try {
+        void* fac_a = *reinterpret_cast<void**>(static_cast<uint8_t*>(neg) + OFF_Neg_FactionA);
+        void* fac_b = *reinterpret_cast<void**>(static_cast<uint8_t*>(neg) + OFF_Neg_FactionB);
+        void* proposer = *reinterpret_cast<void**>(static_cast<uint8_t*>(neg) + OFF_Neg_Proposer);
+        const bool known_proposer = IsAlignedPtr(proposer) && (proposer == fac_a || proposer == fac_b);
+        if (!known_proposer) proposer = fac_a;
+        void* recipient = (proposer == fac_a) ? fac_b : fac_a;
+        if (!IsAlignedPtr(proposer) || !IsAlignedPtr(recipient)) return;
+
+        const char* recip_key = GetFactionKeyRaw(recipient);
+        const char* prop_key = GetFactionKeyRaw(proposer);
+        if (!recip_key || !prop_key) return;
+        out->ok = true;
+        if (!IsWatchedFactionCsv(watched, recip_key)) return;
+        out->watched_recipient = true;
+        out->known_proposer = known_proposer;
+        out->proposer_is_a = (proposer == fac_a);
+        out->proposer_is_human = static_cast<const uint8_t*>(proposer)[OFF_Faction_IsHuman] != 0;
+        out->proposer_is_watched_llm = IsWatchedFactionCsv(watched, prop_key);
+
+        std::snprintf(out->deal.proposer, sizeof(out->deal.proposer), "%s", prop_key);
+        std::snprintf(out->deal.recipient, sizeof(out->deal.recipient), "%s", recip_key);
+        const uint32_t count = *reinterpret_cast<const uint32_t*>(
+            static_cast<const uint8_t*>(neg) + OFF_Neg_ActionCount);
+        void** actions = *reinterpret_cast<void***>(
+            static_cast<uint8_t*>(neg) + OFF_Neg_Actions);
+        size_t pos = 0;
+        if (IsAlignedPtr(actions)) {
+            const uint32_t n = count > 32 ? 32 : count;
+            for (uint32_t i = 0; i < n; ++i) {
+                void* act = actions[i];
+                if (!DipActionInDealRaw(act)) continue;
+                const int32_t atype = *reinterpret_cast<const int32_t*>(
+                    static_cast<const uint8_t*>(act) + OFF_DipAction_Type);
+                if (atype == kDipActionPayments) {
+                    out->multiple_payments |= (out->payment_action != nullptr);
+                    out->payment_action = act;
+                }
+                if (pos + 1 < sizeof(out->deal.types_csv)) {
+                    const size_t rem = sizeof(out->deal.types_csv) - pos;
+                    const char* tname = DipTypeName(atype);
+                    const int wrote = tname
+                        ? std::snprintf(out->deal.types_csv + pos, rem, "%s%s", pos == 0 ? "" : ",", tname)
+                        : std::snprintf(out->deal.types_csv + pos, rem, "%s%d", pos == 0 ? "" : ",", atype);
+                    if (wrote > 0) {
+                        const size_t max_add = rem - 1;
+                        pos += static_cast<size_t>(wrote) < max_add ? static_cast<size_t>(wrote) : max_add;
+                    }
+                }
+            }
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        out->ok = false;
+        out->watched_recipient = false;
+    }
+}
+
 void __fastcall Hook_CAI_RespondToNeg(void* cai_this, void* /*edx*/, void* neg, int32_t arg) {
     const auto orig = reinterpret_cast<fn_CAI_RespondToNeg>(g_dip.trampoline_addr);
     if (InterlockedCompareExchange(&g_dip.active, 0, 0) == 0 ||
@@ -2426,8 +2554,8 @@ void __fastcall Hook_CAI_RespondToNeg(void* cai_this, void* /*edx*/, void* neg, 
         return;
     }
 
-    char watched[1024] = {};
-    char rpc_dir[MAX_PATH] = {};
+    char watched[4096] = {};
+    char rpc_dir[1024] = {};
     uint32_t wait_ms = 45000;
     int32_t offer_gold = 0;
     int32_t demand_gold = 0;
@@ -2444,66 +2572,24 @@ void __fastcall Hook_CAI_RespondToNeg(void* cai_this, void* /*edx*/, void* neg, 
         return;
     }
 
-    void* fac_a = *reinterpret_cast<void**>(static_cast<uint8_t*>(neg) + OFF_Neg_FactionA);
-    void* fac_b = *reinterpret_cast<void**>(static_cast<uint8_t*>(neg) + OFF_Neg_FactionB);
-    void* proposer = *reinterpret_cast<void**>(static_cast<uint8_t*>(neg) + OFF_Neg_Proposer);
-    const bool known_proposer = IsAlignedPtr(proposer) && (proposer == fac_a || proposer == fac_b);
-    if (!known_proposer) proposer = fac_a;
-    void* recipient = (proposer == fac_a) ? fac_b : fac_a;
-
-    const char* recip_key = GetFactionKeyRaw(recipient);
-    const char* prop_key = GetFactionKeyRaw(proposer);
-    if (!recip_key || !prop_key || !IsWatchedFactionCsv(watched, recip_key)) {
+    ExtractedNegDeal info = {};
+    SehExtractNegDeal(neg, watched, &info);
+    if (!info.ok || !info.watched_recipient) {
         orig(cai_this, neg, arg);
         return;
     }
 
-    CapturedDeal deal = {};
-    void* payment_action = nullptr;
-    bool multiple_payments = false;
-    std::snprintf(deal.proposer, sizeof(deal.proposer), "%s", prop_key);
-    std::snprintf(deal.recipient, sizeof(deal.recipient), "%s", recip_key);
-    const uint32_t count = *reinterpret_cast<const uint32_t*>(
-        static_cast<const uint8_t*>(neg) + OFF_Neg_ActionCount);
-    void** actions = *reinterpret_cast<void***>(
-        static_cast<uint8_t*>(neg) + OFF_Neg_Actions);
-    size_t pos = 0;
-    if (IsAlignedPtr(actions)) {
-        const uint32_t n = count > 32 ? 32 : count;
-        for (uint32_t i = 0; i < n; ++i) {
-            void* act = actions[i];
-            if (!DipActionInDealRaw(act)) continue;
-            const int32_t atype = *reinterpret_cast<const int32_t*>(
-                static_cast<const uint8_t*>(act) + OFF_DipAction_Type);
-            if (atype == kDipActionPayments) {
-                multiple_payments |= payment_action != nullptr;
-                payment_action = act;
-            }
-            const char* tname = DipTypeName(atype);
-            if (tname) {
-                pos += static_cast<size_t>(std::snprintf(
-                    deal.types_csv + pos, sizeof(deal.types_csv) - pos,
-                    "%s%s", pos == 0 ? "" : ",", tname));
-            } else {
-                pos += static_cast<size_t>(std::snprintf(
-                    deal.types_csv + pos, sizeof(deal.types_csv) - pos,
-                    "%s%d", pos == 0 ? "" : ",", atype));
-            }
-        }
-    }
-
-    const bool proposer_is_human =
-        static_cast<const uint8_t*>(proposer)[OFF_Faction_IsHuman] != 0;
-    const bool proposer_is_watched_llm = IsWatchedFactionCsv(watched, prop_key);
-    if (proposer_is_human) {
-        const auto payment = payment_action && !multiple_payments && known_proposer
-            ? ReadLumpSumPayment(payment_action, neg, proposer == fac_a)
+    const CapturedDeal& deal = info.deal;
+    void* payment_action = info.payment_action;
+    if (info.proposer_is_human) {
+        const auto payment = payment_action && !info.multiple_payments && info.known_proposer
+            ? ReadLumpSumPayment(payment_action, neg, info.proposer_is_a)
             : PaymentTerms{};
         offer_gold = payment.offer_gold;
         demand_gold = payment.demand_gold;
     }
 
-    if ((proposer_is_human || proposer_is_watched_llm) && rpc_dir[0]) {
+    if ((info.proposer_is_human || info.proposer_is_watched_llm) && rpc_dir[0]) {
         const uint32_t seq = static_cast<uint32_t>(
             InterlockedIncrement(reinterpret_cast<volatile long*>(&g_dip.seq)));
         char req_id[64] = {};
@@ -2527,15 +2613,17 @@ void __fastcall Hook_CAI_RespondToNeg(void* cai_this, void* /*edx*/, void* neg, 
         }
 
         if (!pipe_connected) {
-            char stale_resp[MAX_PATH] = {};
+            char stale_resp[1024] = {};
+            wchar_t stale_resp_w[1024] = {};
             std::snprintf(stale_resp, sizeof(stale_resp), "%s\\diplomacy_response.json", rpc_dir);
-            DeleteFileA(stale_resp);
+            if (Utf8OrAcpToWide(stale_resp, stale_resp_w, 1024)) DeleteFileW(stale_resp_w);
 
             if (WriteTextFileAtomic(rpc_dir, "diplomacy_request.json", req_json)) {
                 const bool decided = PollRpcDiplomacyDecision(rpc_dir, req_id, wait_ms, &accept);
-                char req_path[MAX_PATH] = {};
+                char req_path[1024] = {};
+                wchar_t req_path_w[1024] = {};
                 std::snprintf(req_path, sizeof(req_path), "%s\\diplomacy_request.json", rpc_dir);
-                DeleteFileA(req_path);
+                if (Utf8OrAcpToWide(req_path, req_path_w, 1024)) DeleteFileW(req_path_w);
                 if (decided) {
                     if (accept) {
                         const auto neg_accept = reinterpret_cast<fn_Neg_Accept>(g_state.base + RVA_Neg_Accept);
@@ -2746,11 +2834,13 @@ int __cdecl l_enable_diplomacy_hook(lua_State* L) {
     std::snprintf(g_dip.watched_factions, sizeof(g_dip.watched_factions), "%s", fkey ? fkey : "");
     std::snprintf(g_dip.rpc_dir, sizeof(g_dip.rpc_dir), "%s", rpc_dir ? rpc_dir : "");
     g_dip.human_wait_ms = wait_ms;
+    g_dip.queue_head = 0;
+    g_dip.queue_count = 0;
     LeaveCriticalSection(&g_dip.cs);
     InterlockedExchange(&g_dip.active, 1);
 
     char msg[1200] = {};
-    std::snprintf(msg, sizeof(msg), "diplomacy hook active for %s (wait_ms=%u)",
+    std::snprintf(msg, sizeof(msg), "diplomacy hook active for %.1000s (wait_ms=%u)",
                   g_dip.watched_factions, wait_ms);
     return PushBoolMsg(L, true, msg);
 }
@@ -2761,6 +2851,8 @@ int __cdecl l_disable_diplomacy_hook(lua_State* L) {
     if (g_dip.cs_init) {
         EnterCriticalSection(&g_dip.cs);
         g_dip.watched_factions[0] = '\0';
+        g_dip.queue_head = 0;
+        g_dip.queue_count = 0;
         LeaveCriticalSection(&g_dip.cs);
     }
     UninstallCaiRespondHook();
@@ -2772,17 +2864,22 @@ int __cdecl l_pop_incoming_offers(lua_State* L) {
     if (!g_dip.cs_init) {
         return PushBoolMsg(L, true, "[]");
     }
-    char json_out[4096] = {};
+    char json_out[8192] = {};
     size_t pos = 0;
     json_out[pos++] = '[';
     EnterCriticalSection(&g_dip.cs);
     bool first = true;
-    while (g_dip.queue_count > 0 && pos + 256 < sizeof(json_out)) {
+    while (g_dip.queue_count > 0 && pos + 512 < sizeof(json_out)) {
         const CapturedDeal& d = g_dip.queue[g_dip.queue_head];
-        pos += static_cast<size_t>(std::snprintf(
-            json_out + pos, sizeof(json_out) - pos,
+        const size_t rem = sizeof(json_out) - pos - 2;  // reserve space for "]\0"
+        const int wrote = std::snprintf(
+            json_out + pos, rem,
             "%s{\"proposer\":\"%s\",\"recipient\":\"%s\",\"actions\":\"%s\"}",
-            first ? "" : ",", d.proposer, d.recipient, d.types_csv));
+            first ? "" : ",", d.proposer, d.recipient, d.types_csv);
+        if (wrote <= 0 || static_cast<size_t>(wrote) >= rem) {
+            break;
+        }
+        pos += static_cast<size_t>(wrote);
         first = false;
         g_dip.queue_head = (g_dip.queue_head + 1) % kMaxIncomingOffers;
         --g_dip.queue_count;
@@ -4354,11 +4451,21 @@ bool SehFillTerrainTiles(const uint8_t* cm_tiles, const uint8_t* pf_tiles,
 
 bool WriteTerrainBinAtomic(const char* out_path, const TerrainProbeSummary& sum,
                            const uint16_t* tiles, char* err_out, size_t err_cap) {
-    char tmp_path[MAX_PATH] = {};
-    std::snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", out_path);
-    HANDLE h = CreateFileA(tmp_path, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    wchar_t dst_w[1024] = {};
+    if (!Utf8OrAcpToWide(out_path, dst_w, 1024)) {
+        std::snprintf(err_out, err_cap, "Invalid UTF-8 path for terrain bin");
+        return false;
+    }
+    wchar_t tmp_w[1040] = {};
+    if (_snwprintf(tmp_w, 1040, L"%s.tmp", dst_w) <= 0) {
+        std::snprintf(err_out, err_cap, "Terrain temp path too long");
+        return false;
+    }
+    tmp_w[1039] = L'\0';
+    HANDLE h = CreateFileW(tmp_w, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h == INVALID_HANDLE_VALUE) {
-        std::snprintf(err_out, err_cap, "CreateFileA failed (%lu) for %s", GetLastError(), tmp_path);
+        std::snprintf(err_out, err_cap, "CreateFileW failed (%lu) for %s", GetLastError(), out_path);
         return false;
     }
     TerrainBinHeader hdr = {};
@@ -4390,16 +4497,37 @@ bool WriteTerrainBinAtomic(const char* out_path, const TerrainProbeSummary& sum,
     }
     CloseHandle(h);
     if (!ok_hdr || !ok_body) {
-        DeleteFileA(tmp_path);
+        DeleteFileW(tmp_w);
         std::snprintf(err_out, err_cap, "WriteFile failed (%lu) writing terrain bin", GetLastError());
         return false;
     }
-    if (!MoveFileExA(tmp_path, out_path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-        DeleteFileA(tmp_path);
-        std::snprintf(err_out, err_cap, "MoveFileExA failed (%lu) to %s", GetLastError(), out_path);
+    if (!MoveFileReplaceWithRetryW(tmp_w, dst_w, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        DeleteFileW(tmp_w);
+        std::snprintf(err_out, err_cap, "MoveFileExW failed (%lu) to %s", GetLastError(), out_path);
         return false;
     }
     return true;
+}
+
+int __cdecl l_write_file_atomic(lua_State* L) {
+    EnsureInit();
+    const int argc = g_state.lua.gettop(L);
+    if (argc < 2 || g_state.lua.type(L, 1) != kLuaTString || g_state.lua.type(L, 2) != kLuaTString) {
+        return PushBoolMsg(L, false, "expected (path, content)");
+    }
+    size_t path_len = 0, body_len = 0;
+    const char* path = g_state.lua.tolstring(L, 1, &path_len);
+    const char* body = g_state.lua.tolstring(L, 2, &body_len);
+    if (!path || path_len == 0) {
+        return PushBoolMsg(L, false, "empty path");
+    }
+    DWORD err = 0;
+    if (!WriteBytesFileAtomicUtf8(path, body ? body : "", static_cast<DWORD>(body_len), &err)) {
+        char msg[128] = {};
+        std::snprintf(msg, sizeof(msg), "write_file_atomic failed (%lu)", err);
+        return PushBoolMsg(L, false, msg);
+    }
+    return PushBoolMsg(L, true, "ok");
 }
 
 int __cdecl l_probe_terrain_map(lua_State* L) {
@@ -4520,6 +4648,7 @@ extern "C" int __cdecl luaopen_state_writer(lua_State* L) {
     RegisterFn(L, "raise_army", l_raise_army);
     RegisterFn(L, "appoint_general", l_appoint_general);
     RegisterFn(L, "probe_terrain_map", l_probe_terrain_map);
+    RegisterFn(L, "write_file_atomic", l_write_file_atomic);
     return 1;
 }
 

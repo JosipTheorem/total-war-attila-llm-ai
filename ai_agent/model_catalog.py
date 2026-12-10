@@ -192,12 +192,14 @@ def discover_ollama(timeout: float = 30.0) -> list[dict[str, Any]]:  # noqa: ARG
     return models
 
 
+from ai_agent.proc_utils import run_with_tree_timeout
+
+_ORIG_SUBPROCESS_RUN = subprocess.run
+
+
 # ----------------------------------------------------------------------------- shared
 def _run(cmd: list[str], timeout: float) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        cmd, text=True, encoding="utf-8", errors="replace", capture_output=True,
-        timeout=timeout, shell=False, **agy_client._no_window_kwargs(),
-    )
+    return run_with_tree_timeout(cmd, timeout=timeout, orig_run=_ORIG_SUBPROCESS_RUN)
 
 
 DISCOVERERS: dict[str, Callable[[float], list[dict[str, Any]]]] = {
@@ -216,15 +218,32 @@ def discover_provider(agent: str, timeout: float = 30.0) -> dict[str, Any]:
         return {"ok": False, "error": f"{type(exc).__name__}: {exc}"[:500], "models": [], "checked_at": time.time()}
 
 
+def _clear_cli_probe_caches() -> None:
+    for fn in (
+        getattr(agy_client, "cli_help", None),
+        getattr(claude_client, "cli_help", None),
+        getattr(codex_client, "cli_features", None),
+        getattr(codex_client, "lean_model_catalog", None),
+    ):
+        clear = getattr(fn, "cache_clear", None)
+        if callable(clear):
+            try:
+                clear()
+            except Exception:  # noqa: BLE001
+                pass
+
+
 def discover_all(agents: tuple[str, ...] = AGENTS, timeout: float = 30.0) -> dict[str, Any]:
-    """Query every provider in parallel. Never raises; failures are recorded per provider."""
+    """Query every provider in parallel with one shared deadline. Never raises; failures are recorded per provider."""
+    _clear_cli_probe_caches()
     results: dict[str, Any] = {}
     threads = [threading.Thread(target=lambda a=a: results.__setitem__(a, discover_provider(a, timeout)), daemon=True)
                for a in agents]
     for t in threads:
         t.start()
+    deadline = time.monotonic() + float(timeout) + 15.0
     for t in threads:
-        t.join(timeout + 15)
+        t.join(max(0.0, deadline - time.monotonic()))
     return {"updated": time.time(), "providers": {a: results.get(a) or {"ok": False, "error": "timed out", "models": []}
                                                   for a in agents}}
 
@@ -251,6 +270,7 @@ def load_cache(path: Path) -> dict[str, Any]:
 
 def save_cache(path: Path, catalog: dict[str, Any]) -> None:
     path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(json.dumps(catalog, indent=2, ensure_ascii=False), encoding="utf-8")
     tmp.replace(path)

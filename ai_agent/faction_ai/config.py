@@ -13,8 +13,8 @@ from pathlib import Path
 # Which AI app runs the factions: "agy", "codex", "claude" (Claude Code) or "ollama" (local models)
 AGENT: str = "agy"
 
-# Model name passed to the CLI (e.g. "gemini-3.8-flash-low", "gpt-5.4-mini", or None for CLI default)
-MODEL: str | None = "gemini-3.8-flash-low"
+# Model name passed to the CLI (e.g. "gemini-4-hydrogen-low", "gpt-5.4-mini", or None for CLI default)
+MODEL: str | None = "gemini-4-hydrogen-low"
 
 # Thinking / reasoning effort ("low", "medium", "high", or None for CLI default)
 THINKING: str | None = "low"

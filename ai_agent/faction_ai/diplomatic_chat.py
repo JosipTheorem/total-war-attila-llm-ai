@@ -102,7 +102,10 @@ def mark_read(
             except FileNotFoundError:
                 pass
         else:
-            path.replace(archive / path.name)
+            try:
+                path.replace(archive / path.name)
+            except FileNotFoundError:
+                pass
 
 
 def prune_future_turns(folder: Path, reloaded_turn: int) -> int:

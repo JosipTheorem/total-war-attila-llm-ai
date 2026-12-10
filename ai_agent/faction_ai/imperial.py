@@ -919,12 +919,21 @@ def build_emperor_prompt(
     return "\n".join(sections)
 
 
+def _is_hashable_scalar(value: Any) -> bool:
+    return isinstance(value, (int, str, float, bool)) or value is None
+
+
+def _safe_finite_gold(raw: Any) -> int:
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool) and math.isfinite(float(raw)):
+        return max(0, int(raw))
+    return 0
+
+
 def _estimate_council_order_cost(order: dict[str, Any], briefing: dict[str, Any] | None) -> int:
     """Best-effort gold cost estimate for council budget enforcement."""
     otype = order.get("type")
     if otype == "propose_deal":
-        raw_gold = order.get("offer_gold")
-        return max(0, int(raw_gold)) if isinstance(raw_gold, (int, float)) and not isinstance(raw_gold, bool) else 0
+        return _safe_finite_gold(order.get("offer_gold"))
     if not isinstance(briefing, dict):
         return 0
     our = briefing.get("our_faction") or {}
@@ -981,16 +990,19 @@ def _merge_council_orders(
     briefing: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """Combine Emperor diplomacy/overrides with non-conflicting Governor orders within empire treasury."""
+    raw_emp_orders = emperor_plan.get("orders") if isinstance(emperor_plan, dict) else None
     emp_orders = [
-        o for o in (emperor_plan.get("orders") or [])
+        o for o in (raw_emp_orders if isinstance(raw_emp_orders, list) else [])
         if isinstance(o, dict) and o.get("type") != "memory_update"
     ]
     emp_cqis: set[Any] = set()
     for o in emp_orders:
-        if o.get("cqi") is not None:
-            emp_cqis.add(o["cqi"])
-        if o.get("type") == "transfer_units" and o.get("target_cqi") is not None:
-            emp_cqis.add(o["target_cqi"])
+        oc = o.get("cqi")
+        if oc is not None and _is_hashable_scalar(oc):
+            emp_cqis.add(oc)
+        tc = o.get("target_cqi")
+        if o.get("type") == "transfer_units" and tc is not None and _is_hashable_scalar(tc):
+            emp_cqis.add(tc)
     diplomacy_types = {"declare_war", "offer_peace", "propose_deal", "break_treaty"}
     remaining_treasury = max(0, int(treasury))
     merged: list[dict[str, Any]] = []
@@ -1004,31 +1016,43 @@ def _merge_council_orders(
     seen_city_slots: set[tuple[Any, Any]] = {
         (o.get("region_key"), o.get("slot_index"))
         for o in merged
-        if o.get("type") in ("construct_building", "upgrade_building", "repair_building", "dismantle_building")
+        if isinstance(o.get("type"), str)
+        and o.get("type") in ("construct_building", "upgrade_building", "repair_building", "dismantle_building")
+        and _is_hashable_scalar(o.get("region_key"))
+        and _is_hashable_scalar(o.get("slot_index"))
     }
     for gr in governor_results:
         allowed_regs = gr.get("region_keys")
         allowed_cqis = gr.get("army_cqis")
-        for o in gr.get("orders") or []:
+        raw_gov_orders = gr.get("orders")
+        for o in (raw_gov_orders if isinstance(raw_gov_orders, list) else []):
             if not isinstance(o, dict):
                 continue
             otype = o.get("type")
-            if otype in diplomacy_types or otype == "memory_update":
+            if not isinstance(otype, str) or otype in diplomacy_types or otype == "memory_update":
                 continue
             ocqi = o.get("cqi")
             if ocqi is not None:
+                if not _is_hashable_scalar(ocqi):
+                    continue
                 if ocqi in emp_cqis:
                     continue
                 if isinstance(allowed_cqis, set) and ocqi not in allowed_cqis:
                     continue
-            if otype == "transfer_units" and o.get("target_cqi") in emp_cqis:
+            tcqi = o.get("target_cqi")
+            if otype == "transfer_units" and _is_hashable_scalar(tcqi) and tcqi in emp_cqis:
                 continue
             if otype in ("construct_building", "upgrade_building", "repair_building", "dismantle_building", "raise_army"):
                 rk = o.get("region_key")
+                if not _is_hashable_scalar(rk):
+                    continue
                 if isinstance(allowed_regs, set) and rk not in allowed_regs:
                     continue
             if otype in ("construct_building", "upgrade_building", "repair_building", "dismantle_building"):
-                slot_k = (o.get("region_key"), o.get("slot_index"))
+                rk, si = o.get("region_key"), o.get("slot_index")
+                if not (_is_hashable_scalar(rk) and _is_hashable_scalar(si)):
+                    continue
+                slot_k = (rk, si)
                 if slot_k in seen_city_slots:
                     continue
             cost = _estimate_council_order_cost(o, briefing)
@@ -1167,9 +1191,13 @@ def run_council_step(
         **({"error": emp_error} if emp_error else {}),
     })
 
+    if emp_error is not None and (not gov_results or all(gr.get("error") for gr in gov_results)):
+        raise RuntimeError(f"Imperial Council failed (all model calls failed; emperor: {emp_error})")
+
     # Lift any misplaced {"type": "memory_update", ...} entries out of Emperor orders into top-level memory_update.
     emp_mem = dict(emp_plan.get("memory_update")) if isinstance(emp_plan.get("memory_update"), dict) else {}
-    for o in (emp_plan.get("orders") or []):
+    raw_emp_orders_top = emp_plan.get("orders")
+    for o in (raw_emp_orders_top if isinstance(raw_emp_orders_top, list) else []):
         if isinstance(o, dict) and o.get("type") == "memory_update":
             for mk, mv in o.items():
                 if mk != "type" and mk not in emp_mem:

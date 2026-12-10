@@ -122,6 +122,7 @@
       window.__applyOverlayState = applyOverlayState;
 
       async function send() {
+        if (pendingDraft) return;
         const inp = $("ov-input");
         const text = inp.value.trim();
         if (!text) return;

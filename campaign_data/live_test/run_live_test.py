@@ -339,7 +339,8 @@ def _save_snapshot(state: dict[str, Any], factions: tuple[str, ...], snapshots_d
         k = str(f.get("key") or "")
         if k not in factions:
             continue
-        regs, armies = f.get("regions") or [], f.get("armies") or []
+        regs = f.get("regions") or []
+        armies = f.get("forces") or f.get("armies") or []
         watched[k] = {
             "regions_count": len(regs),
             "regions": [r.get("key") if isinstance(r, dict) else str(r) for r in regs],
@@ -352,11 +353,11 @@ def _save_snapshot(state: dict[str, Any], factions: tuple[str, ...], snapshots_d
         }
     for k in factions:
         watched.setdefault(k, {"is_dead": True, "regions_count": 0, "armies_count": 0, "total_units": 0})
-    top = sorted(alive, key=lambda x: (-len(x.get("regions") or []), -len(x.get("armies") or [])))[:15]
+    top = sorted(alive, key=lambda x: (-len(x.get("regions") or []), -len(x.get("forces") or x.get("armies") or [])))[:15]
     summary = {
         "turn": turn, "player_faction": state.get("player_faction"), "active_factions_count": len(alive),
         "watched": watched,
-        "top_powers": [{"key": f.get("key"), "regions": len(f.get("regions") or []), "armies": len(f.get("armies") or []),
+        "top_powers": [{"key": f.get("key"), "regions": len(f.get("regions") or []), "armies": len(f.get("forces") or f.get("armies") or []),
                         "treasury": f.get("treasury"), "wars": len(f.get("at_war_with") or [])} for f in top],
     }
     out = snapshots_dir / f"turn_{turn:03d}.json"
