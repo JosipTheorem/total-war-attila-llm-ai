@@ -169,6 +169,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     py = _find_pyinstaller_python()
+    if not args.tk_only:
+        subprocess.run([str(py), "-c", "import webview, pythonnet, clr_loader"], check=True)
     build_dir = REPO_ROOT / "build"
     dist_dir = REPO_ROOT / "dist"
     release_dir = REPO_ROOT / "release"
@@ -271,7 +273,7 @@ a_uninst = Analysis(
     [{str(REPO_ROOT / 'uninstall_entry.py')!r}],
     pathex=pathex,
     binaries=[],
-    datas=[],
+    datas={[(src, dst) for src, dst in datas_py if dst.startswith("state_writer") or dst.endswith("/assets")]!r},
     hiddenimports={uninst_hidden!r},
     hookspath=[],
     hooksconfig={{}},
@@ -280,17 +282,16 @@ a_uninst = Analysis(
     noarchive=False,
 )
 
-MERGE(
-    (a_main, "attila_llm_ai", {APP_NAME!r}),
-    (a_uninst, "uninstall_entry", "Uninstall"),
-)
-
+# Keep the managed WebView assemblies inside the launcher. Downloaded loose
+# assemblies can be refused by .NET Framework before the UI starts.
 pyz_main = PYZ(a_main.pure)
 exe_main = EXE(
     pyz_main,
     a_main.scripts,
+    a_main.binaries,
+    a_main.datas,
     [],
-    exclude_binaries=True,
+    exclude_binaries=False,
     name={APP_NAME!r},
     debug=False,
     bootloader_ignore_signals=False,
@@ -321,8 +322,6 @@ exe_uninst = EXE(
 
 coll = COLLECT(
     exe_main,
-    a_main.binaries,
-    a_main.datas,
     exe_uninst,
     a_uninst.binaries,
     a_uninst.datas,

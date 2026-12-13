@@ -1449,6 +1449,47 @@ class PackagingAndPathsTests(unittest.TestCase):
             (folder / "Uninstall.exe").write_bytes(b"")
             self.assertTrue(uninstall_app.is_app_install_dir(folder))
 
+    def test_legacy_writer_needs_confirmation_and_survives_failure(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            game = root / "game"
+            game.mkdir()
+            (game / "Attila.exe").touch()
+            engine = game / "empire.retail.dll"
+            engine.write_bytes(b"fixture")
+            dll = game / "state_writer.dll"
+            current = worker.install.DLL_SOURCE.read_bytes()
+            old = current + b"test older build"
+            dll.write_bytes(old)
+            sw = worker.SessionWorker(lambda *a, **kw: None, data_dir=root / "launcher")
+            bundle = root / "bundle"
+            (bundle / "TWASE").mkdir(parents=True)
+            for name in ("winmm.dll", "TWASE/TWASE.dll", "TWASE/config.ini"):
+                (bundle / name).write_bytes(b"")
+            with mock.patch.object(worker.install, "is_attila_running", return_value=False), \
+                 mock.patch.object(worker.install, "twase_bundle_dir", return_value=bundle), \
+                 mock.patch.object(worker.install, "EXPECTED_ENGINE_SHA256", worker.install.file_sha256(engine)), \
+                 mock.patch.dict("os.environ", {"ATTILA_AI_DATA_DIR": str(root / "data")}), \
+                 mock.patch.object(worker, "_confirm_writer_backup", return_value=False) as confirm:
+                with self.assertRaisesRegex(RuntimeError, "cancelled"):
+                    sw._setup_action("install", None, game_root=game)
+                self.assertEqual(dll.read_bytes(), old)
+                self.assertFalse((game / "TWASE").exists())
+                confirm.return_value = True
+                with mock.patch.object(worker.install, "apply_install", side_effect=OSError("disk full")):
+                    with self.assertRaisesRegex(OSError, "disk full"):
+                        sw._setup_action("install", None, game_root=game)
+                self.assertEqual(dll.read_bytes(), old)
+                sw._setup_action("install", None, game_root=game)
+                self.assertEqual(confirm.call_args.args[1].read_bytes(), old)
+                self.assertEqual(dll.read_bytes(), current)
+                dll.write_bytes(b"unrelated mod")
+                confirm.reset_mock()
+                with self.assertRaisesRegex(RuntimeError, "Unrecognized DLL"):
+                    sw._setup_action("install", None, game_root=game)
+                confirm.assert_not_called()
+                self.assertEqual(dll.read_bytes(), b"unrelated mod")
+
     def test_failed_install_keeps_original_folder(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)

@@ -35,6 +35,32 @@ MAX_CHAT_TEXT = 2_000
 MAX_CAMPAIGN_ARCHIVES = 3
 
 
+def _confirm_writer_backup(dll: Path, backup: Path) -> bool:
+    if sys.platform != "win32":
+        return False
+    message = (
+        f"An unrecognized version of the campaign bridge was found at\n{dll}\n\n"
+        "It may belong to a previous test build or another mod. "
+        "Continue only if you recognize it as your old ATTILA LLM AI bridge.\n\n"
+        f"Rename it to {backup.name} in the same folder and install the new bridge?\n\n"
+        "Choose No to leave everything unchanged."
+    )
+    # Native prompt works for both frontends. MB_YESNO, warning, default No, foreground.
+    return ctypes.windll.user32.MessageBoxW(None, message, "ATTILA LLM AI - Bridge backup", 0x10000 | 0x134) == 6
+
+
+def _approve_writer_backup(root: Path, digest: str) -> Path:
+    dll = root / "state_writer.dll"
+    backup = root / f"state_writer.dll.{uuid4().hex[:12]}.bak"
+    if not _confirm_writer_backup(dll, backup):
+        raise RuntimeError("Bridge installation cancelled. Existing state_writer.dll kept.")
+    if install.is_attila_running():
+        raise RuntimeError("Exit Attila before installing the bridge.")
+    if dll.is_symlink() or dll.resolve() != root.resolve() / dll.name or install.file_sha256(dll) != digest:
+        raise RuntimeError("The bridge changed during confirmation. Check the game folder and retry.")
+    return backup
+
+
 class JsonEvents:
     def __init__(self, stream: TextIO) -> None:
         self.stream = stream
@@ -585,6 +611,7 @@ class SessionWorker:
                     create_missing=True,
                     with_state_reader=True,
                     optional_campaigns=optional_camps,
+                    report_writer_conflict=True,
                 )
                 env = plan["environment"]
                 if env["attila_running"]:
@@ -593,17 +620,27 @@ class SessionWorker:
                     raise RuntimeError("Unsupported empire.retail.dll SHA-256. No files installed.")
                 self._check_cancel()
                 twase_installed = []
+                digest = plan.get("writer_conflict")
+                backup = _approve_writer_backup(target_root, digest) if digest else None
+                self._check_cancel()
                 with install.install_transaction(target_root, plan):
                     if not env["twase_present"] or env["twase_auto_load_mods"] is not True:
                         twase_installed = install.install_twase(target_root)["installed_files"]
                         if install.inspect_environment(target_root)["twase_auto_load_mods"] is not True:
                             raise RuntimeError("TWASE with auto_load_mods=true is required for the bridge.")
                     self._check_cancel()
+                    if backup:
+                        dll = target_root / "state_writer.dll"
+                        if backup.exists() or install.file_sha256(dll) != digest or install.is_attila_running():
+                            raise RuntimeError("Game or bridge changed. Close Attila and retry installation.")
+                        # Windows rename never replaces an existing backup.
+                        dll.rename(backup)
                     result = install.apply_install(plan)
                 self.emit(
                     "install_complete",
                     files=twase_installed + list(result["installed_files"]),
                     unchanged=result["skipped_unchanged"],
+                    backup=str(backup) if backup else None,
                 )
             elif name == "uninstall":
                 self._check_cancel()

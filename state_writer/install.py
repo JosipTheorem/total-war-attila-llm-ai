@@ -436,6 +436,7 @@ def plan_install(
     with_state_reader: bool = False,
     reader_lua_src: Path = READER_LUA_SOURCE,
     optional_campaigns: set[str] | None = None,
+    report_writer_conflict: bool = False,
 ) -> dict[str, object]:
     """Build and validate an additive installation plan without mutating files."""
     if not game_root.is_dir():
@@ -496,8 +497,21 @@ def plan_install(
                 skipped_foreign.append(str(dst_reader))
 
     dst_dll = game_root / "state_writer.dll"
+    conflict = None
     if dst_dll.exists() and not _known_writer(dst_dll):
-        raise RuntimeError(f"Unrecognized DLL, refusing to overwrite: {dst_dll}")
+        if report_writer_conflict and not dst_dll.is_symlink() and dst_dll.resolve() == game_root.resolve() / dst_dll.name:
+            digest = file_sha256(dst_dll)
+            try:
+                existing = parse_pe_exports(dst_dll)
+            except (ValueError, struct.error, IndexError):
+                existing = None
+            if existing and existing["is_x86"] and "luaopen_state_writer" in existing["exports"]:
+                conflict = digest
+        if not conflict:
+            raise RuntimeError(
+                f"Unrecognized DLL, refusing to overwrite: {dst_dll}. "
+                "Check which mod owns this file before moving it. No files changed."
+            )
     copies.append({"kind": "native_dll", "src": str(dll_src), "dst": str(dst_dll)})
 
     warnings: list[str] = []
@@ -516,6 +530,7 @@ def plan_install(
         "mode": "dry_run",
         "environment": env,
         "dll_pe": pe_info,
+        "writer_conflict": conflict,
         "planned_copies": copies,
         "skipped_foreign": skipped_foreign,
         "warnings": warnings,

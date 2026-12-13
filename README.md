@@ -60,6 +60,11 @@ During an LLM faction's turn, Attila's own AI still runs its normal phase for th
 2. **Start Steam**, sign in and wait for your library to load. **Launch** `ATTILA LLM AI.exe` (no Python needed).
 3. **Install the bridge:** with Attila closed, click **Fix / Install Bridge** once. This also installs the TWASE script loader if you don't have it.
 4. **Play:** pick the rival factions the AI should control (1–5 recommended), then click **Play (Launch Attila)** or, if Attila is already open, **Attach to Running Game**.
+
+**Upgrading from a test build?** If the launcher finds an unfamiliar 32-bit bridge, choose Yes only if you recognize it as your previous ATTILA LLM AI installation. It will save the old file as `state_writer.dll.<id>.bak` next to Attila.exe. Choose No if unsure. Unrelated DLLs are left alone. To restore a backup, close the game, uninstall the new bridge, then rename your backup to `state_writer.dll` if that filename is free.
+
+**Classic interface?** The modern launcher needs Microsoft Edge WebView2. If the launcher shows a compatibility message, keep the exact message for a bug report. The classic interface can still install the bridge.
+
 ---
 
 ## Safety & Privacy

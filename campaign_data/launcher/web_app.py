@@ -3000,20 +3000,18 @@ def run_web_launcher(*, debug: bool = False) -> None:
     webview.start(**start_kwargs)
 
 
-def _edge_webview2_available() -> bool:
-    """Return True only if pywebview can run Edge WebView2 (avoid broken IE11/MSHTML fallback)."""
+def _webview_problem() -> str:
+    """Explain a fallback without claiming that every load failure is a missing runtime."""
     try:
         import webview  # noqa: F401
-    except Exception:  # noqa: BLE001
-        return False
-    if sys.platform != "win32":
-        return True
-    try:
-        from webview.platforms import winforms as wf
+        if sys.platform == "win32":
+            from webview.platforms import winforms as wf
 
-        return bool(getattr(wf, "is_chromium", False))
-    except Exception:  # noqa: BLE001
-        return False
+            if not getattr(wf, "is_chromium", False):
+                return "WebView2 is unavailable. Check the Microsoft Edge WebView2 Runtime and .NET Framework."
+    except Exception as exc:
+        return f"Could not load the web interface ({type(exc).__name__}). {str(exc)[:350]}"
+    return ""
 
 
 def main() -> None:
@@ -3021,7 +3019,13 @@ def main() -> None:
     if "--tk" in sys.argv:
         tk_app.main()
         return
-    if not _edge_webview2_available():
+    problem = _webview_problem()
+    if problem:
+        if sys.platform == "win32" and app_paths.is_frozen():
+            ctypes.windll.user32.MessageBoxW(
+                None, f"{problem}\n\nThe classic interface will open instead.",
+                "ATTILA LLM AI - Compatibility mode", 0x30,
+            )
         tk_app.main()
         return
     run_web_launcher(debug="--debug-web" in sys.argv)
