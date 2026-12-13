@@ -107,6 +107,18 @@ class TestLaunchContinue(unittest.TestCase):
                 ],
             )
 
+    def test_no_steam_refuses_launch_before_clearing_commands(self):
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(lc, "is_process_running", return_value=False):
+            game, saves = _make_fake_game_env(Path(td))
+            cmd = game / "command.json"
+            cmd.write_bytes(b"keep")
+            start = mock.Mock()
+            with self.assertRaisesRegex(RuntimeError, "Start Steam"):
+                lc.start_game_continue(game_root=game, save_dir=saves, command_path=cmd,
+                                       clear_stale_command=True, popen_fn=start)
+            self.assertEqual(cmd.read_bytes(), b"keep")
+            start.assert_not_called()
+
     def test_dry_run_never_spawns_or_writes_files(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)

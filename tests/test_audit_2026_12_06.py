@@ -29,8 +29,8 @@ def _holder():
 class CityExposureTests(unittest.TestCase):
     def test_flags_city_held_only_by_field_army_and_names_the_army(self) -> None:
         regs, arms = _city(), _holder()
-        enemies = [{"cqi": 1, "name": "Leone", "x": 355, "y": 446, "unit_count": 20},
-                   {"cqi": 2, "name": "Lazzaro", "x": 356, "y": 449, "unit_count": 6}]
+        enemies = [{"cqi": 1, "name": "Leone", "x": 352, "y": 446, "unit_count": 20},
+                   {"cqi": 2, "name": "Lazzaro", "x": 351, "y": 449, "unit_count": 6}]
         br._annotate_city_exposure(regs, arms, enemies, {"venice": {"unit_count": 20}}, {"venice": {}})
         exp = regs[0]["exposure_1t"]
         self.assertEqual(exp["enemy_units"], 26)
@@ -52,7 +52,8 @@ class CityExposureTests(unittest.TestCase):
         text = pl.build_turn_prompt("p", {}, brief)
         self.assertIn("City exposure", text)
         self.assertIn("information, not an order", text)
-        self.assertIn("attacking the threatening army itself", text)
+        self.assertIn("holds_city", text)
+        self.assertIn("Weigh it normally", text)
 
 
 def _deal(target, actions=("peace",), gold=0, rejected=True):

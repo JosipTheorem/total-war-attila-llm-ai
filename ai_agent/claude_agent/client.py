@@ -375,11 +375,17 @@ class ClaudeSession:
                     lines_ref.put(line)
             finally:
                 lines_ref.put(None)
+                if hasattr(proc_ref.stdout, "close"):
+                    proc_ref.stdout.close()
 
         def _read_stderr() -> None:
             assert proc_ref.stderr is not None
-            for line in proc_ref.stderr:
-                stderr_ref.append(line)
+            try:
+                for line in proc_ref.stderr:
+                    stderr_ref.append(line)
+            finally:
+                if hasattr(proc_ref.stderr, "close"):
+                    proc_ref.stderr.close()
 
         threading.Thread(target=_read_stdout, daemon=True).start()
         threading.Thread(target=_read_stderr, daemon=True).start()

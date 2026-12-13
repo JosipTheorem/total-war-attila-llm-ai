@@ -555,17 +555,8 @@ class SessionWorker:
             if name == "install":
                 if install.is_attila_running():
                     raise RuntimeError("Exit Attila before installing the bridge.")
-                probe_env = install.inspect_environment(target_root)
-                twase_installed: list[str] = []
-                if not probe_env["twase_present"] or probe_env["twase_auto_load_mods"] is not True:
-                    bundle = install.twase_bundle_dir()
-                    if bundle is not None:
-                        twase_res = install.install_twase(target_root, bundle_dir=bundle)
-                        twase_installed = list(twase_res.get("installed_files") or [])
-                    elif probe_env["twase_present"]:
-                        twase_cfg = target_root / "TWASE" / "config.ini"
-                        if twase_cfg.is_file() and install._enable_twase_auto_load(twase_cfg):
-                            twase_installed = [str(twase_cfg)]
+                if not (target_root / "Attila.exe").is_file():
+                    raise RuntimeError("Choose the game folder containing Attila.exe.")
                 required_fold = {
                     c.casefold()
                     for c in (
@@ -598,10 +589,17 @@ class SessionWorker:
                 env = plan["environment"]
                 if env["attila_running"]:
                     raise RuntimeError("Exit Attila before installing the bridge.")
-                if not env["twase_present"] or env["twase_auto_load_mods"] is not True:
-                    raise RuntimeError("TWASE with auto_load_mods=true is required for the bridge.")
+                if not env["engine_sha256_ok"]:
+                    raise RuntimeError("Unsupported empire.retail.dll SHA-256. No files installed.")
                 self._check_cancel()
-                result = install.apply_install(plan)
+                twase_installed = []
+                with install.install_transaction(target_root, plan):
+                    if not env["twase_present"] or env["twase_auto_load_mods"] is not True:
+                        twase_installed = install.install_twase(target_root)["installed_files"]
+                        if install.inspect_environment(target_root)["twase_auto_load_mods"] is not True:
+                            raise RuntimeError("TWASE with auto_load_mods=true is required for the bridge.")
+                    self._check_cancel()
+                    result = install.apply_install(plan)
                 self.emit(
                     "install_complete",
                     files=twase_installed + list(result["installed_files"]),

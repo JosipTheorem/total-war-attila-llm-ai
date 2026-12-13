@@ -1328,7 +1328,7 @@ class PackagingAndPathsTests(unittest.TestCase):
 
             out = uninstall_app.perform_uninstall(game, data_dir=ipc_data, check_running=False)
             self.assertEqual(len(out["removed_bridge"]), 3)
-            self.assertEqual(len(out["removed_twase"]), 2)
+            self.assertEqual(len(out["removed_twase"]), 3)
             self.assertEqual(out["twase_kept"], [])
             self.assertEqual(out["removed_appdata"], str(ipc_data))
             self.assertFalse(ipc_data.exists())
@@ -1444,11 +1444,58 @@ class PackagingAndPathsTests(unittest.TestCase):
             folder = Path(td) / "app"
             folder.mkdir()
             self.assertFalse(uninstall_app.is_app_install_dir(folder))
-            self.assertFalse(uninstall_app.schedule_install_dir_removal(folder))
             (folder / "_internal").mkdir()
             (folder / "ATTILA LLM AI.exe").write_bytes(b"")
             (folder / "Uninstall.exe").write_bytes(b"")
             self.assertTrue(uninstall_app.is_app_install_dir(folder))
+
+    def test_failed_install_keeps_original_folder(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            game = root / "game"
+            game.mkdir()
+            sw = worker.SessionWorker(lambda *a, **kw: None, data_dir=root / "launcher")
+            with mock.patch.object(worker.install, "is_attila_running", return_value=False):
+                with self.assertRaisesRegex(RuntimeError, "Attila.exe"):
+                    sw._setup_action("install", None, game_root=game)
+                self.assertEqual(list(game.iterdir()), [])
+                (game / "Attila.exe").touch()
+                (game / "empire.retail.dll").write_bytes(b"unknown")
+                with self.assertRaisesRegex(RuntimeError, "Unsupported"):
+                    sw._setup_action("install", None, game_root=game)
+                self.assertFalse((game / "TWASE").exists())
+                bundle = root / "bundle"
+                (bundle / "TWASE").mkdir(parents=True)
+                for name in ("winmm.dll", "TWASE/TWASE.dll", "TWASE/config.ini"):
+                    (bundle / name).write_bytes(b"")
+                with mock.patch.object(worker.install, "twase_bundle_dir", return_value=bundle), \
+                     mock.patch.object(worker.install, "EXPECTED_ENGINE_SHA256",
+                                       worker.install.file_sha256(game / "empire.retail.dll")), \
+                     mock.patch.object(worker.install, "apply_install", side_effect=OSError("disk full")):
+                    with self.assertRaisesRegex(OSError, "disk full"):
+                        sw._setup_action("install", None, game_root=game)
+                self.assertEqual({p.name for p in game.iterdir()}, {"Attila.exe", "empire.retail.dll"})
+
+    def test_shared_folder_and_custom_override_survive_cleanup(self):
+        from campaign_data.launcher import uninstall_app
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            file = root / "personal.txt"
+            file.write_bytes(b"mine")
+            with mock.patch.dict("os.environ", {"ATTILA_AI_DATA_DIR": td}):
+                self.assertIsNone(uninstall_app._isolated_data_dir())
+            for keep in (False, True):
+                uninstall_app._remove_data_dir(root, keep)
+                self.assertEqual(file.read_bytes(), b"mine")
+
+    def test_silent_uninstall_returns_error_when_launcher_open(self):
+        from campaign_data.launcher import uninstall_app
+        with mock.patch.object(uninstall_app, "is_attila_running", return_value=False), \
+             mock.patch.object(uninstall_app, "launcher_running", return_value=True), \
+             mock.patch.object(uninstall_app.install, "uninstall") as remove, \
+             mock.patch.object(uninstall_app.sys, "stderr", None):
+            self.assertEqual(uninstall_app.main(["--silent"]), 1)
+            remove.assert_not_called()
 
     def test_worker_uninstall_action_emits_uninstall_complete(self) -> None:
         events: list[tuple[str, dict[str, Any]]] = []

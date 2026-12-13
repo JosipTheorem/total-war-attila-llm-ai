@@ -19,6 +19,7 @@ _spec.loader.exec_module(rlt)
 
 class LiveTestRunnerTests(unittest.TestCase):
     def setUp(self) -> None:
+        self.steam = self.enterContext(mock.patch.object(rlt.lc_mod, "is_process_running", return_value=True))
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         root = Path(self.tmp.name)
@@ -31,6 +32,46 @@ class LiveTestRunnerTests(unittest.TestCase):
 
     def plan(self, *argv: str):
         return rlt.build_plan(rlt.parse_args(list(argv)), save_dir=self.save_dir, game_root=self.game_root)
+
+    def test_missing_steam_stops_before_writing_or_launching(self):
+        plan = self.plan("--world", "vanilla")
+        plan.run_dir = self.game_root / "output"
+        self.steam.return_value = False
+        with mock.patch.object(rlt, "build_plan", return_value=plan), mock.patch.object(rlt.subprocess, "Popen") as start:
+            self.assertEqual(rlt.main(["--world", "vanilla", "--dry-run"]), 2)
+            self.assertEqual(rlt.main(["--world", "vanilla", "--fresh"]), 2)
+        start.assert_not_called()
+        self.assertFalse(plan.run_dir.exists())
+        self.assertFalse((self.game_root / "used_mods.txt").exists())
+
+    def test_preexisting_disposable_save_and_unsafe_label_refused(self):
+        save = self.plan("--world", "vanilla").disposable_save
+        save.write_bytes(b"keep")
+        self.assertTrue(self.plan("--world", "vanilla").problems)
+        self.assertEqual(save.read_bytes(), b"keep")
+        self.assertTrue(self.plan("--world", "vanilla", "--label", "../outside").problems)
+
+    def test_summary_reads_nested_actions_and_ignores_pending_batches(self):
+        actions = [{"type": "recruit_unit", "ok": True, "message": "queued"},
+                   {"type": "construct_building", "ok": False, "message": "blocked"}]
+        self.assertEqual(rlt._action_summary([{"actions": actions}, {"status": "queued"}]), actions)
+
+    def test_restore_absence_and_check_other_backups_after_failure(self):
+        auto = self.save_dir / "auto_save.save"
+        quick = self.save_dir / "Quick Save.save"
+        mods = self.game_root / "used_mods.txt"
+        backup = self.game_root / "backup"
+        auto.write_bytes(b"original")
+        mods.write_bytes(b"mod list")
+        hashes = rlt._backup_protected(self.save_dir, self.game_root, backup, "test")
+        (backup / auto.name).write_bytes(b"corrupt")
+        quick.write_bytes(b"test quicksave")
+        mods.write_bytes(b"")
+        with self.assertRaisesRegex(RuntimeError, "Backup checksum mismatch"):
+            rlt._restore_protected(self.save_dir, self.game_root, backup, hashes, "test")
+        self.assertEqual(auto.read_bytes(), b"original")
+        self.assertFalse(quick.exists())
+        self.assertEqual(mods.read_bytes(), b"mod list")
 
     def test_preset_resolves_without_problems(self) -> None:
         plan = self.plan("--world", "vanilla", "--fresh")

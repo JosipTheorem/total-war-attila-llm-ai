@@ -1247,9 +1247,9 @@ class TestMidTurnAndWatchTurns(unittest.TestCase):
                 return (
                     {
                         "turn_number": turn_counter["n"],
-                        "is_player_turn": True,
+                        "is_player_turn": not armed_calls,
                         "active_phase": "unknown",
-                        "active_faction": None,
+                        "active_faction": "mk_fact_scotland" if armed_calls else None,
                         "blocking_ui": [],
                         "pending_battle": {"is_active": False},
                     },
@@ -2442,6 +2442,7 @@ class TestNavalAndForceManagement(unittest.TestCase):
             self.assertEqual(out["steps_executed"], 2)
             self.assertIn("deal_followup", out["followup_triggers"])
             self.assertIn("army_raised", out["followup_triggers"])
+            self.assertIn("Never put `force_cqi` in the `cqi` field", seen_prompts[1])
             self.assertIn("SAME-TURN FOLLOW-UP STEP 2/3", seen_prompts[1])
             self.assertIn('"cqi":99', seen_prompts[1])
             # Step 2 counter-offer accepted peace, clearing England peace declined_deals!
@@ -5952,7 +5953,7 @@ class TestCompassInitiativeAndPrewarm(unittest.TestCase):
 
         prompt = pl.build_turn_prompt("Be bold.", mem.default_memory("mk_fact_scotland"), brief)
         self.assertIn("Home-territory intruders", prompt)
-        self.assertIn("within 6 tiles of the target", prompt)
+        self.assertIn("within ~5-6 tiles of the target", prompt)
         self.assertIn('"home_raid":true', prompt)
 
     def test_agy_session_prestart_spawns_once_and_watch_turns_closes_unused(self) -> None:
@@ -6285,6 +6286,9 @@ class TestCompassInitiativeAndPrewarm(unittest.TestCase):
             lock_calls: list[str] = []
             probe_seq = iter([
                 {"turn_number": 1, "is_player_turn": True, "blocking_ui": [], "lua_session_id": "sid-1", "pending_command_ids": []},
+                # Post-order probe still sees the held turn, before the next hold is armed.
+                {"turn_number": 1, "is_player_turn": False, "active_faction": "att_fact_eastern_roman_empire",
+                 "blocking_ui": [], "lua_session_id": "sid-1", "pending_command_ids": []},
                 # Lua VM restarted (sid-2) even though h-2 was re-queued by M.poll()!
                 {"turn_number": 2, "is_player_turn": True, "blocking_ui": [], "lua_session_id": "sid-2", "pending_command_ids": ["h-2"]},
             ])
@@ -7175,7 +7179,7 @@ class TestCompassInitiativeAndPrewarm(unittest.TestCase):
                 prompt = pl.build_turn_prompt(personality, mem.default_memory("mk_fact_scotland"), briefing)
                 self.assertIn(cue, personality)
                 self.assertIn(cue, prompt)
-                self.assertIn("first stage supporting armies within 6 tiles of the target", prompt)
+                self.assertIn("first stage supporting armies within ~5-6 tiles of the target", prompt)
 
     def test_siege_viable_rally_odds_and_peacetime_anti_hoarding_expansion_cues(self) -> None:
         # 1. Walled city with 2 own stacks within 35 tiles (>12 tiles apart) surfaces SIEGE_VIABLE + rally_ratio + rally_cqis
@@ -7692,7 +7696,8 @@ class TestCompassInitiativeAndPrewarm(unittest.TestCase):
         self.assertNotIn("is_human_player", turn_p)
         self.assertNotIn('"human":true', turn_p)
         self.assertIn('"vassals":["mk_fact_wales"]', turn_p)
-        self.assertIn("within 6 tiles of the target", turn_p)
+        self.assertIn("within ~5-6 tiles of the target", turn_p)
+        self.assertIn("`enter_settlement` only for a land army", turn_p)
 
         # Homeless non-horde faction gets homeless_survival_crisis=True in briefing, diplomacy, and chat
         st_homeless = json.loads(json.dumps(_sample_state()))

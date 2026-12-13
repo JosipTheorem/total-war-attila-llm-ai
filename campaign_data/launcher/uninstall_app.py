@@ -1,15 +1,4 @@
-"""Standalone uninstaller dialog for ATTILA LLM AI.
-
-Removes everything the app put on disk:
-- bridge files inside every known Attila install (state_writer.dll + loose
-  data/campaigns/<camp>/mods/state_writer|state_reader/scripting.lua),
-- TWASE (winmm.dll + TWASE/) only when this app installed it (marker file),
-- the writable app data folder (%LOCALAPPDATA%\\ATTILA LLM AI),
-- the application folder itself (frozen .exe build, after the window closes).
-
-The only choice offered is whether to keep personal data (faction profiles,
-custom prompts and AI campaign memory) inside the app data folder.
-"""
+"""Remove the game bridge and app data. Leave the portable program folder for manual cleanup."""
 
 from __future__ import annotations
 
@@ -44,9 +33,15 @@ def _isolated_data_dir() -> Path | None:
     """Return isolated app data dir (%LOCALAPPDATA%\\ATTILA LLM AI) when distinct from bundle root."""
     data = app_paths.data_root().resolve()
     bundle = app_paths.bundle_root().resolve()
+    if os.environ.get("ATTILA_AI_DATA_DIR", "").strip():
+        return None  # An override can be a shared folder. Leave it to the owner.
+    local = os.environ.get("LOCALAPPDATA", "").strip()
+    base = Path(local) if local else Path.home() / "AppData" / "Local"
+    if data != base.resolve() / app_paths.APP_NAME:
+        return None  # The app folder itself was redirected.
     if data == bundle:
         return None
-    if not app_paths.is_frozen() and not os.environ.get("ATTILA_AI_DATA_DIR", "").strip():
+    if not app_paths.is_frozen():
         return None
     return data
 
@@ -106,59 +101,33 @@ def profile_game_roots(data_dir: Path | None) -> list[Path]:
     return roots
 
 
-# Top-level entries app_paths creates inside the app data folder.
-DATA_ENTRIES: tuple[str, ...] = ("launcher", "prompts", "memory", "cache", "state_reader", "state_writer")
-
-
 def _remove_data_dir(target: Path, keep_personal: bool, protect: Path | None = None) -> list[str]:
-    """Delete the app data folder, optionally preserving personal data paths. Returns kept paths.
-
-    `protect` is the running program folder: if the player extracted it inside (or as) the data
-    folder, it is left for the post-exit cleanup instead of failing halfway on locked executables.
-    """
+    """Only clean known app entries. Never recursively delete the root or follow redirects."""
     target = target.resolve()
-    keep = {(target / rel).resolve() for rel in PERSONAL_DATA_PATHS} if keep_personal else set()
-    skip: set[Path] = set()
-    roots = [target]
-    if protect is not None:
-        prot = Path(protect).resolve()
-        if prot == target:
-            # Program and data share one folder: remove only the data entries, never the executables.
-            roots = [target / name for name in DATA_ENTRIES if (target / name).exists()]
-        elif prot.is_relative_to(target):
-            skip.add(prot)
-    if not keep and not skip and roots == [target]:
-        shutil.rmtree(target)
-        return []
-    kept: list[str] = []
-    guarded = keep | skip
-
-    def prune(folder: Path) -> None:
-        for child in list(folder.iterdir()):
-            resolved = child.resolve()
-            if resolved in guarded:
-                if resolved in keep:
-                    kept.append(str(child))
-                continue
-            if child.is_dir() and not child.is_symlink():
-                if any(k.is_relative_to(resolved) for k in guarded):
-                    prune(child)
-                else:
-                    shutil.rmtree(child)
-            else:
-                child.unlink()
-
-    for root in roots:
-        if root == target:
-            prune(target)
-        elif root.resolve() in keep:
-            kept.append(str(root))
-        elif root.is_dir() and any(k.is_relative_to(root.resolve()) for k in guarded):
-            prune(root)
-        elif root.is_dir():
-            shutil.rmtree(root)
+    if target.parent == target or target in (Path.home(), Path.home().parent):
+        raise RuntimeError(f"Refusing to clean shared directory {target}")
+    kept = []
+    entries = ["state_reader", "state_writer", "cache", "launcher/model_cache.json", "crash.log"]
+    if not keep_personal:
+        entries.extend(PERSONAL_DATA_PATHS)
+    for name in entries:
+        path = target / name
+        if not path.exists() or path.is_symlink() or path.resolve() != path:
+            continue
+        if protect and protect.resolve().is_relative_to(path):
+            continue
+        if path.is_dir():
+            shutil.rmtree(path)
         else:
-            root.unlink()
+            path.unlink()
+    if keep_personal:
+        kept = [str(target / name) for name in PERSONAL_DATA_PATHS if (target / name).exists()]
+    for path in (target / "launcher", target):
+        if path.resolve() == path and not path.is_symlink():
+            try:
+                path.rmdir()
+            except OSError:
+                pass
     return sorted(kept)
 
 
@@ -201,7 +170,7 @@ def perform_uninstall(
         removed_bridge.extend(bridge_res.get("removed") or [])
         twase_res = install.uninstall_twase(root, dry_run=False, check_running=check_running, only_if_owned=True)
         removed_twase.extend(twase_res.get("removed") or [])
-        if not twase_res.get("removed") and (root / "TWASE" / "TWASE.dll").is_file():
+        if (root / "TWASE" / "TWASE.dll").is_file():
             twase_kept.append(str(root))
 
     removed_data: str | None = None
@@ -219,54 +188,6 @@ def perform_uninstall(
         "removed_appdata": removed_data,
         "kept_personal": kept_personal,
     }
-
-
-APP_MANIFEST_FILES: tuple[str, ...] = (
-    MAIN_EXE_NAME,
-    UNINSTALL_EXE_NAME,
-    "README.md",
-    "THIRD_PARTY_NOTICES.txt",
-)
-
-
-def schedule_install_dir_removal(folder: Path, wait_pid: int | None = None) -> bool:
-    """Delete ONLY our app's bundled files after exit, then remove the folder only if empty (no .bat file)."""
-    folder = Path(folder).resolve()
-    if os.name != "nt" or not is_app_install_dir(folder):
-        return False
-    pid = wait_pid if wait_pid is not None else os.getpid()
-    quoted = str(folder).replace('"', "")
-    # Never run `rmdir /s /q` on `folder` itself: if the player extracted into Desktop, Downloads,
-    # Games, Attila, or alongside kept personal data, only our manifest entries are removed and the
-    # containing directory is removed with plain `rmdir` only when completely empty.
-    del_files = " & ".join(f'del /f /q "{quoted}\\{name}" 2>nul' for name in APP_MANIFEST_FILES)
-    cleanup = (
-        f'{del_files}'
-        f' & rmdir /s /q "{quoted}\\_internal" 2>nul'
-        f' & rmdir /s /q "{quoted}\\docs\\humans" 2>nul'
-        f' & rmdir "{quoted}\\docs" 2>nul'
-        f' & rmdir "{quoted}" 2>nul'
-        f' & if not exist "{quoted}\\{UNINSTALL_EXE_NAME}" if not exist "{quoted}\\_internal" exit /b 0'
-    )
-    # Retry for ~30 s: wait until this process has released its executables, then remove manifest entries.
-    script = (
-        f'for /l %i in (1,1,30) do ('
-        f'tasklist /FI "PID eq {pid}" /NH | %SystemRoot%\\System32\\find.exe "{pid}" >nul || ('
-        f'{cleanup}'
-        f') & ping -n 2 127.0.0.1 >nul)'
-    )
-    # CREATE_NO_WINDOW (not DETACHED_PROCESS): tasklist/find need a (hidden) console to work.
-    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200)
-    subprocess.Popen(
-        f'cmd.exe /d /q /c "{script}"',
-        cwd=str(folder.parent),
-        creationflags=flags,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        close_fds=True,
-    )
-    return True
 
 
 class UninstallApp:
@@ -303,7 +224,7 @@ class UninstallApp:
         ttk.Label(outer, text="Uninstall ATTILA LLM AI", style="Title.TLabel").pack(anchor="w")
         ttk.Label(
             outer,
-            text="Removes the mod bridge from Total War: ATTILA, all app data and this program. "
+            text="Removes the game bridge and standard app data. Delete the extracted program folder after closing. "
             "Your Attila saves are never touched.",
             style="Muted.TLabel",
             wraplength=540,
@@ -327,7 +248,7 @@ class UninstallApp:
         self.keep_chk.pack(anchor="w", pady=2)
         ttk.Label(
             card,
-            text="Everything else is always removed. TWASE is removed only if ATTILA LLM AI installed it.",
+            text="Only unchanged TWASE files installed by this app are removed. Custom data folders are kept.",
             style="Card.TLabel",
             wraplength=520,
         ).pack(anchor="w", pady=(4, 0))
@@ -369,11 +290,13 @@ class UninstallApp:
             keep_note = (
                 "Your faction profiles, custom prompts and AI memory will be kept."
                 if self.keep_var.get()
-                else "ALL data, including faction profiles, custom prompts and AI memory, will be deleted."
+                else "Standard app data, including faction profiles, custom prompts and AI memory, will be deleted."
             )
+            if _isolated_data_dir() is None:
+                keep_note = "The current data directory will be left untouched."
             ok = messagebox.askyesno(
                 "Confirm Uninstall",
-                "Remove ATTILA LLM AI completely?\n\n"
+                "Remove the game bridge and standard app data?\n\n"
                 f"{keep_note}\n\n"
                 "Make sure Total War: ATTILA and ATTILA LLM AI are closed first.",
                 parent=self.root,
@@ -390,7 +313,7 @@ class UninstallApp:
                     "Total War: ATTILA not found",
                     f"{exc}\n\n"
                     "If you already uninstalled Total War: ATTILA, click Yes to still remove "
-                    "ATTILA LLM AI's app data and program files.",
+                    "ATTILA LLM AI's standard app data.",
                     parent=self.root,
                 )
                 if proceed:
@@ -426,9 +349,9 @@ class UninstallApp:
             parts.append("app data" + (" (personal data kept)" if result["kept_personal"] else ""))
         summary = "Removed " + ", ".join(parts) + "."
         if result["twase_kept"]:
-            summary += " TWASE was left in place because it was not installed by ATTILA LLM AI (other mods may need it)."
+            summary += " An existing or modified TWASE installation was kept."
         summary += (
-            " The program folder will be deleted when you click Finish."
+            " After Finish, delete the extracted program folder if it contains only this app."
             if install_dir() is not None
             else ""
         )
@@ -437,23 +360,23 @@ class UninstallApp:
             messagebox.showinfo("Uninstall Complete", summary, parent=self.root)
 
     def _close(self) -> None:
-        folder = install_dir() if self.done else None
         self.root.destroy()
-        if folder is not None:
-            schedule_install_dir_removal(folder)
 
 
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     if "--silent" in args:
-        perform_uninstall(
-            DEFAULT_GAME_ROOT,
-            keep_personal="--keep-personal" in args,
-            allow_missing_game="--allow-missing-game" in args,
-        )
-        folder = install_dir()
-        if folder is not None:
-            schedule_install_dir_removal(folder)
+        try:
+            perform_uninstall(
+                DEFAULT_GAME_ROOT,
+                keep_personal="--keep-personal" in args,
+                allow_missing_game="--allow-missing-game" in args,
+            )
+        except (RuntimeError, OSError, ValueError) as exc:
+            # An uncaught exception in a windowed build opens a blocking PyInstaller dialog.
+            if sys.stderr is not None:
+                print(f"Uninstall failed: {exc}", file=sys.stderr)
+            return 1
         return 0
     root = tk.Tk()
     icon_path = app_paths.bundle_root() / "campaign_data" / "launcher" / "assets" / "app_icon.ico"

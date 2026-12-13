@@ -20,8 +20,8 @@ Works with Codex (`codex`), Claude Code (`claude`) and Antigravity (`agy`) using
 - **In-game diplomacy (`F9`):** write to an AI ruler while you play and get an in-character reply.
 - **Your choice of AI per faction:** cloud models through the official apps you already use, or free local models via Ollama.
 - **Ready-made starter profiles:** vanilla ATTILA with one AI faction (the Western Roman Empire), one profile per AI app: agy, Codex, Claude and Ollama. Save your own profiles with any factions and models.
-- **Mods and vanilla:** works with vanilla ATTILA, MK 1212 AD, DLCs, Dawnless Days and other mods (**Attach to Running Game** works with any mod).
-- **Safe by design:** your mods, saves and game files are never overwritten, and a full uninstaller removes everything again.
+- **Mods and vanilla:** works with vanilla ATTILA, MK 1212 AD, DLCs, Dawnless Days and other mods (try **Attach to Running Game** for custom campaigns, compatibility varies).
+- **Before installing**, back up your campaign and any existing TWASE configuration. The bridge adds loose files and enables mod auto-loading. Keep the launcher in its own folder. See the [removal guide](docs/humans/USER_GUIDE.md#uninstall).
 
 ### What the AI controls (and what it doesn't)
 
@@ -56,8 +56,8 @@ During an LLM faction's turn, Attila's own AI still runs its normal phase for th
 
 ## Quick Start
 
-1. **Download** the latest release zip and unzip it anywhere.
-2. **Launch** `ATTILA LLM AI.exe` (no Python needed).
+1. **Download** the latest release zip and extract it into a new, dedicated folder.
+2. **Start Steam**, sign in and wait for your library to load. **Launch** `ATTILA LLM AI.exe` (no Python needed).
 3. **Install the bridge:** with Attila closed, click **Fix / Install Bridge** once. This also installs the TWASE script loader if you don't have it.
 4. **Play:** pick the rival factions the AI should control (1–5 recommended), then click **Play (Launch Attila)** or, if Attila is already open, **Attach to Running Game**.
 ---
@@ -65,7 +65,7 @@ During an LLM faction's turn, Attila's own AI still runs its normal phase for th
 ## Safety & Privacy
 
 - **Game hook:** the bridge includes a small native helper (`state_writer.dll`, built from the open source in `state_writer/native/`). It runs inside the game process to read diplomacy offers and trade checks, so **antivirus software may flag it**. It checks the exact game version before enabling anything and never connects to the internet.
-- **Your data:** each turn, a summary of the campaign state is sent to the AI provider you chose for that faction. With **Ollama**, everything stays on your PC.
+- **Your data:** your chosen AI receives campaign summaries, memory, custom instructions and diplomacy messages. Cloud clients send these to their providers. For local inference, use a downloaded local model and a local Ollama server. Check OLLAMA_HOST before play. Avoid personal information in prompts and chat.
 - **Single-player only:** made for single-player campaigns; not designed or tested for multiplayer.
 - **AI provider terms:** you are responsible for following your AI provider's terms of use. Automatic AI turns use your own plan's quota or usage limits.
 
@@ -182,10 +182,10 @@ python state_writer/install.py --install --with-state-reader
 ### Building the standalone `.exe`
 
 ```powershell
-python build_release.py --version 1.0.0
+python build_release.py --version 0.1
 ```
 
-This creates `release\ATTILA_LLM_AI_v1.0.0.zip` (the file to share) and the app folder `dist\ATTILA LLM AI\`. PyInstaller bundles a private copy of the Python interpreter, the standard library and Tkinter, so players need no Python install (and no Docker). See `BUILD_COMMANDS.txt` for flags and one-time setup.
+This creates `release\ATTILA_LLM_AI_v0.1.zip` (the file to share) and the app folder `dist\ATTILA LLM AI\`. PyInstaller bundles a private copy of the Python interpreter, the standard library and Tkinter, so players need no Python install (and no Docker). See `BUILD_COMMANDS.txt` for flags and one-time setup.
 
 Limits of the bundled build:
 

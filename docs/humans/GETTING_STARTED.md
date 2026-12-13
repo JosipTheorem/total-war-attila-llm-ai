@@ -1,6 +1,6 @@
 # Getting Started
 
-Give rival factions in **Total War: ATTILA** real AI brains — and talk directly with their rulers in-game using **`F9`**. Works with **MK 1212 AD**, **Vanilla**, **Dawnless Days (LotR)**, and any other mod.
+Give rival factions in **Total War: ATTILA** real AI brains — and talk directly with their rulers in-game using **`F9`**. Works with **MK 1212 AD**, **Vanilla**, **Dawnless Days (LotR)**, and selected custom campaigns. Compatibility varies.
 
 ---
 
@@ -18,9 +18,9 @@ Give rival factions in **Total War: ATTILA** real AI brains — and talk directl
 
 ## 3-Minute Setup
 
-1. **Open the App:** Unzip the folder anywhere and double-click **`ATTILA LLM AI.exe`**
+1. **Open the App:** Start Steam, sign in and wait for your library to load. Back up your campaign, unzip into a new dedicated folder and double-click **`ATTILA LLM AI.exe`**
    *(Running from source? Run `python -m campaign_data.launcher.app`.)*
-2. **Install the Bridge:** Close Attila if it is open, then click **Fix / Install Bridge** once inside the launcher (sets up TWASE + bridge scripts automatically).
+2. **Install the Bridge:** Close Attila if it is open, then click **Fix / Install Bridge** once inside the launcher (installs missing TWASE files and bridge scripts and enables auto_load_mods in TWASE/config.ini).
 
 ---
 

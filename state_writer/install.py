@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -31,8 +32,6 @@ EXPECTED_ENGINE_SHA256 = (
 )
 OWNERSHIP_MARKER = "Total War: ATTILA universal state_writer TWASE mod"
 READER_OWNERSHIP_MARKER = "Universal, read-only Total War: ATTILA full campaign state dumper"
-# Written into <game>/TWASE/ only when this app installed TWASE itself, so uninstall never removes
-# a TWASE copy that the player (or another mod) installed.
 TWASE_OWNED_MARKER_NAME = "installed_by_attila_llm_ai.txt"
 
 LUA_SOURCE = STATE_WRITER_ROOT / "scripting.lua"
@@ -497,6 +496,8 @@ def plan_install(
                 skipped_foreign.append(str(dst_reader))
 
     dst_dll = game_root / "state_writer.dll"
+    if dst_dll.exists() and not _known_writer(dst_dll):
+        raise RuntimeError(f"Unrecognized DLL, refusing to overwrite: {dst_dll}")
     copies.append({"kind": "native_dll", "src": str(dll_src), "dst": str(dst_dll)})
 
     warnings: list[str] = []
@@ -578,58 +579,114 @@ def _enable_twase_auto_load(cfg_path: Path) -> bool:
     return changed
 
 
+TWASE_FILES = ("winmm.dll", "TWASE/TWASE.dll", "TWASE/config.ini", "TWASE/TWASE_LICENSE.txt")
+TWASE_MARKER = "TWASE/" + TWASE_OWNED_MARKER_NAME
+
+
+def _known_writer(path: Path) -> bool:
+    # Also recognize the two builds preceding the first public beta.
+    digest = file_sha256(path)
+    return digest in {
+        "d0aa7b8d889645e3c6c2fd5ffe535a699ccb3c06ce5c983984464ce207fe1747",
+        "3f209c6ccd4b9dd7665f540a1fbc72862a1504ab412c759d635512255cc50bd5",
+    } or (DLL_SOURCE.is_file() and digest == file_sha256(DLL_SOURCE))
+
+
+@contextmanager
+def install_transaction(root: Path, plan: dict):
+    """Restore bridge files on a failed launcher install, including partial loader setup."""
+    paths = [Path(item["dst"]) for item in plan["planned_copies"]]
+    paths.extend(root / name for name in (*TWASE_FILES, TWASE_MARKER))
+    original = {}
+    missing_dirs = set()
+    for path in paths:
+        if path.resolve() != root.resolve() / path.relative_to(root) or path.is_symlink():
+            raise RuntimeError(f"Refusing redirected install path: {path}")
+        original[path] = path.read_bytes() if path.exists() else None
+        for parent in path.parents:
+            if parent.exists():
+                break
+            missing_dirs.add(parent)
+    try:
+        yield
+    except BaseException as exc:
+        failures = []
+        for path, data in reversed(list(original.items())):
+            try:
+                if data is None:
+                    path.unlink(missing_ok=True)
+                elif not path.exists() or path.read_bytes() != data:
+                    path.write_bytes(data)
+            except OSError as error:
+                failures.append(f"{path}: {error}")
+        for folder in sorted(missing_dirs, key=lambda p: len(p.parts), reverse=True):
+            try:
+                folder.rmdir()
+            except OSError:
+                pass  # Only remove empty directories created during this install.
+        if failures:
+            raise RuntimeError(f"{exc}. Failed to restore " + ", ".join(failures)) from exc
+        raise
+
+
+def _twase_record(root: Path) -> dict:
+    marker = root / TWASE_MARKER
+    if marker.is_file():
+        try:
+            record = json.loads(marker.read_text(encoding="utf-8"))
+            if isinstance(record, dict) and isinstance(record.get("files"), dict):
+                return record
+        except ValueError:
+            pass  # Older directory markers do not prove ownership of individual files.
+    return {"files": {}}
+
+
 def install_twase(
     game_root: Path,
     bundle_dir: Path | None = None,
     *,
     check_running: bool = True,
 ) -> dict[str, object]:
-    """Install bundled TWASE files additively without clobbering existing TWASE settings."""
+    """Record only new files and preserve the original bytes of any changed config."""
     src_root = twase_bundle_dir() if bundle_dir is None else bundle_dir
-    if src_root is None or not src_root.is_dir():
-        raise FileNotFoundError("Bundled TWASE files are not present in this build.")
     if check_running and is_attila_running():
         raise RuntimeError("Attila.exe is running; close Attila before installing TWASE.")
-
-    installed: list[str] = []
-    dst_winmm = game_root / "winmm.dll"
-    copied_winmm = False
-    if not dst_winmm.exists():
-        shutil.copy2(src_root / "winmm.dll", dst_winmm)
-        installed.append(str(dst_winmm))
-        copied_winmm = True
-
-    twase_dir = game_root / "TWASE"
-    twase_dir.mkdir(parents=True, exist_ok=True)
-    dst_dll = twase_dir / "TWASE.dll"
-    if not dst_dll.exists():
-        shutil.copy2(src_root / "TWASE" / "TWASE.dll", dst_dll)
-        installed.append(str(dst_dll))
-        marker = twase_dir / TWASE_OWNED_MARKER_NAME
-        # The marker lists what this app copied: a pre-existing winmm.dll (e.g. an ASI loader) is never ours.
-        owned = ["TWASE/"] + (["winmm.dll"] if copied_winmm else [])
-        marker.write_text(
-            "TWASE was installed by ATTILA LLM AI; its uninstaller removes the files listed below.\n"
-            + "".join(f"owned: {name}\n" for name in owned),
-            encoding="utf-8",
-        )
+    record = _twase_record(game_root)
+    files = record["files"]
+    installed = []
+    for name in TWASE_FILES:
+        dst = game_root / name
+        if not dst.exists():
+            if src_root is None:
+                if name.endswith("LICENSE.txt"):
+                    continue
+                raise FileNotFoundError("Bundled TWASE files are not present in this build.")
+            src = src_root / name
+            if name.endswith("LICENSE.txt"):
+                src = src_root / "TWASE_LICENSE.txt"
+                if not src.exists():
+                    src = src_root / "LICENSE"
+                if not src.exists():
+                    continue
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst)
+            if name.endswith("config.ini"):
+                record.pop("original_config", None)
+                _enable_twase_auto_load(dst)
+        elif name.endswith("config.ini"):
+            before = dst.read_bytes()
+            if not _enable_twase_auto_load(dst):
+                continue
+            if files.get(name) != hashlib.sha256(before).hexdigest():
+                record["original_config"] = before.hex()
+        else:
+            continue
+        files[name] = file_sha256(dst)
+        installed.append(str(dst))
+    if installed:
+        marker = game_root / TWASE_MARKER
+        marker.write_text(json.dumps(record, indent=2), encoding="utf-8")
         installed.append(str(marker))
-
-    dst_cfg = twase_dir / "config.ini"
-    if not dst_cfg.exists():
-        shutil.copy2(src_root / "TWASE" / "config.ini", dst_cfg)
-        installed.append(str(dst_cfg))
-    elif _enable_twase_auto_load(dst_cfg):
-        installed.append(str(dst_cfg))
-
-    src_license = src_root / "TWASE_LICENSE.txt"
-    if not src_license.is_file():
-        src_license = src_root / "LICENSE"
-    dst_license = twase_dir / "TWASE_LICENSE.txt"
-    if src_license.is_file() and not dst_license.exists():
-        shutil.copy2(src_license, dst_license)
-        installed.append(str(dst_license))
-
     return {"installed_files": installed, "bundle_dir": str(src_root)}
 
 
@@ -839,6 +896,8 @@ def apply_install(
             installed.append(str(dst))
             continue
         elif kind == "native_dll":
+            if dst.exists() and not _known_writer(dst):
+                raise RuntimeError(f"Unrecognized DLL, refusing to overwrite: {dst}")
             if dst.is_file() and file_sha256(dst) == dll_pe.get("sha256"):
                 skipped_unchanged.append(str(dst))
                 continue
@@ -887,13 +946,19 @@ def uninstall(
                 skipped_foreign.append(str(reader_lua))
     dll_path = game_root / "state_writer.dll"
     if dll_path.is_file():
-        targets.append(dll_path)
+        if _known_writer(dll_path):
+            targets.append(dll_path)
+        else:
+            skipped_foreign.append(str(dll_path))
 
     removed: list[str] = []
     if not dry_run:
         if check_running and is_attila_running() and dll_path in targets:
             raise RuntimeError("Attila.exe is running; close Attila before removing state_writer.dll")
         for t in targets:
+            if t.is_symlink() or t.resolve() != game_root.resolve() / t.relative_to(game_root):
+                skipped_foreign.append(str(t))
+                continue
             t.unlink()
             removed.append(str(t))
             if t.name == "scripting.lua" and t.parent.name.casefold() in ("state_writer", "state_reader"):
@@ -932,34 +997,32 @@ def uninstall_twase(
     *,
     only_if_owned: bool = False,
 ) -> dict[str, object]:
-    """Remove TWASE files (winmm.dll + TWASE/) when TWASE is verified inside game_root.
-
-    With only_if_owned=True nothing is touched unless this app installed TWASE (marker file present).
-    """
-    twase_dir = game_root / "TWASE"
-    twase_dll = twase_dir / "TWASE.dll"
-    winmm_dll = game_root / "winmm.dll"
-    targets: list[Path] = []
-    if not only_if_owned or twase_installed_by_app(game_root):
-        winmm_owned = True
-        if only_if_owned:
-            marker_text = (twase_dir / TWASE_OWNED_MARKER_NAME).read_text(encoding="utf-8", errors="ignore")
-            winmm_owned = "owned: winmm.dll" in marker_text
-        if twase_dll.is_file() and winmm_dll.is_file() and winmm_owned:
-            targets.append(winmm_dll)
-        if twase_dir.is_dir() and twase_dll.is_file():
-            targets.append(twase_dir)
-
-    removed: list[str] = []
-    if not dry_run and targets:
+    """Even explicit CLI removal is limited to unchanged files in the ownership record."""
+    record = _twase_record(game_root)
+    targets = []
+    removed = []
+    marker = game_root / TWASE_MARKER
+    if marker.resolve() != game_root.resolve() / TWASE_MARKER:
+        raise RuntimeError("Refusing redirected TWASE folder")
+    for name in TWASE_FILES:
+        path = game_root / name
+        digest = record["files"].get(name)
+        if digest and path.is_file() and not path.is_symlink() and file_sha256(path) == digest:
+            targets.append(path)
+    if not dry_run and record["files"]:
         if check_running and is_attila_running():
             raise RuntimeError("Attila.exe is running; close Attila before removing TWASE.")
-        if winmm_dll in targets and winmm_dll.is_file():
-            winmm_dll.unlink()
-            removed.append(str(winmm_dll))
-        if twase_dir in targets and twase_dir.is_dir():
-            shutil.rmtree(twase_dir)
-            removed.append(str(twase_dir))
+        for path in targets:
+            if path.name == "config.ini" and "original_config" in record:
+                path.write_bytes(bytes.fromhex(record["original_config"]))
+            else:
+                path.unlink()
+                removed.append(str(path))
+        marker.unlink()
+        try:
+            marker.parent.rmdir()
+        except OSError:
+            pass
 
     return {
         "mode": "dry_run_uninstall_twase" if dry_run else "uninstalled_twase",
@@ -1005,11 +1068,12 @@ def main() -> int:
         with_state_reader=args.with_state_reader,
     )
     if args.install and not args.dry_run:
-        out = apply_install(
-            plan,
-            require_engine_sha=not args.allow_sha_mismatch,
-            lua_only=args.lua_only,
-        )
+        with install_transaction(args.game_root, plan):
+            out = apply_install(
+                plan,
+                require_engine_sha=not args.allow_sha_mismatch,
+                lua_only=args.lua_only,
+            )
     else:
         out = plan
     print(json.dumps(out, indent=2))

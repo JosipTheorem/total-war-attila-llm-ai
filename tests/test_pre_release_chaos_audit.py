@@ -63,24 +63,11 @@ class CriticalPackagingAndSafetyChaosTests(unittest.TestCase):
             (desktop / "MyImportantTaxes.xlsx").write_bytes(b"user-data")
 
             # Passing a folder containing unrelated user files must NOT be eligible for wholesale rmdir /s /q.
-            captured_cmds: list[str] = []
-
-            def fake_popen(cmd, **_kwargs):
-                captured_cmds.append(str(cmd))
-                return mock.MagicMock()
-
-            with mock.patch.object(uninstall_app.subprocess, "Popen", side_effect=fake_popen):
-                uninstall_app.schedule_install_dir_removal(desktop, wait_pid=999999)
-
-            desktop_str = str(desktop.resolve()).lower()
-            self.assertFalse(
-                any(f'rmdir /s /q "{desktop_str}"' in c.lower() for c in captured_cmds),
-                f"Uninstaller scheduled destructive 'rmdir /s /q' on parent directory itself: {captured_cmds}",
-            )
-            self.assertTrue(
-                any(f'rmdir "{desktop_str}"' in c.lower() for c in captured_cmds),
-                f"Expected safe empty-only 'rmdir' on parent directory: {captured_cmds}",
-            )
+            with mock.patch.object(uninstall_app.subprocess, "Popen") as popen:
+                uninstall_app._remove_data_dir(desktop, False, protect=desktop)
+                popen.assert_not_called()
+            self.assertEqual((desktop / "MyImportantTaxes.xlsx").read_bytes(), b"user-data")
+            self.assertTrue((desktop / "_internal").is_dir())
 
     def test_uninstaller_cleans_appdata_even_if_attila_already_uninstalled(self) -> None:
         with tempfile.TemporaryDirectory() as td:

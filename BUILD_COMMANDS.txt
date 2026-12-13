@@ -2,14 +2,20 @@ How to build the ATTILA LLM AI release (run in PowerShell)
 ==========================================================
 
 cd "<path to the project folder>"      # the folder that contains build_release.py
+# Rebuilding the helper requires Visual Studio Build Tools with x86 C++ support.
+python state_writer/native/build.py
 python -m unittest discover -s tests
-python build_release.py --version 1.0.0
+python build_release.py --version 0.1
 
 Result:
-  release\ATTILA_LLM_AI_v1.0.0.zip   <- send this file to others
+  release\ATTILA_LLM_AI_v0.1.zip   <- send this file to others
   dist\ATTILA LLM AI\                <- the unzipped app folder (ATTILA LLM AI.exe + Uninstall.exe)
 
-Change 1.0.0 to whatever version number you want in the zip name.
+Change 0.1 to whatever version number you want in the zip name.
+
+Place reviewed TWASE files in third_party/twase (winmm.dll, TWASE/TWASE.dll,
+TWASE/config.ini and TWASE_LICENSE.txt), or specify --twase-dir. The build checks
+the pinned file hashes. For a source-only build without the loader use --no-twase.
 
 Optional flags for build_release.py:
   --twase-dir "<folder>"   use TWASE from this folder (must contain winmm.dll and TWASE\)

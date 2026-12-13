@@ -630,7 +630,7 @@ Rules:
 {economy_rule}
 - Reinforcements: `solo_ratio` is the attacker's own strength. `grp=` estimates support already near the target; `rally=` is potential after repositioning. For a direct fight at tight odds, first stage supporting armies within ~5-6 tiles of the target (for a hostile city, prefer `stage_near_settlement` so they are placed on the closest valid staging ring). Wait for refreshed positions, then include their integer CQIs in the attack's optional `support_cqis` list. A move order alone does not confirm arrival. Check reinforcements and `1t_relief` before committing a weak force. `if_war_declared` estimates the fight if you open the war and reach the target. Check the approach separately. `1t_relief` is a rough estimate using a {config.THREAT_1TURN_RADIUS:g}-tile straight-line cutoff. Check visible `farther_relief` armies and the terrain before assuming time to hold or replenish.
 - Combat reporting & retreats: rely on `combat_updates`/`combat_history` for real results; writer ACK only means dispatched. Claim capture only after ownership changes. If an attacked enemy field army retreated without fighting and your attacker still has `can_move: true`, you can pursue and issue `attack_army` again on this SAME turn (retreated armies cannot retreat twice!). If recent `combat_history` has `stalled_attempts` on this army and target, change the approach, landfall, or target before retrying. If an embarked army cannot make progress, use a different viable landing or return to a safe shore.
-- At most ONE movement/attack/siege/hold order per `cqi`. Use `enter_settlement` with an owned city key to garrison it, and `move_army` to stage on a field tile. Check `movement_outcomes` for confirmed entry and remaining AP. Movement and attacks require `can_move: true` (unless already besieging with `siege.can_assault: true`).
+- At most ONE movement/attack/siege/hold order per `cqi`. Use `enter_settlement` only for a land army with an owned city key. Fleets must use `move_army` for naval movement. Use `move_army` to stage on a field tile. Check `movement_outcomes` for confirmed entry and remaining AP. Movement and attacks require `can_move: true` (unless already besieging with `siege.can_assault: true`).
 - Stances: `MUSTER` works in owned/allied territory (in settlement or open field); `SET_CAMP`/`AMBUSH`/`RAIDING` require open field (`RAIDING` only in non-owned regions). `MARCH` extends move range (`cannot_attack_in_march`). Armies in `MUSTER`/`RAIDING`/`SET_CAMP`/`AMBUSH` (`can_restore_move_via_default: true`) show `can_move: false` / `movement_remaining_pct: 0` until you issue `set_stance: DEFAULT`, which can restore movement for a same-turn `move_army`/`attack_*`. Do not pair movement with a new `SET_CAMP`, `AMBUSH`, or `RAIDING` order on the same army.
 - `recruit_unit`: up to {config.MAX_RECRUITS_PER_ARMY_PER_TURN} per army per turn from `recruit_options`, subject to the game queue (requires friendly owned region); sets `MUSTER` stance for queued recruits. Emit one order per unit and omit `hold`. Recruiting may follow `move_army` in a friendly region; attacks and `MARCH` are incompatible.
 - Sieges & besieged cities. `attack_settlement` assaults an unwalled city directly. At a defended walled city, artillery or completed siege equipment can allow an immediate assault. Without them, the order starts an encirclement. Use `SIEGE_VIABLE` (`>= 0.72x`) or `rally=` (`>= 1.05x`) to assess staging for a siege. Confirm any supporting armies are in range before counting on them.
@@ -683,7 +683,7 @@ def _prepare_memory_for_turn_prompt(memory: dict[str, Any], briefing: dict[str, 
 
 DIRECTED_MOVEMENT_RULES = (
     '- Prefer named movement goals. Use {"type":"enter_settlement","cqi":38,"target_region_key":"r"} '
-    'to enter an owned city, {"type":"rally_with","cqi":38,"target_cqi":41} to approach a friendly army holding '
+    'for a land army to enter an owned city, {"type":"rally_with","cqi":38,"target_cqi":41} to approach a friendly army holding '
     'position, or {"type":"stage_near_settlement","cqi":38,"target_region_key":"r"} to stage outside an owned or '
     'visible foreign city, also before declaring war on its owner. Use move_army coordinates for landings, ambushes or exact field positions. An ongoing '
     'march can resume if no new order is given. Issue hold, shelter, or a replacement order to stop it. '
@@ -1078,7 +1078,7 @@ def build_followup_prompt(
             "stay in its present position."
         )
     if "army_raised" in triggers:
-        tags.append("NEW ARMY READY: use `changed_armies[*].recruit_options` to recruit or reposition this newly raised force.")
+        tags.append("NEW ARMY READY: use the general's `cqi` from `changed_armies` for orders. Never put `force_cqi` in the `cqi` field. Choose recruits from that army's `recruit_options`.")
     if "movement_restored" in triggers:
         tags.append("MOVEMENT RESTORED: check `changed_armies` for the newly mobile army and move it if your plan calls for it.")
     if delta.get("combat_updates"):

@@ -496,7 +496,7 @@ class DirectedMovementTests(unittest.TestCase):
         self.assertEqual((valid[0]["x"], valid[0]["y"]), (10, 10))
 
     def test_hostile_city_staging_and_support_use_the_reachable_ring(self):
-        # Live probes: move_to refused within ~7.1 tiles of a hostile city; support at 7.3 joined, at 10 did not.
+        # Start close, then exercise the wider fallback used after a refusal.
         self.board["notable_factions"] = [
             {"key": "enemy", "relation": "at_war", "nearby_regions": [{"key": "fort", "x": 20, "y": 20}]}
         ]
@@ -504,14 +504,21 @@ class DirectedMovementTests(unittest.TestCase):
         orders, rejected, goals = directed_movement.resolve_orders([stage], self.board, self.map, {}, resume=False)
         self.assertEqual(rejected, [])
         distance = math.dist((orders[0]["x"], orders[0]["y"]), (20, 20))
+        self.assertTrue(5.10 <= distance <= 5.80, distance)
+        campaign = self.board.get("campaign_name")
+        self.addCleanup(config.reset_hostile_staging_ring, campaign)
+        config.promote_hostile_staging_ring(campaign)
+        orders, rejected, _ = directed_movement.resolve_orders([stage], self.board, self.map, {}, resume=False)
+        self.assertEqual(rejected, [])
+        distance = math.dist((orders[0]["x"], orders[0]["y"]), (20, 20))
         self.assertTrue(7.28 <= distance <= 7.62, distance)
 
         attack = {"type": "attack_settlement", "cqi": 12, "target_region_key": "fort", "support_cqis": [11]}
         self.army.update(x=27, y=22)  # 7.3 tiles from the city
         self.assertIsNone(executor._attack_support_error(attack, {11: self.army}, self.lead, (20, 20),
-                                                         config.SETTLEMENT_SUPPORT_RADIUS))
+                                                         config.active_settlement_support_radius(campaign)))
         self.army.update(x=30, y=20)  # 10 tiles
-        error = executor._attack_support_error(attack, {11: self.army}, self.lead, (20, 20), config.SETTLEMENT_SUPPORT_RADIUS)
+        error = executor._attack_support_error(attack, {11: self.army}, self.lead, (20, 20), config.active_settlement_support_radius(campaign))
         self.assertIn("10.0 tiles from the target and must be within 7.6", error)
 
     def test_spent_reading_after_a_move_still_allows_one_continuation(self):
@@ -646,7 +653,7 @@ class DirectedMovementTests(unittest.TestCase):
         self.assertEqual(valid2, [])
         self.assertIn("already staged", rejected2[0]["reason"])
         # Outside the ring, near a city we are not at war with, or already closer than the ring: unchanged.
-        for x, y, start in ((10, 10, (2, 2)), (5, 22, (2, 2)), (18, 19, (16, 16))):
+        for x, y, start in ((10, 10, (2, 2)), (5, 22, (2, 2)), (18, 19, (17, 17))):
             self.army.update(x=start[0], y=start[1])
             valid, _ = executor.validate_orders(
                 [{"type": "move_army", "cqi": 11, "x": x, "y": y}], self.board, terrain_map=self.map,

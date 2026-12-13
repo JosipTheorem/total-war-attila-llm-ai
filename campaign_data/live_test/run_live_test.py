@@ -167,6 +167,10 @@ def build_plan(args: argparse.Namespace, *, save_dir: Path | None = None, game_r
         end_turn_timeout=args.end_turn_timeout, native=args.native, imperial_mode=args.imperial_mode,
         directed_movement=not args.no_directed_movement, export_final_save=args.export_final_save,
     )
+    if not label or label in (".", "..") or Path(label).name != label or ":" in label:
+        plan.problems.append("--label must be a plain folder name")
+    if plan.disposable_save.exists():
+        plan.problems.append(f"Disposable save already exists. Choose a different --label: {plan.disposable_save}")
     if not (game_root / "Attila.exe").is_file():
         plan.problems.append(f"Attila.exe not found in {game_root}")
     if not base_save.is_file():
@@ -261,11 +265,24 @@ def _backup_protected(save_dir: Path, game_root: Path, backup_dir: Path, label: 
 def _restore_protected(save_dir: Path, game_root: Path, backup_dir: Path, hashes: dict[str, str], label: str) -> None:
     targets = [(backup_dir / n, save_dir / n, n) for n in ("auto_save.save", "Quick Save.save")]
     targets.append((backup_dir / "used_mods.orig.txt", game_root / "used_mods.txt", "used_mods.txt"))
+    failures = []
     for bak, dst, name in targets:
-        if name in hashes and bak.is_file():
+        try:
+            if name not in hashes:
+                dst.unlink(missing_ok=True)
+                _log(label, f"Restored original absence of {name}")
+                continue
+            if _sha256(bak) != hashes[name]:
+                raise RuntimeError("Backup checksum mismatch")
             shutil.copy2(bak, dst)
             ok = _sha256(dst) == hashes[name]
             _log(label, f"Restored {name} (sha256_ok={ok})")
+            if not ok:
+                raise RuntimeError("Restored file checksum mismatch")
+        except (OSError, RuntimeError) as exc:
+            failures.append(f"{name}: {exc}")
+    if failures:
+        raise RuntimeError(f"Recovery required from {backup_dir}: " + ", ".join(failures))
 
 
 def _apply_used_mods(plan: Plan) -> None:
@@ -382,6 +399,15 @@ def _export_final_save(plan: Plan, checkpoints_dir: Path, save_dir: Path) -> str
     return str(target)
 
 
+def _action_summary(receipts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """One result per writer action. Queued batches have no execution result yet."""
+    return [
+        {"type": action.get("type"), "ok": action.get("ok"), "message": str(action.get("message") or "")[:120]}
+        for batch in receipts if isinstance(batch, dict)
+        for action in (batch.get("actions") or []) if isinstance(action, dict)
+    ]
+
+
 def run(plan: Plan, *, kill_running: bool) -> int:
     label = plan.label
     run_dir = plan.run_dir
@@ -391,6 +417,9 @@ def run(plan: Plan, *, kill_running: bool) -> int:
     audit_path, watch_log_path = run_dir / "turn-audit.jsonl", run_dir / "watch.log"
     block_summary_path = run_dir / "last_block_summary.json"
 
+    if not lc_mod.is_process_running("steam.exe"):
+        print("Start Steam and sign in before launching ATTILA.", file=sys.stderr)
+        return 2
     if lc_mod.is_attila_running():
         if not kill_running:
             print("Attila is already running. Close it first (your campaign may have unsaved progress),\n"
@@ -413,7 +442,7 @@ def run(plan: Plan, *, kill_running: bool) -> int:
     orig_stdout, orig_stderr = sys.stdout, sys.stderr
     sys.stdout, sys.stderr = _Tee(orig_stdout, log_fh), _Tee(orig_stderr, log_fh)
 
-    hashes: dict[str, str] = {}
+    hashes: dict[str, str] | None = None
     io_lock = threading.Lock()
     watch_id = f"{label}-{int(time.time())}"
     turns_logged: list[dict[str, Any]] = []
@@ -437,7 +466,7 @@ def run(plan: Plan, *, kill_running: bool) -> int:
         ready = lc_mod.wait_for_campaign_ready(timeout_s=240.0, process=proc)
         sr = ready.get("state_reader") or {}
         start_turn = int(sr.get("turn") or 1)
-        player = str(sr.get("player_faction") or plan.player_faction)
+        player = str(sr.get("player_faction") or "")
         _log(label, f"Campaign ready: turn={start_turn}, player={player}")
         if player != plan.player_faction:
             raise RuntimeError(f"The save's player faction is {player!r}, expected {plan.player_faction!r} "
@@ -472,8 +501,7 @@ def run(plan: Plan, *, kill_running: bool) -> int:
         def on_turn(report: dict[str, Any]) -> None:
             now = time.time()
             fk = report.get("faction_key") or report.get("faction")
-            acks = [{"type": a.get("type"), "ok": a.get("ok"), "message": str(a.get("message") or "")[:120]}
-                    for a in (report.get("state_writer_acks") or []) if isinstance(a, dict)]
+            acks = _action_summary(report.get("state_writer_acks") or [])
             row = {
                 "ts": now, "watch_id": watch_id, "turn": report.get("turn"), "faction_key": fk,
                 "agent": report.get("agent"), "model": report.get("model"), "thinking": report.get("thinking"),
@@ -582,7 +610,13 @@ def run(plan: Plan, *, kill_running: bool) -> int:
                     time.sleep(2.5)
                     state = lc_mod.read_campaign_state(timeout_s=45.0)
             last_state = state
-            current_turn = int(state.get("turn") or (current_turn + 1))
+            observed_turn = state.get("turn")
+            if not isinstance(observed_turn, int) or observed_turn != current_turn + 1:
+                raise RuntimeError(f"Unexpected turn readback after turn {current_turn}: {observed_turn!r}")
+            if state.get("player_faction") != player:
+                raise RuntimeError("The campaign observer changed during the test.")
+            current_turn = observed_turn
+            end_turn_timings[-1]["new_turn"] = observed_turn
             _save_snapshot(state, plan.factions, snapshots_dir)
             auto_save = save_dir / "auto_save.save"
             if auto_save.is_file():
@@ -609,13 +643,15 @@ def run(plan: Plan, *, kill_running: bool) -> int:
         }
         block_summary_path.write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
         _log(label, f"BLOCK SUMMARY: {json.dumps(summary)}")
-        return 0 if summary["end_turns_completed"] > 0 else 1
+        expected = min(plan.turns, max(0, plan.target_turn - start_turn))
+        completed = summary["end_turns_completed"]
+        return 0 if completed == expected and completed > 0 and not summary["total_errors"] else 1
     finally:
         watcher_stop.set()
         if w_thread is not None:
             w_thread.join(timeout=45.0)
         _kill_attila()  # only the test's own Attila: an already-running one was refused or closed above
-        if hashes:
+        if hashes is not None:
             _restore_protected(save_dir, plan.game_root, backup_dir, hashes, label)
         plan.disposable_save.unlink(missing_ok=True)
         _log(label, f"Cleaned up {plan.disposable_save.name}.")
@@ -665,6 +701,9 @@ def main(argv: list[str] | None = None) -> int:
         print("\nProblems:\n  - " + "\n  - ".join(plan.problems), file=sys.stderr)
         return 2
     if args.dry_run:
+        if not lc_mod.is_process_running("steam.exe"):
+            print("Start Steam and sign in before launching ATTILA.", file=sys.stderr)
+            return 2
         print("\nDry run: everything looks ready. Nothing was launched or changed.")
         return 0
     return run(plan, kill_running=args.kill_running)

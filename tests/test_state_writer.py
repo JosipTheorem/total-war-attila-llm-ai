@@ -3233,6 +3233,35 @@ class TestReleaseInstallAndUninstall(unittest.TestCase):
             self.assertFalse((game / "state_writer.dll").exists())
             self.assertFalse((game / "data" / "campaigns" / "main_attila" / "mods").exists())
 
+    def test_foreign_dll_is_neither_replaced_nor_deleted(self):
+        with tempfile.TemporaryDirectory() as td:
+            game = Path(td)
+            (game / "data/campaigns/main_attila").mkdir(parents=True)
+            dll = game / "state_writer.dll"
+            dll.write_bytes(b"other")
+            with self.assertRaisesRegex(RuntimeError, "Unrecognized DLL"):
+                sw_install.plan_install(game, check_running=False)
+            result = sw_install.uninstall(game, dry_run=False, check_running=False)
+            self.assertIn(str(dll), result["skipped_foreign"])
+            self.assertEqual(dll.read_bytes(), b"other")
+
+    def test_twase_additions_and_replacements_survive_repair_and_removal(self):
+        with tempfile.TemporaryDirectory() as td:
+            game, bundle = Path(td) / "game", Path(td) / "bundle"
+            game.mkdir()
+            (bundle / "TWASE").mkdir(parents=True)
+            for name in ("winmm.dll", "TWASE/TWASE.dll", "TWASE/config.ini"):
+                (bundle / name).write_bytes(b"")
+            sw_install.install_twase(game, bundle, check_running=False)
+            changed = ("winmm.dll", "TWASE/other.txt", "TWASE/config.ini")
+            for name in changed:
+                (game / name).write_bytes(b"auto_load_mods = true\n# mine")
+            sw_install.install_twase(game, bundle, check_running=False)
+            sw_install.uninstall_twase(game, dry_run=False, check_running=False)
+            for name in changed:
+                self.assertEqual((game / name).read_bytes(), b"auto_load_mods = true\n# mine")
+            self.assertFalse((game / "TWASE/TWASE.dll").exists())
+
     def test_install_twase_copies_missing_and_enables_autoload(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -3261,9 +3290,10 @@ class TestReleaseInstallAndUninstall(unittest.TestCase):
 
             self.assertTrue(sw_install.twase_installed_by_app(game))
             rem = sw_install.uninstall_twase(game, dry_run=False, check_running=False, only_if_owned=True)
-            self.assertEqual(len(rem["removed"]), 2)
+            self.assertEqual(len(rem["removed"]), 3)
             self.assertFalse((game / "winmm.dll").exists())
-            self.assertFalse((game / "TWASE").exists())
+            self.assertEqual((game / "TWASE" / "config.ini").read_text(),
+                             '[logging]\nlevel = "info"\n[scripting]\nauto_load_mods = false\n')
 
     def test_uninstall_twase_keeps_foreign_winmm_when_only_twase_dir_was_ours(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -3279,7 +3309,7 @@ class TestReleaseInstallAndUninstall(unittest.TestCase):
             sw_install.install_twase(game, bundle_dir=bundle, check_running=False)
             self.assertEqual((game / "winmm.dll").read_bytes(), b"FOREIGN_ASI_LOADER")
             rem = sw_install.uninstall_twase(game, dry_run=False, check_running=False, only_if_owned=True)
-            self.assertEqual(rem["removed"], [str(game / "TWASE")])
+            self.assertCountEqual(rem["removed"], [str(game / "TWASE" / f) for f in ("TWASE.dll", "config.ini")])
             self.assertEqual((game / "winmm.dll").read_bytes(), b"FOREIGN_ASI_LOADER")
 
     def test_uninstall_twase_only_if_owned_keeps_foreign_twase(self) -> None:

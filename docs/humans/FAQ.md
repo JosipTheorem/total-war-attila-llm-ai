@@ -14,8 +14,10 @@
 ### Why is TWASE needed?
 TWASE (`rfuzzo/TWASE`) lets Attila load custom AI bridge scripts cleanly alongside any workshop mod without touching your game or mod `.pack` files. Make sure `TWASE\config.ini` has `auto_load_mods = true`.
 
-### Windows Defender flagged `state_writer.dll` — is it safe?
-Yes. `state_writer.dll` is built from open-source C++ code in `state_writer/native/state_writer.cpp`. It never connects to the internet and verifies your `empire.retail.dll` version before loading hooks so it won't crash incompatible builds.
+### What if Windows flags a file?
+Keep protection enabled. A reputation warning can occur with a new unsigned download. If antivirus reports a threat, stop and report the exact filename, detection name and version to the author. Compare the ZIP SHA-256 with the published value. A matching hash confirms the download matches the release. It does not establish safety.
+
+The native helper runs in ATTILA and checks the engine version before enabling hooks. Source code is included in the separate source download.
 
 ### Turns feel slow — how do I make them faster?
 - Watch **1–5 key neighbors** instead of dozens of factions.
@@ -28,9 +30,12 @@ Exclusive fullscreen hides desktop overlays:
 1. Click **Borderless Attila** in the **Diplomacy Chat** tab (**Borderless Attila (for overlay)** in Settings is on by default).
 2. Or set a different **Overlay hotkey** in Settings if `F9` is used by Steam/GeForce/OBS.
 
+### ATTILA closes while loading a campaign
+Open Steam and sign in before clicking Play. Wait until your library is available. If loading still fails, try the same save through Steam with its original mod list. If the campaign loads there, use Attach in the launcher. Report the game version, mod list and whether the crash occurs before the first turn.
+
 ### Launching Vanilla or a different mod gives a `used_mods.txt` warning
 - For **Vanilla / DLC** with no mods: enable **Allow launch with no mods** in **Settings / Advanced…** (it is a safety check that otherwise stops *Play* when Attila's mod list is empty).
 - For **any other mod** (Dawnless Days, Ancient Empires, etc.): launch Attila through Steam/mod manager first, then use **Scan Running Game → Attach to Running Game**.
 
 ### Where are technical / developer docs?
-Architecture, modding internals, and testing docs live in [`docs/agents/`](../agents/architecture.md).
+Architecture, modding internals, and testing docs live in the project repository under `docs/agents/`.

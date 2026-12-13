@@ -51,12 +51,7 @@ Hover any **ⓘ** in Settings for a one-line explanation. The defaults are good 
 ## Uninstall
 
 1. Close *Total War: ATTILA* and *ATTILA LLM AI*.
-2. Double-click **`Uninstall.exe`** in your `ATTILA LLM AI` folder and click **Uninstall**, then **Finish**.
-   It removes everything ATTILA LLM AI added:
-   - the bridge scripts (`data\campaigns\<campaign>\mods\state_writer` / `state_reader`) and `state_writer.dll` from every Attila folder your profiles point to,
-   - TWASE (`winmm.dll` + `TWASE\`) **only if ATTILA LLM AI installed it** — a TWASE you installed yourself for other mods is left alone,
-   - all app data in `%LOCALAPPDATA%\ATTILA LLM AI`,
-   - the `ATTILA LLM AI` program folder itself (deleted a few seconds after you click **Finish**).
-
-   Tick **Keep my faction profiles, custom prompts and AI campaign memory** if you plan to reinstall later. Your Attila saves are never touched.
-   *(Settings / Advanced… → Uninstall Bridge inside the app only removes the bridge files from Attila.)*
+2. Open **Uninstall.exe**. Select **Keep my faction profiles, custom prompts and AI campaign memory** before confirming if you want to keep those files. Custom data folders are left untouched. If you only want to remove the bridge while keeping TWASE, use **Settings / Advanced / Uninstall Bridge** in the launcher instead.
+3. Click **Uninstall**, confirm, then click **Finish**.
+   The uninstaller removes recognized bridge files and unchanged TWASE files it recorded during installation. It restores a previous auto-load setting if the configuration has stayed unchanged. Earlier installations without file records may leave TWASE behind. Check whether other mods rely on it before removing anything else.
+4. After closing the uninstaller, delete the extracted program folder if it contains only this app. Keep any unrelated files. The uninstaller leaves saves alone.

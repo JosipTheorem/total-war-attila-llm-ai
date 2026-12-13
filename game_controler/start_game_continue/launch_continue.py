@@ -641,6 +641,8 @@ def start_game_continue(
             )
         plan["mode"] = "reused_running"
     else:
+        if not env["steam_running"]:
+            raise RuntimeError("Start Steam and sign in before launching ATTILA.")
         if clear_stale_command and command_path.is_file():
             command_path.unlink()
         if popen_fn is subprocess.Popen and os.name == "nt":
