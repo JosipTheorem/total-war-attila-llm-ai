@@ -51,6 +51,8 @@ ARMY_ORDER_TYPES = (
     "transfer_units",
 )
 CITY_ORDER_TYPES = ("construct_building", "repair_building", "dismantle_building")
+# Rejection reason for city orders when Attila's own AI manages construction (no follow-up call is spent on it).
+NATIVE_CONSTRUCTION_REJECT_REASON = "construction is managed by Attila's native AI for this faction"
 FORCE_ORDER_TYPES = ("raise_army",)
 
 
@@ -394,8 +396,13 @@ def validate_orders(
     terrain_map: TerrainMap | None = None,
     recruits_already_queued: dict[int, int] | None = None,
     directed_goal_cqis: set[int] | None = None,
+    native_construction: bool = False,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Return `(valid_orders, rejected_orders)` checked against `briefing`."""
+    """Return `(valid_orders, rejected_orders)` checked against `briefing`.
+
+    With `native_construction` (or a briefing marked `native_construction`) every city order is refused.
+    """
+    native_construction = native_construction or bool(briefing.get("native_construction"))
     own = briefing.get("our_faction") or {}
     own_key = own.get("key")
     player_key = briefing.get("player_faction_key")
@@ -656,6 +663,10 @@ def validate_orders(
                         "reason": order.get("reason", ""),
                     }
                 )
+            continue
+
+        if otype in CITY_ORDER_TYPES and native_construction:
+            rejected.append({"order": order, "reason": NATIVE_CONSTRUCTION_REJECT_REASON})
             continue
 
         if otype in CITY_ORDER_TYPES:

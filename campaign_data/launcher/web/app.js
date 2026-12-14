@@ -961,6 +961,7 @@
 
     setSelectOptions($("set-imperial_mode"), CFG.imperial_modes, st.imperial_mode || "auto");
     imperialBefore = st.imperial_mode || "auto";
+    setSelectOptions($("set-construction"), CFG.construction_modes, st.construction || "llm");
     $("set-auto_battle").value = st.auto_battle || "Off";
     $("set-auto_diplomacy").value = st.auto_diplomacy || "Off";
     setSelectOptions($("set-turn_planning"), CFG.turn_planning_modes, st.turn_planning);
@@ -1586,7 +1587,7 @@
 
     for (const k of [
       "thinking", "ollama_num_ctx", "prompt", "emperor_preset",
-      "auto_battle", "auto_diplomacy", "turn_planning",
+      "auto_battle", "auto_diplomacy", "turn_planning", "construction",
       "strategic_plan_interval", "strategic_thinking", "max_steps", "overlay_hotkey",
     ]) {
       $(`set-${k}`).addEventListener("change", async (e) => {

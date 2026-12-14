@@ -25,6 +25,7 @@ state_writer/result.json
 state_writer/results/
 state_writer/tick_log.txt
 state_writer/tick_debug.flag
+state_writer/session_id.txt
 
 # Native build intermediates (state_writer.dll itself stays tracked)
 state_writer/native/build/*.obj

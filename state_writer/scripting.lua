@@ -313,6 +313,9 @@ local SUPPORTED_ACTIONS = {
     respond_dilemma = true,
     respond_battle = true,
     clear_pending = true,
+    reveal_shroud = true,
+    set_camera = true,
+    select_strategic_filter = true,
     version = true,
 }
 
@@ -3823,6 +3826,319 @@ local function run_single_action(cm, model, world, action)
             ok_call = ok_ds
             detail = ok_ds and ("dumped request_id=" .. req_id) or ("dump_state error: " .. tostring(err_ds))
             res.return_value = { request_id = req_id }
+        end
+
+    elseif action.type == "reveal_shroud" then
+        local gi = cm and cm.game_interface
+        if not gi then
+            detail = "game_interface unavailable"
+        else
+            local fkey = (type(action.faction_key) == "string" and action.faction_key ~= "") and action.faction_key or nil
+            if not fkey then
+                local fl = world:faction_list()
+                for fi = 0, fl:num_items() - 1 do
+                    local fobj = fl:item_at(fi)
+                    if fobj and fobj:is_human() then
+                        fkey = fobj:name()
+                        break
+                    end
+                end
+            end
+            local rl = world:region_manager():region_list()
+            local revealed = 0
+            if fkey and rl then
+                for ri = 0, rl:num_items() - 1 do
+                    local robj = rl:item_at(ri)
+                    if robj then
+                        local ok_r = pcall(gi.make_region_seen_in_shroud, gi, fkey, robj:name())
+                        if ok_r then revealed = revealed + 1 end
+                    end
+                end
+            end
+            local show_flag = (action.show_shroud == true)
+            local ok_sh, err_sh = pcall(gi.show_shroud, gi, show_flag)
+            ok_call = ok_sh
+            detail = ok_sh and ("revealed=" .. tostring(revealed) .. " faction=" .. tostring(fkey) .. " show_shroud=" .. tostring(show_flag)) or ("show_shroud error: " .. tostring(err_sh))
+            res.return_value = { faction_key = fkey, revealed = revealed, show_shroud = show_flag }
+        end
+
+    elseif action.type == "set_camera" then
+        local cui = resolve_global("CampaignUI")
+        local gi = cm and cm.game_interface
+        local before_pos = nil
+        if cui and type(cui.GetCameraPosition) == "function" then
+            local ok_gp, x0, y0, d0, b0, h0 = pcall(cui.GetCameraPosition)
+            if ok_gp then before_pos = { x = x0, y = y0, d = d0, b = b0, h = h0 } end
+        end
+        local tx = tonumber(action.x)
+        local ty = tonumber(action.y)
+        if (not tx or not ty) and type(action.region_key) == "string" and action.region_key ~= "" then
+            local reg = world:region_manager():region_by_key(action.region_key)
+            if reg and not reg:is_null_interface() then
+                local sett = reg:settlement()
+                if sett and not sett:is_null_interface() then
+                    tx = sett:display_position_x()
+                    ty = sett:display_position_y()
+                end
+            end
+        end
+        if action.get_only == true then
+            ok_call = (before_pos ~= nil)
+            detail = ok_call and "camera position read" or "GetCameraPosition unavailable"
+            res.return_value = { camera = before_pos }
+        elseif type(action.region_waypoints) == "table" and #action.region_waypoints > 0 and gi and type(gi.scroll_camera) == "function" then
+            local dur = tonumber(action.duration) or 14.0
+            local d_val = tonumber(action.d) or (before_pos and before_pos.d) or 0.55
+            local b_val = tonumber(action.b) or (before_pos and before_pos.b) or 0.0
+            local h_val = tonumber(action.h) or (before_pos and before_pos.h) or 0.5
+            local coords = {}
+            for _, rkey in ipairs(action.region_waypoints) do
+                if type(rkey) == "string" and rkey ~= "" then
+                    local reg = world:region_manager():region_by_key(rkey)
+                    if reg and not reg:is_null_interface() then
+                        local sett = reg:settlement()
+                        if sett and not sett:is_null_interface() then
+                            coords[#coords + 1] = {
+                                sett:display_position_x(),
+                                sett:display_position_y(),
+                                d_val,
+                                b_val,
+                                h_val,
+                            }
+                        end
+                    end
+                end
+            end
+            if #coords > 0 then
+                local ok_sc, err_sc = pcall(gi.scroll_camera, gi, dur, unpack(coords))
+                ok_call = ok_sc
+                detail = ok_sc and ("scroll_camera region_waypoints dur=" .. tostring(dur) .. " pts=" .. tostring(#coords)) or ("scroll_camera error: " .. tostring(err_sc))
+                res.return_value = { before = before_pos, waypoints = #coords, duration = dur }
+            else
+                detail = "region_waypoints resolved 0 valid regions"
+            end
+        elseif type(action.waypoints) == "table" and #action.waypoints > 0 and gi and type(gi.scroll_camera) == "function" then
+            local dur = tonumber(action.duration) or 8.0
+            local coords = {}
+            for _, wp in ipairs(action.waypoints) do
+                if type(wp) == "table" then
+                    coords[#coords + 1] = {
+                        tonumber(wp.x) or (before_pos and before_pos.x) or 0,
+                        tonumber(wp.y) or (before_pos and before_pos.y) or 0,
+                        tonumber(wp.d) or (before_pos and before_pos.d) or 0.5,
+                        tonumber(wp.b) or (before_pos and before_pos.b) or 0.0,
+                        tonumber(wp.h) or (before_pos and before_pos.h) or 0.5,
+                    }
+                end
+            end
+            local ok_sc, err_sc = pcall(gi.scroll_camera, gi, dur, unpack(coords))
+            ok_call = ok_sc
+            detail = ok_sc and ("scroll_camera dur=" .. tostring(dur) .. " pts=" .. tostring(#coords)) or ("scroll_camera error: " .. tostring(err_sc))
+            res.return_value = { before = before_pos, waypoints = #coords, duration = dur }
+        elseif tx and ty and cui then
+            local instant = (action.instant ~= false)
+            local fn = instant and cui.SetCameraTargetInstant or cui.SetCameraTarget
+            local ok_mv, err_mv = pcall(fn, tx, ty)
+            if ok_mv and tonumber(action.zoom) and type(cui.SetCameraZoom) == "function" then
+                pcall(cui.SetCameraZoom, tonumber(action.zoom))
+            end
+            if ok_mv and tonumber(action.heading) and type(cui.SetCameraHeading) == "function" then
+                pcall(cui.SetCameraHeading, tonumber(action.heading))
+            end
+            local after_pos = nil
+            if type(cui.GetCameraPosition) == "function" then
+                local ok_gp2, x1, y1, d1, b1, h1 = pcall(cui.GetCameraPosition)
+                if ok_gp2 then after_pos = { x = x1, y = y1, d = d1, b = b1, h = h1 } end
+            end
+            ok_call = ok_mv
+            detail = ok_mv and ("moved camera to " .. tostring(tx) .. "," .. tostring(ty)) or ("set_camera error: " .. tostring(err_mv))
+            res.return_value = { before = before_pos, after = after_pos, x = tx, y = ty }
+        else
+            detail = "set_camera requires x/y, valid region_key, waypoints, or get_only=true"
+        end
+
+    elseif action.type == "select_strategic_filter" then
+        -- Walk the UI tree with the same wrapper the rest of the bridge uses
+        -- (a bare global UIComponent() call failed silently and found 0 nodes).
+        -- filter: case-insensitive substring of component id, tooltip or text.
+        -- click_id: exact component id to click instead of the first substring match.
+        -- list_only: report matches without clicking. include_hidden: also walk hidden nodes.
+        local root = get_ui_root(cm)
+        local ui_ctor = resolve_global("UIComponent")
+        local target_filter = string.lower(tostring(action.filter or "ownership"))
+        -- find_id: preferred path. One native lookup by component id, no Lua tree walk.
+        -- Live 2026-12-14: long Lua walks (2406 nodes) or a walk after a filter click
+        -- stopped the bridge poll timer. Strategic Map ids: radar = "Faction Ownership",
+        -- diplomacy_status, diplomacy_attitude_faction, region_happiness ("Control").
+        -- expect_tooltip guards against a different component sharing the id.
+        local find_id = (type(action.find_id) == "string" and action.find_id ~= "") and action.find_id or nil
+        if find_id then
+            local comp = nil
+            -- sibling_of: resolve find_id among the children of this unique component's parent
+            -- (Strategic Map: "radar" also names a minimap component elsewhere in the tree).
+            local sibling_of = (type(action.sibling_of) == "string" and action.sibling_of ~= "") and action.sibling_of or nil
+            if root and sibling_of then
+                local anchor = find_ui_component(root, sibling_of)
+                local ok_p, parent_ptr = false, nil
+                if anchor then ok_p, parent_ptr = safe_ui_call(anchor, "Parent") end
+                local parent = ok_p and wrap_ui_component(ui_ctor, parent_ptr) or nil
+                if parent then comp = find_ui_descendant_by_id(parent, ui_ctor, find_id, 1) end
+            elseif root then
+                comp = find_ui_component(root, find_id)
+            end
+            if not comp then
+                detail = "find_id not found: " .. find_id
+            else
+                local _, tt = safe_ui_call(comp, "GetTooltipText")
+                tt = type(tt) == "string" and tt or ""
+                local _, st_before = safe_ui_call(comp, "CurrentState")
+                local _, vis = safe_ui_call(comp, "Visible")
+                -- shown: the component and every ancestor are visible (Visible() alone stays
+                -- true for the legend button while the Strategic Map is closed).
+                local shown = (vis == true)
+                local hidden_ancestor = nil
+                local node = comp
+                for _ = 1, 16 do
+                    if not shown then break end
+                    local ok_p, pptr = safe_ui_call(node, "Parent")
+                    local parent = ok_p and wrap_ui_component(ui_ctor, pptr) or nil
+                    if not parent then break end
+                    local ok_v2, v2 = safe_ui_call(parent, "Visible")
+                    if ok_v2 and v2 == false then
+                        shown = false
+                        local _, pid = safe_ui_call(parent, "Id")
+                        hidden_ancestor = tostring(pid)
+                    end
+                    node = parent
+                end
+                local want_tt = type(action.expect_tooltip) == "string" and action.expect_tooltip or nil
+                local want_prefix = type(action.expect_tooltip_prefix) == "string" and string.lower(action.expect_tooltip_prefix) or nil
+                if want_tt and string.lower(tt) ~= string.lower(want_tt) then
+                    detail = "find_id " .. find_id .. " tooltip mismatch (got '" .. string.sub(tt, 1, 40) .. "')"
+                elseif want_prefix and string.sub(string.lower(tt), 1, #want_prefix) ~= want_prefix then
+                    detail = "find_id " .. find_id .. " tooltip prefix mismatch (got '" .. string.sub(tt, 1, 40) .. "')"
+                elseif action.list_only == true then
+                    ok_call = true
+                    detail = "found " .. find_id .. " state=" .. tostring(st_before)
+                elseif tostring(st_before) == "selected" and action.force_click ~= true then
+                    ok_call = true
+                    detail = "already selected: " .. find_id
+                else
+                    local ok_sl, sim = pcall(function() return comp.SimulateLClick end)
+                    if ok_sl and type(sim) == "function" then
+                        local ok_c, err_c = pcall(sim, comp)
+                        ok_call = ok_c
+                        detail = ok_c and ("clicked strategic filter: " .. find_id) or ("click error: " .. tostring(err_c))
+                    else
+                        detail = "SimulateLClick unavailable on " .. find_id
+                    end
+                end
+                res.return_value = { find_id = find_id, tooltip = string.gsub(string.sub(tt, 1, 60), "[^%w%s%p]", "?"), tooltip_ok = (want_tt == nil) or (string.lower(tt) == string.lower(want_tt)), state_before = tostring(st_before), visible = vis, shown = shown, hidden_ancestor = hidden_ancestor }
+            end
+        end
+        local click_id = (type(action.click_id) == "string" and action.click_id ~= "") and action.click_id or nil
+        -- tooltip_exact: click the node whose tooltip equals this text (case-insensitive).
+        -- Strategic Map legend options seen in Dawnless Days: "Diplomatic status", "Attitude", "Control".
+        local tooltip_exact = (type(action.tooltip_exact) == "string" and action.tooltip_exact ~= "") and string.lower(action.tooltip_exact) or nil
+        local max_depth = tonumber(action.max_depth) or 18
+        local max_matches = tonumber(action.max_matches) or 300
+        local include_hidden = action.include_hidden == true
+        if find_id then
+            -- handled above
+        elseif action.allow_walk ~= true then
+            -- Live 2026-12-14: walks from a stale UI root (after map/filter changes) visited 1
+            -- node and the bridge poll timer never fired again. Only allowed on explicit opt-in,
+            -- e.g. once right after loading a save.
+            detail = "UI tree walk refused: pass find_id, or allow_walk=true right after load"
+        elseif not root then
+            detail = "ui_root unavailable"
+        else
+            local matches = {}
+            local clicked_id, click_err = nil, nil
+            local visited = 0
+            local function try_click(comp, cid)
+                local ok_sl, sim = pcall(function() return comp.SimulateLClick end)
+                if ok_sl and type(sim) == "function" then
+                    local ok_c, err_c = pcall(sim, comp)
+                    if ok_c then clicked_id = cid else click_err = tostring(err_c) end
+                else
+                    click_err = "SimulateLClick unavailable on " .. tostring(cid)
+                end
+            end
+            local function walk_ui(comp, depth, path)
+                if not comp or depth > max_depth then return end
+                visited = visited + 1
+                local ok_v, vis = safe_ui_call(comp, "Visible")
+                if depth > 0 and not include_hidden and ok_v and vis == false then return end
+                local ok_id, cid = safe_ui_call(comp, "Id")
+                cid = ok_id and tostring(cid or "") or ""
+                local ok_tt, ctt = safe_ui_call(comp, "GetTooltipText")
+                ctt = (ok_tt and type(ctt) == "string") and ctt or ""
+                local ok_tx, ctx = safe_ui_call(comp, "GetStateText")
+                ctx = (ok_tx and type(ctx) == "string") and ctx or ""
+                local here = (path == "" and cid) or (path .. "/" .. cid)
+                local hit
+                if tooltip_exact then
+                    hit = (string.lower(ctt) == tooltip_exact)
+                elseif click_id then
+                    hit = (cid == click_id)
+                else
+                    hit = target_filter == ""
+                        or string.find(string.lower(cid), target_filter, 1, true) ~= nil
+                        or string.find(string.lower(ctt), target_filter, 1, true) ~= nil
+                        or string.find(string.lower(ctx), target_filter, 1, true) ~= nil
+                end
+                if hit and #matches < max_matches then
+                    -- UI text uses the game's codepage, not UTF-8: keep result.json ASCII.
+                    local function ascii(v)
+                        local out = {}
+                        for bi = 1, #v do
+                            local byte = string.byte(v, bi)
+                            out[#out + 1] = (byte >= 32 and byte < 127) and string.char(byte) or "?"
+                        end
+                        return table.concat(out)
+                    end
+                    local ok_st, st = safe_ui_call(comp, "CurrentState")
+                    matches[#matches + 1] = {
+                        id = ascii(cid),
+                        tooltip = ascii(string.sub(ctt, 1, 80)),
+                        text = ascii(string.sub(ctx, 1, 60)),
+                        state = ok_st and ascii(tostring(st)) or nil,
+                        visible = ok_v and vis or nil,
+                        depth = depth,
+                        path = ascii(string.sub(here, -160)),
+                    }
+                end
+                if hit and not clicked_id and action.list_only ~= true then
+                    try_click(comp, cid)
+                end
+                local ok_cc, cnt = safe_ui_call(comp, "ChildCount")
+                local ok_fd, find_fn = pcall(function() return comp.Find end)
+                if ok_cc and type(cnt) == "number" and cnt > 0 and ok_fd and type(find_fn) == "function" then
+                    for ci = 0, math.min(cnt, 200) - 1 do
+                        local ok_ch, cptr = pcall(find_fn, comp, ci)
+                        if ok_ch then
+                            local child = wrap_ui_component(ui_ctor, cptr)
+                            if child then walk_ui(child, depth + 1, here) end
+                        end
+                    end
+                end
+            end
+            local ok_walk, walk_err = pcall(walk_ui, root, 0, "")
+            if not ok_walk then
+                detail = "ui walk error: " .. tostring(walk_err)
+            elseif action.list_only == true then
+                ok_call = true
+                detail = "found " .. tostring(#matches) .. " matching UI nodes (visited " .. tostring(visited) .. ")"
+            elseif clicked_id then
+                ok_call = true
+                detail = "clicked strategic filter: " .. tostring(clicked_id)
+            else
+                detail = "no UI node clicked for filter='" .. target_filter .. "' click_id=" .. tostring(click_id)
+                    .. " (found=" .. tostring(#matches) .. ", visited=" .. tostring(visited)
+                    .. (click_err and (", click_err=" .. click_err) or "") .. ")"
+            end
+            res.return_value = { filter = target_filter, tooltip_exact = tooltip_exact, click_id = click_id, clicked = clicked_id, visited = visited, matches = matches }
         end
 
     elseif action.type == "version" then

@@ -220,6 +220,12 @@ SETTING_HELP: dict[str, str] = {
         "hybrid: the AI runs border/crisis provinces, Attila's own AI runs calm interior ones.\n"
         "council: an Emperor plus several regional governors per turn. Uses MANY more tokens."
     ),
+    "construction": (
+        "Who builds in the LLM factions' cities.\n"
+        "llm (default): the AI chooses buildings, repairs and demolitions.\n"
+        "native: Attila's own AI builds as usual; the LLM skips construction and handles armies, "
+        "recruitment, wars and diplomacy. Smaller prompts, fewer tokens. Works with any Large empires mode."
+    ),
     "auto_battle": "When the AI attacks you: Off = you decide in Attila, autoresolve = fight automatically, retreat = always retreat.",
     "auto_diplomacy": "When an AI faction sends you an offer popup: Off = you decide, accept or decline automatically.",
     "turn_planning": (
@@ -847,7 +853,7 @@ class Launcher:
         self.setup_tab.rowconfigure(1, weight=1)
         for name in (
             "game_root", "save_dir", "save_name", "campaign_folder", "player", "agent",
-            "model", "thinking", "imperial_mode", "auto_battle", "auto_diplomacy", "prompt",
+            "model", "thinking", "imperial_mode", "construction", "auto_battle", "auto_diplomacy", "prompt",
             "emperor_preset", "turn_planning", "strategic_plan_interval", "strategic_thinking", "max_steps",
             "overlay_hotkey", "ollama_num_ctx",
         ):
@@ -1619,6 +1625,7 @@ class Launcher:
 
         rule_fields = (
             ("imperial_mode", "Large empires", profiles.MODES),
+            ("construction", "Construction", config.CONSTRUCTION_MODES),
             ("auto_battle", "Battles vs you", ("Off", "autoresolve", "retreat")),
             ("auto_diplomacy", "Offers to you", ("Off", "accept", "decline")),
             ("turn_planning", "Turn planning", config.TURN_PLANNING_MODES),

@@ -20,9 +20,15 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import config, diplomatic_chat
-from .briefing import build_briefing
+from .briefing import build_briefing, hand_construction_to_native_ai
 from .combat import acknowledged_characters, observe_attacks, reconcile_delayed_attacks
-from .executor import build_state_writer_batches, deal_signature, submit_batches, validate_orders
+from .executor import (
+    NATIVE_CONSTRUCTION_REJECT_REASON,
+    build_state_writer_batches,
+    deal_signature,
+    submit_batches,
+    validate_orders,
+)
 from .movement import MOVEMENT_ACTIONS, move_readback, read_move_positions, recovery_order
 from .faction_lore import get_faction_description, inject_faction_lore
 from .imperial import (
@@ -785,6 +791,7 @@ def speculative_plan_step1(
     game_root: Path | None = None,
     building_shortlist: bool = False,
     directed_movement: bool = False,
+    native_construction: bool = False,
 ) -> dict[str, Any]:
     """Run read-only Step-1 planning in parallel for a queued peer faction on the current turn."""
     personality = _load_personality_text(
@@ -857,6 +864,8 @@ def speculative_plan_step1(
     prompt_briefing = shortlist_buildings(briefing) if building_shortlist else briefing
     if eff_mode == "hybrid":
         prompt_briefing = build_hybrid_briefing(prompt_briefing, terrain_map=terrain_map)
+    if native_construction:
+        prompt_briefing = hand_construction_to_native_ai(prompt_briefing)
     if directed_movement:
         prompt_briefing = {**prompt_briefing, "directed_movement": True,
                            "ongoing_marches": list(current_goals(memory.get("_movement_goals") or {}, briefing).values())}
@@ -866,6 +875,7 @@ def speculative_plan_step1(
         debug_reasons=debug_reasons,
         directed_movement=directed_movement,
         split_tactical=bool(prompt_briefing.get("split_tactical_mode")),
+        native_construction=native_construction,
     )
     fp = compute_turn_invalidation_fingerprint(
         briefing,
@@ -921,7 +931,7 @@ def speculative_plan_step1(
 
 def plan_turn_preparation(
     *, faction_key: str, ai_settings: config.AISettings, prompt_file: Path, memory_file: Path,
-    state: dict, prepared_peer: dict, timeout: float,
+    state: dict, prepared_peer: dict, timeout: float, native_construction: bool = False,
 ) -> dict:
     """Plan from the peer snapshot without publishing any writer command."""
     memory = load_memory(memory_file, faction_key)
@@ -932,7 +942,8 @@ def plan_turn_preparation(
         prepared_briefing=prepared_peer, locked_slots=memory.get("locked_slots"),
         busy_slots=active_busy_slots(memory, turn), include_leader_profile=False,
     )
-    prompt = build_preparation_prompt(prompt_file.read_text(encoding="utf-8"), memory, briefing)
+    prompt = build_preparation_prompt(prompt_file.read_text(encoding="utf-8"), memory, briefing,
+                                      native_construction=native_construction)
     started = time.monotonic()
     with TurnSession(**asdict(ai_settings), timeout=timeout, steps_budget=1) as session:
         plan = session.plan_prompt(prompt)["plan"]
@@ -2343,6 +2354,7 @@ def _assess_step_and_build_delta(
         and "already " not in str(r.get("reason") or "").lower()
         and "can_trade=false" not in str(r.get("reason") or "").lower()
         and "trade_route_limit_reached" not in str(r.get("reason") or "").lower()
+        and r.get("reason") != NATIVE_CONSTRUCTION_REJECT_REASON
     ]
     if non_dup_rejected:
         triggers.append("validation_rejected")
@@ -2680,8 +2692,13 @@ def run_faction_turn(
     after_early_diplomacy_fn: Callable[[list[dict[str, Any]]], str | None] | None = None,
     watched_factions: set[str] | None = None,
     directed_movement: bool = False,
+    native_construction: bool = False,
 ) -> dict[str, Any]:
-    """Run one strategic turn (with bounded intra-turn follow-up steps in one session)."""
+    """Run one strategic turn (with bounded intra-turn follow-up steps in one session).
+
+    `native_construction`: Attila's own AI keeps building; the model sees no construction choices and
+    its construct/repair/dismantle orders are refused.
+    """
     timing = timing or TurnTiming()
     if not execute or no_ai:
         audit = None
@@ -2802,7 +2819,7 @@ def run_faction_turn(
                         agent=strat_ai.agent,
                         personality_prompt=personality,
                         memory=memory,
-                        briefing=briefing,
+                        briefing=hand_construction_to_native_ai(briefing) if native_construction else briefing,
                         model=strat_ai.model,
                         thinking=strat_ai.thinking,
                         timeout=max(float(timeout), config.STRATEGIC_TIMEOUT_S),
@@ -2876,6 +2893,8 @@ def run_faction_turn(
             view = current
         if imperial_mode == "hybrid":
             view = build_hybrid_briefing(view, terrain_map=terrain_map)
+        if native_construction:
+            view = hand_construction_to_native_ai(view)
         if directed_movement:
             view = {**view, "directed_movement": True, "ongoing_marches": list(movement_goals.values())}
         return view
@@ -3054,6 +3073,7 @@ def run_faction_turn(
             debug_reasons=debug_reasons,
             directed_movement=directed_movement,
             split_tactical=(turn_preparation is not None),
+            native_construction=native_construction,
         )
     )
 
@@ -3427,6 +3447,7 @@ def run_faction_turn(
                 step_valid, step_rejected = validate_orders(
                     raw_orders, current_briefing, terrain_map=terrain_map, recruits_already_queued=recruits_already_queued,
                     directed_goal_cqis=set(proposed_goals) if proposed_goals else None,
+                    native_construction=native_construction,
                 )
                 if directed_movement:
                     for order in step_valid:
@@ -4025,6 +4046,7 @@ def run_faction_turn(
         "valid_orders": valid_orders,
         "rejected_orders": rejected_orders,
         "build_retry_attempted": build_retry_attempted,
+        "construction": "native" if native_construction else "llm",
         "steps_executed": steps_executed,
         "step_limit_reached": execute and steps_executed >= step_limit,
         "followup_triggers_at_limit": remaining_triggers,
@@ -4066,6 +4088,12 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="Override mega-empire scaling mode (default uses config.IMPERIAL_MODE).",
     )
+    parser.add_argument(
+        "--construction",
+        choices=config.CONSTRUCTION_MODES,
+        default=config.CONSTRUCTION_MODE,
+        help="Who builds in the faction's cities: llm (default) or native (Attila's own AI; the LLM skips construction).",
+    )
     parser.add_argument("--strategic-review", dest="strategic_review", action="store_true", help="Force a higher-thinking grand strategy review on this turn.")
     parser.add_argument("--no-strategic-review", dest="strategic_review", action="store_false", help="Skip the higher-thinking grand strategy review on this turn.")
     parser.set_defaults(strategic_review=None)
@@ -4090,6 +4118,7 @@ def main(argv: list[str] | None = None) -> int:
             debug_reasons=args.debug_reasons,
             strategic_review=args.strategic_review,
             imperial_mode=args.imperial_mode,
+            native_construction=args.construction == "native",
         )
     except Exception as exc:  # noqa: BLE001
         print(f"Error: {exc}", file=sys.stderr)

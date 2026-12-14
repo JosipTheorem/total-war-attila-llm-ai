@@ -160,6 +160,7 @@ class Profile:
     borderless_attila: bool = True
     memory_limits: dict[str, int] = field(default_factory=default_memory_limits)
     ollama_num_ctx: int = config.OLLAMA_NUM_CTX
+    construction: str = config.CONSTRUCTION_MODE
 
     def folder(self, base: Path = DATA_DIR) -> Path:
         return base / "sessions" / self.name
@@ -230,6 +231,7 @@ def builtin_profile(preset: str = "mk1212") -> dict[str, Any]:
         "ai": asdict(config.AISettings(config.AGENT, config.MODEL, config.THINKING)),
         "factions": {key: asdict(ai) for key, ai in (OPTION1_AI if mk else config.FACTION_AI).items()},
         "imperial_mode": "auto" if mk else config.IMPERIAL_MODE,
+        "construction": config.CONSTRUCTION_MODE,
         "interactive": True,
         "auto_battle": None,
         "auto_diplomacy": None,
@@ -340,6 +342,8 @@ def resolve_profile(raw: dict[str, Any]) -> Profile:
         _bool(values.get("borderless_attila", True), "Auto borderless fullscreen"),
         _memory_limits(values.get("memory_limits")),
         _ollama_num_ctx(values.get("ollama_num_ctx", config.OLLAMA_NUM_CTX)),
+        construction=_choice(values.get("construction", config.CONSTRUCTION_MODE), "Construction",
+                             config.CONSTRUCTION_MODES),
     )
 
 

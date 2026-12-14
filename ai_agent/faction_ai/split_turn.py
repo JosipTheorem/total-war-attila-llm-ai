@@ -21,7 +21,7 @@ def matches_held_turn(snapshot: dict, faction_key: str, turn: int) -> bool:
     )
 
 
-def build_preparation_prompt(personality: str, memory: dict, briefing: dict) -> str:
+def build_preparation_prompt(personality: str, memory: dict, briefing: dict, *, native_construction: bool = False) -> str:
     own = briefing["our_faction"]
     strategy = memory.get("strategic_plan") or {}
     context = {
@@ -33,21 +33,34 @@ def build_preparation_prompt(personality: str, memory: dict, briefing: dict) -> 
             {k: f[k] for k in ("key", "relation", "attitude", "attitude_tier", "distance", "treaties_with_us", "can_trade") if k in f}
             for f in briefing.get("notable_factions", [])
         ],
-        "regions": [
+    }
+    if not native_construction:
+        context["regions"] = [
             {k: r[k] for k in ("key", "name", "threatened", "under_siege", "public_order", "sanitation",
                               "repair_options", "build_options") if k in r}
             for r in shortlist_buildings(briefing)["our_faction"]["regions"]
-        ],
-    }
-    return (
-        f"{personality}\n\nPrepare routine diplomacy and building recommendations for the next held faction turn. "
-        "Use only the supplied keys. The live commander handles war, peace, recruitment, repairs, demolition, and army orders, "
-        "and will only see the building options you recommend here. "
+        ]
+    common = (
         "Prefer a few useful offers and leave upcoming war targets alone. "
         "Propose trade_agreement only for neighbors marked can_trade: true; otherwise focus on non_aggression_pact or mutual military_access. "
         "Military access is mutual; offer it only where both sides crossing borders is useful. "
         "Free single-term trade, non-aggression and mutual access offers are sent automatically at turn start after live checks. "
-        "Recommend up to five concrete building options across regions and leave final spending to the live commander. "
+    )
+    if native_construction:
+        return (
+            f"{personality}\n\nPrepare routine diplomacy for the next held faction turn. "
+            "Use only the supplied keys. The live commander handles war, peace, recruitment and army orders; "
+            "Attila's own AI handles construction. "
+            + common
+            + 'Return only JSON: {"orders":[{"type":"propose_deal","target_faction_key":"...","actions":["non_aggression_pact"],"offer_gold":0,"demand_gold":0}]}.\n'
+            + json.dumps(context, ensure_ascii=False, separators=(",", ":"))
+        )
+    return (
+        f"{personality}\n\nPrepare routine diplomacy and building recommendations for the next held faction turn. "
+        "Use only the supplied keys. The live commander handles war, peace, recruitment, repairs, demolition, and army orders, "
+        "and will only see the building options you recommend here. "
+        + common
+        + "Recommend up to five concrete building options across regions and leave final spending to the live commander. "
         'Return only JSON: {"orders":[{"type":"propose_deal","target_faction_key":"...","actions":["non_aggression_pact"],"offer_gold":0,"demand_gold":0}],'
         '"building_recommendations":[{"region_key":"...","slot_index":0,"building_key":"...","reason":"..."}]}.\n'
         + json.dumps(context, ensure_ascii=False, separators=(",", ":"))

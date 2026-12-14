@@ -231,6 +231,13 @@ IMPERIAL_MODE_BY_FACTION: dict[str, str] = {}
 # Optional Emperor AI override for Council mode (supports faction_key or "*" for all Council factions).
 IMPERIAL_COUNCIL_EMPEROR_AI: dict[str, "AISettings"] = {}
 
+# Who builds in LLM-controlled cities (independent of IMPERIAL_MODE):
+#   "llm"    -> the LLM chooses construction, repairs and demolition (default).
+#   "native" -> the LLM never sees build/repair options and its building orders are refused; Attila's own AI
+#               keeps building at the start of the faction's turn, as it already does before the LLM hold.
+CONSTRUCTION_MODES = ("llm", "native")
+CONSTRUCTION_MODE: str = "llm"
+
 
 def ai_for_faction(faction_key: str, defaults: AISettings) -> AISettings:
     settings = FACTION_AI.get(faction_key, defaults)

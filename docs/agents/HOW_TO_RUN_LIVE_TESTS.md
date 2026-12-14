@@ -126,6 +126,7 @@ Useful options (run `--help` for all):
 | `--native` | Same procedure, but Attila's own AI plays every faction; `--factions` are then only tracked in snapshots. Use it as the baseline when comparing native vs. LLM. |
 | `--agent / --model / --thinking` | AI app and model for all LLM factions (`agy`, `codex`, `claude`, `ollama`). |
 | `--imperial-mode auto\|full\|hybrid\|council` | Large-empire mode. `council` runs several model calls per faction turn (Emperor + governors) and uses far more tokens; only use it when asked. |
+| `--construction llm\|native` | Who builds in LLM factions' cities. `native`: Attila's own AI builds; the LLM gets no build/repair options and its city orders are refused. Default `llm`. |
 | `--max-steps 1-3`, `--pre-plan`, `--no-directed-movement` | Re-plans per turn, speculative pre-planning (off by default), multi-turn movement goals (on by default, like the app). |
 | `--base-save / --player-faction / --factions / --used-mods` | Your own save, its human (observer) faction, the factions to play or track, and the mod list to apply (`keep`, `empty` or a file). |
 | `--export-final-save NAME.save` | Copies the latest checkpoint into Attila's save folder so the user can open it; never overwrites an existing save. |

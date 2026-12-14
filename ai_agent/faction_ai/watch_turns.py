@@ -1695,6 +1695,7 @@ def watch_turns(
     parallel_fanout: bool = True,
     turn_planning: str = "current",
     directed_movement: bool = False,
+    native_construction: bool = False,
     check_running: bool = True,
     command_path: Path = sw_write.DEFAULT_COMMAND_PATH,
     result_path: Path = sw_write.DEFAULT_RESULT_PATH,
@@ -1801,6 +1802,7 @@ def watch_turns(
             "max_turns": target_turns,
             "max_steps": max_steps,
             "lock_native_diplomacy": lock_native_diplomacy,
+            "construction": "native" if native_construction else "llm",
             "auto_diplomacy": auto_diplomacy,
             "auto_battle": auto_battle,
             "interactive": interactive,
@@ -1831,7 +1833,8 @@ def watch_turns(
     _log(
         f"Connected to Attila (turn={next_min_turn}, is_player_turn={snap_init.get('is_player_turn')}, "
         f"factions={roster}, "
-        f"lock_native_diplomacy={lock_native_diplomacy})."
+        f"lock_native_diplomacy={lock_native_diplomacy}, "
+        f"construction={'native' if native_construction else 'llm'})."
     )
 
     hook_active = False
@@ -1926,6 +1929,7 @@ def watch_turns(
                 debug_reasons=debug_reasons,
                 directed_movement=directed_movement,
                 split_tactical=split_tactical,
+                native_construction=native_construction,
             )
         except Exception:  # noqa: BLE001
             sys_prompt = None
@@ -2898,7 +2902,7 @@ def watch_turns(
                                     fut = spec_pool.submit(
                                         _rt_mod.plan_turn_preparation, faction_key=pkey, ai_settings=ai_settings[pkey],
                                         prompt_file=p_prompt, memory_file=p_mem, state=spec_base_state, prepared_peer=p_prep,
-                                        timeout=min(timeout, 30.0),
+                                        timeout=min(timeout, 30.0), native_construction=native_construction,
                                     )
                                     spec_futures[pkey] = (held_turn_num, fut, ep_snap)
                                     if prewarm_pool.active_count() < MAX_EARLY_PREWARM_FACTIONS:
@@ -2931,6 +2935,7 @@ def watch_turns(
                                     game_root=game_root,
                                     building_shortlist=turn_planning == "building_shortlist",
                                     directed_movement=directed_movement,
+                                    native_construction=native_construction,
                                 )
                                 spec_futures[pkey] = (held_turn_num, fut, ep_snap)
                                 launched_peers.append(pkey)
@@ -2987,6 +2992,7 @@ def watch_turns(
                     turn_kwargs["timing"] = timing
                     turn_kwargs["building_shortlist"] = turn_planning != "current"
                     turn_kwargs["directed_movement"] = directed_movement
+                    turn_kwargs["native_construction"] = native_construction
                     if on_audit_fn is not None:
                         turn_kwargs["audit"] = audit_turn
                     if prepared_data is not None:
@@ -3132,6 +3138,9 @@ def watch_turns(
                                             if turn_planning == "building_shortlist"
                                             else fp_briefing
                                         )
+                                        if native_construction:
+                                            replan_spec = _rt_mod.hand_construction_to_native_ai(replan_spec)
+                                            replan_live = _rt_mod.hand_construction_to_native_ai(replan_live)
                                         replan_prompt, major_reset = _rt_mod.build_invalidation_replan_prompt(
                                             replan_spec,
                                             replan_live,
@@ -3651,6 +3660,7 @@ def watch_turns(
                         "turn": turn_res.get("turn"),
                         "faction_key": faction_key,
                         "imperial_mode": turn_res.get("imperial_mode"),
+                        "construction": turn_res.get("construction"),
                         **asdict(faction_ai),
                         "thought_summary": turn_res.get("thought_summary"),
                         "valid_orders": valid_orders,
@@ -3729,6 +3739,8 @@ def watch_turns(
                                 )
                                 mem_snap = json.loads(json.dumps(upd_mem))
                                 brief_snap = ctx["briefing"]
+                                if native_construction and isinstance(brief_snap, dict):
+                                    brief_snap = _rt_mod.hand_construction_to_native_ai(brief_snap)
                                 state_snap = ctx.get("state")
                                 tmap_snap = ctx.get("terrain_map")
                                 pers_txt = _rt_mod._load_personality_text(
@@ -4080,6 +4092,12 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="Override mega-empire scaling mode (default uses config.IMPERIAL_MODE).",
     )
+    parser.add_argument(
+        "--construction",
+        choices=config.CONSTRUCTION_MODES,
+        default=config.CONSTRUCTION_MODE,
+        help="Who builds in LLM factions' cities: llm (default) or native (Attila's own AI; the LLM skips construction).",
+    )
     parser.add_argument("--timeout", type=float, default=config.TIMEOUT_S, help="AI CLI timeout in seconds.")
     parser.add_argument("--poll-interval", type=float, default=0.5, help="Seconds between turn-trigger polls.")
     parser.add_argument("--post-execute-wait", type=float, default=2.0, help="Seconds to let async army/diplomacy orders settle before releasing.")
@@ -4144,6 +4162,7 @@ def main(argv: list[str] | None = None) -> int:
             interactive=args.interactive,
             debug_reasons=args.debug_reasons,
             imperial_mode=args.imperial_mode,
+            native_construction=args.construction == "native",
             check_running=not args.no_process_check,
         )
     except Exception as exc:  # noqa: BLE001

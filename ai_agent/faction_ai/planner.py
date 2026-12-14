@@ -483,6 +483,31 @@ def has_redevelop_military_hint(briefing: dict[str, Any]) -> bool:
     return isinstance(our.get("redevelop_for_military_hint"), dict) and bool(our.get("redevelop_for_military_hint"))
 
 
+NATIVE_CONSTRUCTION_RULE = (
+    "- Economy & construction: Attila's own AI builds, repairs and demolishes in your cities this campaign. "
+    "Do not issue `construct_building`, `repair_building` or `dismantle_building`; they are refused. Spend on "
+    "recruitment, armies and diplomacy, watching `treasury` and `net_income` (`income` - `expenses`), and keep "
+    "a sensible reserve so the native AI can keep building. Omitted booleans mean false."
+)
+
+
+def _rebellion_rule_text(native_construction: bool = False) -> str:
+    fix = "garrisoning" if native_construction else "public-order builds/repairs or garrisoning"
+    return (
+        "- Unstable / threatened cities (`rebellion_risk`/`rebel_army_present`/`threatened`): stabilize "
+        f"`rebellion_risk` via {fix}, defeat `rebel_army_present`, and weigh "
+        "`threatened` border cities (enemy force nearby) when positioning armies or `raise_army`."
+    )
+
+
+def _large_treasury_rule_text(native_construction: bool = False) -> str:
+    spend_on = "recruitment or armies" if native_construction else "`build_options`, recruitment, or armies"
+    return (
+        "- Large treasury warning (`treasury >= 15,000`): you have a very large cash reserve — make sure to actively "
+        f"spend it this turn on {spend_on} rather than letting gold sit idle!"
+    )
+
+
 def _order_schema_text(
     *,
     debug_reasons: bool = False,
@@ -499,8 +524,11 @@ def _order_schema_text(
     include_homeless_crisis: bool = False,
     include_redevelop_military: bool = False,
     split_tactical: bool = False,
+    native_construction: bool = False,
 ) -> str:
     r_sfx = ', "reason": "why"' if debug_reasons else ""
+    if native_construction:
+        include_repair = include_redevelop_military = False
     examples = [
         f'{{"type":"move_army","cqi":38,"x":138,"y":615{r_sfx}}}',
         f'{{"type":"enter_settlement","cqi":38,"target_region_key":"r"{r_sfx}}}',
@@ -518,17 +546,15 @@ def _order_schema_text(
     ]
     if include_disband_army:
         examples.append(f'{{"type":"disband_army","cqi":38{r_sfx}}}')
-    examples.extend(
-        [
-            f'{{"type":"hold","cqi":38{r_sfx}}}',
-            f'{{"type":"construct_building","region_key":"r","slot_index":2,"building_key":"b"{r_sfx}}}',
-        ]
-    )
+    examples.append(f'{{"type":"hold","cqi":38{r_sfx}}}')
+    if not native_construction:
+        examples.append(f'{{"type":"construct_building","region_key":"r","slot_index":2,"building_key":"b"{r_sfx}}}')
     if include_repair:
         examples.append(f'{{"type":"repair_building","region_key":"r","slot_index":2{r_sfx}}}')
+    if not native_construction:
+        examples.append(f'{{"type":"dismantle_building","region_key":"r","slot_index":2{r_sfx}}}')
     examples.extend(
         [
-            f'{{"type":"dismantle_building","region_key":"r","slot_index":2{r_sfx}}}',
             f'{{"type":"declare_war","target_faction_key":"f"{r_sfx}}}',
             f'{{"type":"offer_peace","target_faction_key":"f"{r_sfx}}}',
         ]
@@ -550,7 +576,7 @@ def _order_schema_text(
         else ""
     )
     rebellion_rule = (
-        "\n- Unstable / threatened cities (`rebellion_risk`/`rebel_army_present`/`threatened`): stabilize `rebellion_risk` via public-order builds/repairs or garrisoning, defeat `rebel_army_present`, and weigh `threatened` border cities (enemy force nearby) when positioning armies or `raise_army`."
+        "\n" + _rebellion_rule_text(native_construction)
         if include_rebellion
         else ""
     )
@@ -570,7 +596,7 @@ def _order_schema_text(
         else ""
     )
     large_treasury_rule = (
-        "\n- Large treasury warning (`treasury >= 15,000`): you have a very large cash reserve — make sure to actively spend it this turn on `build_options`, recruitment, or armies rather than letting gold sit idle!"
+        "\n" + _large_treasury_rule_text(native_construction)
         if include_large_treasury
         else ""
     )
@@ -601,7 +627,9 @@ def _order_schema_text(
         else ""
     )
     economy_rule = (
-        f"- Economy & construction (split turn): omitted booleans mean false; `build_options` lists ONLY pre-turn recommended builds still valid this turn — pick from them if treasury allows, or use `repair_building`/`dismantle_building` as needed while watching `treasury` and `net_income`.{homeless_clause}"
+        f"{NATIVE_CONSTRUCTION_RULE}{homeless_clause}"
+        if native_construction
+        else f"- Economy & construction (split turn): omitted booleans mean false; `build_options` lists ONLY pre-turn recommended builds still valid this turn — pick from them if treasury allows, or use `repair_building`/`dismantle_building` as needed while watching `treasury` and `net_income`.{homeless_clause}"
         if split_tactical
         else f"- Economy & spending: omitted booleans mean false; `build_options` lists valid affordable builds (prefer `upgrade` over empty `new_building`). Try to invest your available `treasury` purposefully each turn on buildings and armies instead of leaving gold idle, while staying within `treasury` and watching `net_income` (`income` - `expenses`).{homeless_clause}"
     )
@@ -650,6 +678,8 @@ def _prepare_memory_for_turn_prompt(memory: dict[str, Any], briefing: dict[str, 
     checked = dict(memory)
     revalidate_strategic_memory(checked, briefing, turn=int(briefing.get("turn") or 0))
     mem_out = memory_for_prompt(checked)
+    if briefing.get("native_construction"):
+        mem_out.pop("locked_slots", None)
     sp = mem_out.get("strategic_plan")
     our_armies = (briefing.get("our_faction") or {}).get("armies")
     if isinstance(sp, dict) and isinstance(sp.get("army_directives"), list) and isinstance(our_armies, list):
@@ -750,8 +780,9 @@ def _situational_turn_rules(
 ) -> list[str]:
     """Return ONLY the dynamic per-turn rules currently active for `briefing` (keeps system prompt static)."""
     r_sfx = ', "reason": "why"' if debug_reasons else ""
+    native_construction = bool(briefing.get("native_construction"))
     lines: list[str] = []
-    if has_damaged_buildings(briefing):
+    if has_damaged_buildings(briefing) and not native_construction:
         lines.append(
             f'- Damaged buildings (`repair_options`): use `{{"type":"repair_building","region_key":"r","slot_index":2{r_sfx}}}` '
             "on exact `(region_key, slot_index)` when treasury allows and not under siege."
@@ -778,11 +809,7 @@ def _situational_turn_rules(
             f"cross rivers/seas via `B` or embark `~`, use `F` to conceal/ambush.{winter_note}"
         )
     if has_unstable_or_threatened_regions(briefing):
-        lines.append(
-            "- Unstable / threatened cities (`rebellion_risk`/`rebel_army_present`/`threatened`): stabilize "
-            "`rebellion_risk` via public-order builds/repairs or garrisoning, defeat `rebel_army_present`, and weigh "
-            "`threatened` border cities (enemy force nearby) when positioning armies or `raise_army`."
-        )
+        lines.append(_rebellion_rule_text(native_construction))
     if has_attrition_or_replenish_cues(briefing):
         lines.append(
             "- Attrition & replenishment (`winter_attrition_risk`/`needs_replenishment` <50%): winter cold zones and "
@@ -799,11 +826,8 @@ def _situational_turn_rules(
             "treasury on idle armies — pause non-essential recruitment and consolidate or trim idle forces until `net_income` recovers."
         )
     if has_large_treasury_warning(briefing):
-        lines.append(
-            "- Large treasury warning (`treasury >= 15,000`): you have a very large cash reserve — make sure to actively "
-            "spend it this turn on `build_options`, recruitment, or armies rather than letting gold sit idle!"
-        )
-    if has_redevelop_military_hint(briefing):
+        lines.append(_large_treasury_rule_text(native_construction))
+    if has_redevelop_military_hint(briefing) and not native_construction:
         lines.append(
             "- Full-slot military deadlock (`redevelop_for_military_hint`): all secondary building slots are full with "
             "0 unit recruitment available — issue `dismantle_building` on the suggested `(region_key, slot_index)` "
@@ -832,6 +856,7 @@ def build_turn_system_prompt(
     debug_reasons: bool | None = None,
     directed_movement: bool = False,
     split_tactical: bool = False,
+    native_construction: bool = False,
 ) -> str:
     """Build the strictly static cross-turn system prompt (role + personality + core engine rules).
 
@@ -840,8 +865,9 @@ def build_turn_system_prompt(
     """
     use_debug = config.DEBUG_ORDER_REASONS if debug_reasons is None else bool(debug_reasons)
     rules_text = (
-        _order_schema_text(debug_reasons=use_debug, split_tactical=split_tactical)
-        if (use_debug or split_tactical)
+        _order_schema_text(debug_reasons=use_debug, split_tactical=split_tactical,
+                           native_construction=native_construction)
+        if (use_debug or split_tactical or native_construction)
         else RESPONSE_FORMAT_INSTRUCTIONS
     )
     if directed_movement:
@@ -915,6 +941,7 @@ def build_turn_messages(
         debug_reasons=debug_reasons,
         directed_movement=bool(briefing.get("directed_movement")),
         split_tactical=bool(briefing.get("split_tactical_mode")),
+        native_construction=bool(briefing.get("native_construction")),
     )
     user_prompt = build_turn_user_prompt(
         memory,
@@ -948,8 +975,10 @@ def build_turn_prompt(
     include_homeless_crisis = has_homeless_survival_crisis(briefing)
     include_redevelop_military = has_redevelop_military_hint(briefing)
     is_split_tactical = bool(briefing.get("split_tactical_mode"))
+    native_construction = bool(briefing.get("native_construction"))
     if (
         use_debug
+        or native_construction
         or include_repair
         or include_terrain
         or include_rebellion
@@ -978,6 +1007,7 @@ def build_turn_prompt(
             include_homeless_crisis=include_homeless_crisis,
             include_redevelop_military=include_redevelop_military,
             split_tactical=is_split_tactical,
+            native_construction=native_construction,
         )
     else:
         rules_text = RESPONSE_FORMAT_INSTRUCTIONS

@@ -1504,6 +1504,30 @@ def _building_diversity_group(building_key: str, chain: str = "", slot_index: in
     return f"slot{slot_index}:{bk}"
 
 
+def hand_construction_to_native_ai(briefing: dict[str, Any]) -> dict[str, Any]:
+    """Return a prompt copy without construction choices, for factions whose buildings Attila's AI manages.
+
+    Existing `slots` stay (what a city already has still matters for recruitment and defence); build and
+    repair options, the demolition hint and Hybrid's interior build suggestions are removed.
+    """
+    own = briefing.get("our_faction")
+    if not isinstance(own, dict):
+        return {**briefing, "native_construction": True}
+    our = {k: v for k, v in own.items() if k != "redevelop_for_military_hint"}
+    if isinstance(our.get("regions"), list):
+        our["regions"] = [
+            {k: v for k, v in reg.items() if k not in ("build_options", "repair_options")}
+            if isinstance(reg, dict) else reg
+            for reg in our["regions"]
+        ]
+    if isinstance(our.get("interior_summary"), dict):
+        our["interior_summary"] = {
+            k: v for k, v in our["interior_summary"].items()
+            if k not in ("top_interior_upgrades", "native_ai_handles_routine_builds")
+        }
+    return {**briefing, "our_faction": our, "native_construction": True}
+
+
 def rank_and_diversify_build_options(
     reg: dict[str, Any],
     options: list[dict[str, Any]],

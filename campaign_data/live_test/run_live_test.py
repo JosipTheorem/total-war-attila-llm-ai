@@ -124,6 +124,7 @@ class Plan:
     native: bool = False
     imperial_mode: str | None = None
     directed_movement: bool = True
+    construction: str = config.CONSTRUCTION_MODE
     export_final_save: str | None = None
     problems: list[str] = field(default_factory=list)
 
@@ -166,6 +167,7 @@ def build_plan(args: argparse.Namespace, *, save_dir: Path | None = None, game_r
         max_steps=args.max_steps, pre_plan=args.pre_plan, timeout=args.timeout,
         end_turn_timeout=args.end_turn_timeout, native=args.native, imperial_mode=args.imperial_mode,
         directed_movement=not args.no_directed_movement, export_final_save=args.export_final_save,
+        construction=args.construction,
     )
     if not label or label in (".", "..") or Path(label).name != label or ":" in label:
         plan.problems.append("--label must be a plain folder name")
@@ -204,7 +206,8 @@ def _describe(plan: Plan) -> str:
         ("AI=none (native baseline)" if plan.native else
          f"AI={plan.ai.agent} / {plan.ai.model or 'CLI default'} / {plan.ai.thinking or 'CLI default'} "
          f"| re-plans per turn={plan.max_steps} | pre-plan={plan.pre_plan} "
-         f"| imperial mode={plan.imperial_mode or config.IMPERIAL_MODE} | movement goals={plan.directed_movement}"),
+         f"| imperial mode={plan.imperial_mode or config.IMPERIAL_MODE} | movement goals={plan.directed_movement} "
+         f"| construction={plan.construction}"),
         f"export final save={plan.export_final_save or 'no'}",
         f"personality={plan.prompt_file.name} | used_mods={plan.used_mods}",
         f"output={plan.run_dir}",
@@ -505,7 +508,8 @@ def run(plan: Plan, *, kill_running: bool) -> int:
             row = {
                 "ts": now, "watch_id": watch_id, "turn": report.get("turn"), "faction_key": fk,
                 "agent": report.get("agent"), "model": report.get("model"), "thinking": report.get("thinking"),
-                "imperial_mode": report.get("imperial_mode"), "held_seconds": report.get("held_seconds"),
+                "imperial_mode": report.get("imperial_mode"), "construction": report.get("construction"),
+                "held_seconds": report.get("held_seconds"),
                 "steps_executed": report.get("steps_executed"), "thought_summary": report.get("thought_summary"),
                 "valid_orders": report.get("valid_orders"), "rejected_orders": report.get("rejected_orders"),
                 "state_writer_acks_summary": acks, "followup_triggers": report.get("followup_triggers"),
@@ -534,6 +538,7 @@ def run(plan: Plan, *, kill_running: bool) -> int:
                     auto_diplomacy="decline", auto_battle="autoresolve", continue_on_error=True,
                     timeout=plan.timeout, parallel_fanout=plan.pre_plan, turn_planning="current",
                     imperial_mode=plan.imperial_mode, directed_movement=plan.directed_movement,
+                    native_construction=plan.construction == "native",
                     include_faction_lore=config.INCLUDE_FACTION_LORE,
                     on_turn_fn=on_turn, on_event_fn=on_event, on_audit_fn=on_audit, stop_event=watcher_stop,
                 )
@@ -629,7 +634,7 @@ def run(plan: Plan, *, kill_running: bool) -> int:
         summary = {
             "label": label, "world": plan.world, "watch_id": watch_id, "native": plan.native,
             "imperial_mode": plan.imperial_mode, "directed_movement": plan.directed_movement,
-            "exported_save": exported,
+            "construction": plan.construction, "exported_save": exported,
             "ai": {"agent": plan.ai.agent, "model": plan.ai.model, "thinking": plan.ai.thinking},
             "factions": list(plan.factions), "start_turn": start_turn, "end_turn": current_turn,
             "end_turns_completed": sum(1 for e in end_turn_timings if e["status"] == "completed"),
@@ -684,6 +689,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                    help="Baseline: Attila's own AI plays everything (no LLM); --factions are only tracked in snapshots.")
     p.add_argument("--imperial-mode", choices=("auto", "full", "hybrid", "council"),
                    help=f"Large-empire mode for LLM factions (default: config, {config.IMPERIAL_MODE}).")
+    p.add_argument("--construction", choices=config.CONSTRUCTION_MODES, default=config.CONSTRUCTION_MODE,
+                   help="Who builds in LLM factions' cities: llm (default) or native (Attila's own AI).")
     p.add_argument("--no-directed-movement", action="store_true",
                    help="Turn off multi-turn army movement goals (on by default, like the app).")
     p.add_argument("--export-final-save", metavar="NAME.save",

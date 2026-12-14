@@ -1,3 +1,6 @@
 get_cm().game_interface:show_shroud(false)
 
 
+local cm=get_cm() local w=cm:model():world() local fl=w:faction_list() for i=0,fl:num_items()-1 do if fl:item_at(i):is_human() then ME=fl:item_at(i):name() end end
+
+local gi=get_cm().game_interface local rl=get_cm():model():world():region_manager():region_list() for i=0,rl:num_items()-1 do pcall(gi.make_region_seen_in_shroud,gi,ME,rl:item_at(i):name()) end gi:show_shroud(false)

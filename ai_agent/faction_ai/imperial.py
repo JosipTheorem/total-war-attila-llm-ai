@@ -614,6 +614,8 @@ def build_governor_briefing(
         gov_brief["is_winter"] = True
     if briefing.get("climate_phase_index") is not None:
         gov_brief["climate_phase_index"] = briefing.get("climate_phase_index")
+    if briefing.get("native_construction"):
+        gov_brief["native_construction"] = True
     if briefing.get("directed_movement"):
         gov_brief["directed_movement"] = True
         gov_brief["ongoing_marches"] = [
@@ -700,6 +702,13 @@ def build_governor_prompt(
     theater_name = gov_our.get("theater") or "Theater"
     budget = gov_our.get("treasury", 0)
     include_repair = has_damaged_buildings(gov_briefing)
+    native_construction = bool(gov_briefing.get("native_construction"))
+    spend_on = (
+        "stabilize public order by garrisoning, consolidate/recruit armies to `16–20` units; Attila's own AI builds and repairs here"
+        if native_construction
+        else "stabilize public order/sanitation, build economy/military upgrades, repair damaged structures, "
+        "consolidate/recruit armies to `16–20` units"
+    )
     include_terrain = bool(str(gov_briefing.get("ascii_map") or "").strip())
     include_winter_map = include_terrain and ("!=attrition land" in str(gov_briefing.get("ascii_map") or ""))
     include_rebellion = has_unstable_or_threatened_regions(gov_briefing)
@@ -726,6 +735,7 @@ def build_governor_prompt(
         include_disband_army=include_disband_army,
         include_homeless_crisis=include_homeless_crisis,
         include_redevelop_military=include_redevelop_military,
+        native_construction=native_construction,
     )
     if gov_briefing.get("directed_movement"):
         rules += "\n" + DIRECTED_MOVEMENT_RULES
@@ -748,8 +758,8 @@ def build_governor_prompt(
         *(["", ruler_block] if ruler_block else []),
         "",
         f"ROLE: You are the Regional Governor of **{theater_name}** (budget: {budget} gold). "
-        "Manage ONLY the regions and armies in your theater: spend budget purposefully (stabilize public order/sanitation, build economy/military upgrades, repair damaged structures, "
-        f"consolidate/recruit armies to `16–20` units), {intruder_clause}and coordinate nearby stacks within `<= 5–6` tiles before attacking stronger foes. "
+        f"Manage ONLY the regions and armies in your theater: spend budget purposefully ({spend_on}), "
+        f"{intruder_clause}and coordinate nearby stacks within `<= 5–6` tiles before attacking stronger foes. "
         "Do NOT issue diplomacy orders (`declare_war`/`offer_peace`/`propose_deal`/`break_treaty`) — the Emperor handles diplomacy.",
         'Add `"theater_report": "1-2 short sentences on local threats, public order, and whether reinforcements/peace are needed"` to your JSON output.',
         "",
@@ -882,6 +892,7 @@ def build_emperor_prompt(
         include_disband_army=has_disbandable_shell_army(briefing),
         include_homeless_crisis=has_homeless_survival_crisis(briefing),
         include_redevelop_military=has_redevelop_military_hint(briefing),
+        native_construction=bool(briefing.get("native_construction")),
     )
     if briefing.get("directed_movement"):
         emp_rules += "\n" + DIRECTED_MOVEMENT_RULES
@@ -895,7 +906,7 @@ def build_emperor_prompt(
         personality_prompt.strip(),
         *(["", ruler_block] if ruler_block else []),
         "",
-        f"ROLE: You are the **EMPEROR / HIGH COMMAND** (imperial reserve budget: {emperor_budget} gold; total empire treasury: {total_treasury} gold). Your Regional Governors have already planned local builds, repairs, and local battles (shown in `governor_reports`).",
+        f"ROLE: You are the **EMPEROR / HIGH COMMAND** (imperial reserve budget: {emperor_budget} gold; total empire treasury: {total_treasury} gold). Your Regional Governors have already planned " + ("local recruitment and battles; Attila's own AI handles construction" if briefing.get("native_construction") else "local builds, repairs, and local battles") + " (shown in `governor_reports`).",
         "Your job:",
         "1. Handle ALL grand **diplomacy** (`propose_deal`, `offer_peace`, `declare_war`, `break_treaty`) — secure trade agreements, buy peace on collapsing fronts, avoid multi-front suicide.",
         f"2. Issue **strategic military overrides** when a quiet theater army needs to march (`move_army`/`MARCH` along `dir` compass bearings) to reinforce a collapsing front, {emp_intruder_clause}coordinate stacks within `<= 5–6` tiles before attacking, or `raise_army` when treasury & net_income allow & `army_count < army_cap`. Any `cqi` you command replaces the Governor's order for that army. Do NOT duplicate orders Governors already placed.",

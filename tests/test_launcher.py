@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import io
 import json
 import os
@@ -259,8 +260,10 @@ class WorkerTests(unittest.TestCase):
                                    "faction_key": self.faction, "timing": [span]})
             return {"status": "completed", "release_status": "released"}
 
-        with mock.patch.object(watcher, "watch_turns", side_effect=finish_turn):
+        self.worker.profile = dataclasses.replace(self.worker.profile, construction="native")
+        with mock.patch.object(watcher, "watch_turns", side_effect=finish_turn) as watch:
             self.worker._watch()
+        self.assertIs(watch.call_args.kwargs["native_construction"], True)
         rows = [json.loads(line) for line in (folder / "turn-timing.jsonl").read_text(encoding="utf-8").splitlines()]
         self.assertEqual([row["turn"] for row in rows], [3, 4])
         self.assertTrue(all(row["timing"] == [span] for row in rows))

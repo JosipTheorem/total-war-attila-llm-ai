@@ -874,7 +874,8 @@ class SessionWorker:
 
         record_audit({
             "event": "watch_started", "player": self.player, "preset": profile.preset,
-            "imperial_mode": profile.imperial_mode, "include_faction_lore": profile.include_faction_lore,
+            "imperial_mode": profile.imperial_mode, "construction": profile.construction,
+            "include_faction_lore": profile.include_faction_lore,
             "turn_planning": profile.turn_planning, "directed_movement": profile.directed_movement,
             "parallel_fanout": profile.parallel_fanout,
             "fast_policy_diplomacy": profile.fast_policy_diplomacy,
@@ -921,6 +922,7 @@ class SessionWorker:
                 on_audit_fn=record_audit,
                 include_faction_lore=profile.include_faction_lore, game_root=profile.game_root,
                 turn_planning=profile.turn_planning, directed_movement=profile.directed_movement,
+                native_construction=profile.construction == "native",
                 parallel_fanout=profile.parallel_fanout, max_steps=profile.max_steps,
                 debug_reasons=profile.debug_order_reasons,
             )

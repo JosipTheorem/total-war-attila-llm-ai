@@ -95,6 +95,9 @@ SUPPORTED_ACTIONS = (
     "respond_dilemma",
     "respond_battle",
     "clear_pending",
+    "reveal_shroud",
+    "set_camera",
+    "select_strategic_filter",
     "version",
 )
 
@@ -837,7 +840,7 @@ def wait_for_result(
             try:
                 raw = cand.read_text(encoding="utf-8")
                 res = json.loads(raw)
-            except (FileNotFoundError, json.JSONDecodeError, OSError):
+            except (FileNotFoundError, json.JSONDecodeError, UnicodeDecodeError, OSError):
                 continue
 
             if res.get("command_id") == command_id:
