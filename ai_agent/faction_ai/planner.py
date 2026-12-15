@@ -415,35 +415,6 @@ def has_large_treasury_warning(briefing: dict[str, Any]) -> bool:
     return isinstance(treas, (int, float)) and not isinstance(treas, bool) and treas >= 15000
 
 
-def has_disbandable_shell_army(briefing: dict[str, Any]) -> bool:
-    """Return True only when an idle 1-2 unit non-leader shell army exists and is not defending a city."""
-    our = briefing.get("our_faction") or {}
-    armies = [a for a in (our.get("armies") or []) if isinstance(a, dict)]
-    if len(armies) < 2:
-        return False
-    leader = our.get("leader") if isinstance(our.get("leader"), dict) else {}
-    leader_cqi = leader.get("cqi")
-    threatened_regs = {
-        str(r.get("key"))
-        for r in (our.get("regions") or [])
-        if isinstance(r, dict)
-        and r.get("key")
-        and (r.get("under_siege") or r.get("threatened") or r.get("rebel_army_present"))
-    }
-    for arm in armies:
-        cqi = arm.get("cqi")
-        if arm.get("is_faction_leader") or (leader_cqi is not None and cqi == leader_cqi):
-            continue
-        if arm.get("is_besieging") or arm.get("in_settlement"):
-            continue
-        if str(arm.get("region_key") or "") in threatened_regs:
-            continue
-        uc = int(arm.get("unit_count") or 0)
-        if 1 <= uc <= 2:
-            return True
-    return False
-
-
 def has_instant_levies(briefing: dict[str, Any]) -> bool:
     """Return True when levy_pool or instant/mercenary recruit options are exposed."""
     our = briefing.get("our_faction") or {}
@@ -520,7 +491,6 @@ def _order_schema_text(
     include_upkeep_pressure: bool = False,
     include_war_initiative: bool = False,
     include_large_treasury: bool = False,
-    include_disband_army: bool = False,
     include_homeless_crisis: bool = False,
     include_redevelop_military: bool = False,
     split_tactical: bool = False,
@@ -544,8 +514,6 @@ def _order_schema_text(
         f'{{"type":"merge_units","cqi":38,"unit_indices":[1,2]{r_sfx}}}',
         f'{{"type":"disband_unit","cqi":38,"unit_indices":[3]{r_sfx}}}',
     ]
-    if include_disband_army:
-        examples.append(f'{{"type":"disband_army","cqi":38{r_sfx}}}')
     examples.append(f'{{"type":"hold","cqi":38{r_sfx}}}')
     if not native_construction:
         examples.append(f'{{"type":"construct_building","region_key":"r","slot_index":2,"building_key":"b"{r_sfx}}}')
@@ -605,11 +573,6 @@ def _order_schema_text(
         if include_war_initiative
         else ""
     )
-    disband_army_rule = (
-        "\n- Idle shell army reminder (`disband_army`): you currently have an unneeded 1–2 unit non-leader shell army not defending any city — you may optionally use `disband_army` to dissolve it and free its upkeep and army-cap slot."
-        if include_disband_army
-        else ""
-    )
     homeless_clause = (
         " If `homeless_survival_crisis: true` (0 regions, non-horde), your armies take fatal homeless attrition every turn and gold cannot build or recruit — capturing a settlement is your #1 survival priority!"
         if include_homeless_crisis
@@ -667,7 +630,7 @@ Rules:
 {diplomacy_rule}
 - Ruler & faction identity: embody your faction (`our_faction.name`, `culture`, `state_religion`) and, when provided at the top, your `CURRENT RULER PROFILE` (`profile_tags` and record) together with your personality prompt.
 - Sea: unembarked land armies CANNOT `attack_settlement`/`attack_army` directly across sea water (`|EMBARK_FIRST@x,y` in `odds`) — first issue `move_army` with `"embark": true` onto the coastal `~` sea coordinate to embark (a land army's move onto open sea without that flag is refused) (`is_at_sea: true`; no `SET_CAMP`/`AMBUSH`/`RAIDING`/`MUSTER` at sea), then attack/land once embarked! Ports: a fleet (`is_navy`) or an army already at sea (`is_at_sea: true`) can `attack_settlement` a port directly and Attila handles the route; a land army still on land must embark first as above. Fleets (`is_navy`) can attack port settlements. `naval_odds` estimates a solo fleet against the reported garrison and gives no guarantee of reach or support. Use `odds` for land armies and transports. Avoid leaving embarked land armies idling in open water across turns with no destination — and avoid ending a turn in transport ships right next to enemy-held ports or enemy armies when you are NOT launching an attack/landing this turn (a defeated transport fleet at sea cannot retreat and is 100% wiped out).
-- Roster (`force_management`/`armies[*].units`): it is usually more cost-effective to recruit into existing armies (building strong 16–20 unit stacks) than raising extra new armies — use `raise_army` at an unoccupied owned `region_key` (`army_count < army_cap`, optional `recruit_units` / `candidate_cqi` / `candidate_index`) mainly when existing stacks are already strong/full or another front needs coverage. Other roster options: `appoint_general`; `transfer_units` (within 8 tiles); `merge_units`; `disband_unit` (via `unit_cqis`/`unit_indices`/`unit_keys`, never commander `cmd: true`).{terrain_rule}{rebellion_rule}{attrition_rule}{levy_rule}{upkeep_rule}{large_treasury_rule}{redevelop_military_rule}{war_initiative_rule}{disband_army_rule}"""
+- Roster (`force_management`/`armies[*].units`): it is usually more cost-effective to recruit into existing armies (building strong 16–20 unit stacks) than raising extra new armies — use `raise_army` at an unoccupied owned `region_key` (`army_count < army_cap`, optional `recruit_units` / `candidate_cqi` / `candidate_index`) mainly when existing stacks are already strong/full or another front needs coverage. Other roster options: `appoint_general`; `transfer_units` (within 8 tiles); `merge_units`; `disband_unit` (via `unit_cqis`/`unit_indices`/`unit_keys`, never commander `cmd: true`).{terrain_rule}{rebellion_rule}{attrition_rule}{levy_rule}{upkeep_rule}{large_treasury_rule}{redevelop_military_rule}{war_initiative_rule}"""
 
 
 RESPONSE_FORMAT_INSTRUCTIONS = _order_schema_text(debug_reasons=False)
@@ -786,12 +749,6 @@ def _situational_turn_rules(
         lines.append(
             f'- Damaged buildings (`repair_options`): use `{{"type":"repair_building","region_key":"r","slot_index":2{r_sfx}}}` '
             "on exact `(region_key, slot_index)` when treasury allows and not under siege."
-        )
-    if has_disbandable_shell_army(briefing):
-        lines.append(
-            f'- Idle shell army reminder (`disband_army`): you currently have an unneeded 1–2 unit non-leader shell army '
-            f'not defending any city — you may optionally use `{{"type":"disband_army","cqi":38{r_sfx}}}` to dissolve it '
-            "and free its upkeep and army-cap slot."
         )
     if has_homeless_survival_crisis(briefing):
         lines.append(
@@ -971,7 +928,6 @@ def build_turn_prompt(
     include_upkeep_pressure = has_upkeep_pressure(briefing)
     include_war_initiative = has_war_initiative_cues(briefing)
     include_large_treasury = has_large_treasury_warning(briefing)
-    include_disband_army = has_disbandable_shell_army(briefing)
     include_homeless_crisis = has_homeless_survival_crisis(briefing)
     include_redevelop_military = has_redevelop_military_hint(briefing)
     is_split_tactical = bool(briefing.get("split_tactical_mode"))
@@ -987,7 +943,6 @@ def build_turn_prompt(
         or include_upkeep_pressure
         or include_war_initiative
         or include_large_treasury
-        or include_disband_army
         or include_homeless_crisis
         or include_redevelop_military
         or is_split_tactical
@@ -1003,7 +958,6 @@ def build_turn_prompt(
             include_upkeep_pressure=include_upkeep_pressure,
             include_war_initiative=include_war_initiative,
             include_large_treasury=include_large_treasury,
-            include_disband_army=include_disband_army,
             include_homeless_crisis=include_homeless_crisis,
             include_redevelop_military=include_redevelop_military,
             split_tactical=is_split_tactical,

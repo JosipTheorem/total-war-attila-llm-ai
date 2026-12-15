@@ -7305,6 +7305,58 @@ class TestCompassInitiativeAndPrewarm(unittest.TestCase):
         self.assertEqual(v_l, [])
         self.assertIn("leader", r_l[0]["reason"])
 
+    def test_disband_army_frees_army_cap_slot_same_turn(self) -> None:
+        st = json.loads(json.dumps(_sample_state()))
+        st["factions"][0]["treasury"] = 5000
+        st["factions"][0]["leader_cqi"] = 11
+        st["factions"][0]["characters"] = [
+            {"cqi": 11, "forename": "Andre", "surname": "", "x": 118, "y": 632, "region": "att_reg_eildon", "in_settlement": True, "movement_percent": 0, "force_cqi": 101},
+            {"cqi": 12, "forename": "Bernard", "surname": "", "x": 120, "y": 632, "region": "att_reg_eildon", "in_settlement": False, "movement_percent": 0, "force_cqi": 102},
+            {"cqi": 13, "forename": "Arnaud", "surname": "", "x": 116, "y": 632, "region": "att_reg_eildon", "in_settlement": False, "movement_percent": 0, "force_cqi": 103},
+        ]
+        st["factions"][0]["forces"] = [
+            {"force_cqi": 101, "general_cqi": 11, "is_army": True, "is_garrison": False, "is_navy": False, "upkeep": 2074, "stance": "MILITARY_FORCE_ACTIVE_STANCE_TYPE_DEFAULT", "units": [{"key": "mk_sco_t1_pikemen", "strength_pct": 100.0}] * 11},
+            {"force_cqi": 102, "general_cqi": 12, "is_army": True, "is_garrison": False, "is_navy": False, "upkeep": 438, "stance": "MILITARY_FORCE_ACTIVE_STANCE_TYPE_DEFAULT", "units": [{"key": "mk_sco_t1_pikemen", "strength_pct": 100.0}]},
+            {"force_cqi": 103, "general_cqi": 13, "is_army": True, "is_garrison": False, "is_navy": False, "upkeep": 558, "stance": "MILITARY_FORCE_ACTIVE_STANCE_TYPE_DEFAULT", "units": [{"key": "mk_sco_t1_pikemen", "strength_pct": 100.0}] * 11},
+        ]
+        fm = {"army_count": 3, "army_cap": 3, "can_raise_army": False, "treasury": 5000}
+        b = br.build_briefing(st, "mk_fact_scotland", include_map=False, force_management=fm)
+
+        # At the cap without a disband, raise_army is still refused.
+        v0, r0 = ex.validate_orders([{"type": "raise_army", "region_key": "att_reg_eildon"}], b)
+        self.assertEqual(v0, [])
+        self.assertIn("army cap reached (3/3)", r0[0]["reason"])
+
+        # The raise is listed first, but the disband is validated and dispatched first and frees the slot.
+        valid, rejected = ex.validate_orders(
+            [
+                {"type": "raise_army", "region_key": "att_reg_eildon"},
+                {"type": "disband_army", "cqi": 12},
+            ],
+            b,
+        )
+        self.assertEqual(rejected, [])
+        self.assertEqual([v["type"] for v in valid], ["disband_army", "raise_army"])
+        batches = ex.build_state_writer_batches(valid, "mk_fact_scotland", mid_turn=True)
+        types = [act.get("type") for bt in batches for act in bt.get("actions", []) if act.get("type") in ("disband_army", "raise_army")]
+        self.assertEqual(types, ["disband_army", "raise_army"])
+
+        # One disband frees exactly one slot: 4 armies over a cap of 3 still leaves no room.
+        b_over = br.build_briefing(
+            st, "mk_fact_scotland", include_map=False,
+            force_management={**fm, "army_count": 4},
+        )
+        v2, r2 = ex.validate_orders(
+            [
+                {"type": "disband_army", "cqi": 12},
+                {"type": "raise_army", "region_key": "att_reg_eildon"},
+            ],
+            b_over,
+        )
+        self.assertEqual([v["type"] for v in v2], ["disband_army"])
+        self.assertEqual(len(r2), 1)
+        self.assertIn("army cap reached (3/3)", r2[0]["reason"])
+
     def test_interactive_popup_wait_autoclears_non_interactive_ai_siege_panel(self) -> None:
         stuck_snap = {
             "is_player_turn": False,
@@ -7967,7 +8019,8 @@ class TestCompassInitiativeAndPrewarm(unittest.TestCase):
         # 20 units at 15% HP (~3 full units power) must NOT trigger enemy_1turn_threat against 10 full units + city garrison
         self.assertNotIn("enemy_1turn_threat", b_thr["our_faction"]["armies"][0])
 
-        # 6. disband_army is hidden by default and hidden when shell army is in settlement; shown only for idle non-leader shell outside cities.
+        # 6. disband_army is never offered in the prompt, even for a 1-unit non-leader army outside cities:
+        #    a small army may be one the model is building up, so the prompt does not call it disposable.
         st_dis = json.loads(json.dumps(_sample_state()))
         st_dis["factions"][0]["leader_cqi"] = 38
         st_dis["factions"][0]["characters"] = [
@@ -7983,13 +8036,12 @@ class TestCompassInitiativeAndPrewarm(unittest.TestCase):
         b_in_city = br.build_briefing(st_dis, "mk_fact_scotland", include_map=False)
         p_in_city = pl.build_turn_prompt("Lead.", {}, b_in_city)
         self.assertNotIn('"disband_army"', p_in_city)
-        # Move shell army outside settlement -> reminder now activates
         st_dis["factions"][0]["characters"][1]["in_settlement"] = False
         st_dis["factions"][0]["characters"][1]["x"] = 122
         b_outside = br.build_briefing(st_dis, "mk_fact_scotland", include_map=False)
         p_outside = pl.build_turn_prompt("Lead.", {}, b_outside)
-        self.assertIn('"disband_army"', p_outside)
-        self.assertIn("Idle shell army reminder", p_outside)
+        self.assertNotIn('"disband_army"', p_outside)
+        self.assertNotIn("Idle shell army reminder", p_outside)
 
         # 7. winter_attrition_risk: NOT triggered by turns_in_enemy_regions in summer on plains; triggered on desert attrition tile.
         w, h = 20, 20
@@ -8021,7 +8073,6 @@ class TestCompassInitiativeAndPrewarm(unittest.TestCase):
         st_dis["factions"][0]["forces"][0]["units"] = u10_full[:1]
         st_dis["factions"][0]["forces"][1]["units"] = u10_full
         b_ldr_shell = br.build_briefing(st_dis, "mk_fact_scotland", include_map=False, include_leader_profile=False)
-        self.assertFalse(pl.has_disbandable_shell_army(b_ldr_shell))
         v_dis, r_dis = ex.validate_orders([{"type": "disband_army", "cqi": 38}], b_ldr_shell)
         self.assertEqual(v_dis, [])
         self.assertEqual(len(r_dis), 1)

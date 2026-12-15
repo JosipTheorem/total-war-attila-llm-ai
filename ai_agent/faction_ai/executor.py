@@ -456,20 +456,24 @@ def validate_orders(
         if isinstance(o, dict) and o.get("type") == "declare_war" and isinstance(o.get("target_faction_key"), str)
     }
 
-    def _order_priority(item: tuple[int, Any]) -> tuple[int, int]:
+    def _order_priority(item: tuple[int, Any]) -> tuple[int, int, int]:
         idx, raw = item
         if isinstance(raw, dict):
             ot = raw.get("type")
             tk = raw.get("target_faction_key")
             if ot == "break_treaty" and isinstance(tk, str) and tk in war_targets:
-                return (0, idx)
+                return (0, 0, idx)
             if ot == "hold":
-                return (4, idx)
+                return (4, 0, idx)
             if isinstance(ot, str) and ot in DIPLOMACY_ORDER_TYPES:
-                return (1, idx)
+                return (1, 0, idx)
             if ot == "set_stance" and str(raw.get("stance") or "").strip().upper() in ("DEFAULT", "MARCH"):
-                return (2, idx)
-        return (3, idx)
+                return (2, 0, idx)
+            # Disbands run before the other army/region orders, so a raise_army later in the
+            # same batch can use the army-cap slot the disband frees, in validation and in game.
+            if ot == "disband_army":
+                return (3, 0, idx)
+        return (3, 1, idx)
 
     ordered = sorted(enumerate(orders), key=_order_priority)
 
@@ -789,7 +793,8 @@ def validate_orders(
                 rejected.append({"order": order, "reason": f"duplicate raise_army in region {rkey!r}"})
                 continue
             if force_mgmt is not None:
-                acnt = int(force_mgmt.get("army_count") or 0) + raised_count
+                disbanded_count = sum(1 for v in valid if v.get("type") == "disband_army")
+                acnt = max(0, int(force_mgmt.get("army_count") or 0) + raised_count - disbanded_count)
                 acap = int(force_mgmt.get("army_cap") or 0)
                 if acap > 0 and acnt >= acap:
                     rejected.append({"order": order, "reason": f"army cap reached ({acnt}/{acap})"})

@@ -24,7 +24,6 @@ from .planner import (
     format_leader_profile_block,
     has_attrition_or_replenish_cues,
     has_damaged_buildings,
-    has_disbandable_shell_army,
     has_homeless_survival_crisis,
     has_instant_levies,
     has_large_treasury_warning,
@@ -717,7 +716,6 @@ def build_governor_prompt(
     include_upkeep_pressure = has_upkeep_pressure(gov_briefing)
     include_war_initiative = has_war_initiative_cues(gov_briefing)
     include_large_treasury = has_large_treasury_warning(gov_briefing)
-    include_disband_army = has_disbandable_shell_army(gov_briefing)
     include_homeless_crisis = has_homeless_survival_crisis(gov_briefing)
     include_redevelop_military = has_redevelop_military_hint(gov_briefing)
 
@@ -732,7 +730,6 @@ def build_governor_prompt(
         include_upkeep_pressure=include_upkeep_pressure,
         include_war_initiative=include_war_initiative,
         include_large_treasury=include_large_treasury,
-        include_disband_army=include_disband_army,
         include_homeless_crisis=include_homeless_crisis,
         include_redevelop_military=include_redevelop_military,
         native_construction=native_construction,
@@ -889,7 +886,6 @@ def build_emperor_prompt(
         include_upkeep_pressure=has_upkeep_pressure(briefing),
         include_war_initiative=emp_war_init,
         include_large_treasury=has_large_treasury_warning(briefing),
-        include_disband_army=has_disbandable_shell_army(briefing),
         include_homeless_crisis=has_homeless_survival_crisis(briefing),
         include_redevelop_military=has_redevelop_military_hint(briefing),
         native_construction=bool(briefing.get("native_construction")),
