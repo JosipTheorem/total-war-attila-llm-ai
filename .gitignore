@@ -71,3 +71,6 @@ TOTAL_WAR_AI_BLUEPRINT.txt
 video.txt
 video/
 docs/agents/reports/
+
+# battle bridge runtime IPC files
+battle_bridge/runtime/

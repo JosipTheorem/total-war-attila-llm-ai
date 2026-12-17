@@ -155,7 +155,8 @@ class TestPromptSplitAndStableWorkdir(unittest.TestCase):
         self.assertIn("=== CURRENT RULER PROFILE ===", user2)
         self.assertIn("ACTIVE SITUATIONAL RULES THIS TURN", user2)
         self.assertIn("repair_building", user2)
-        self.assertIn("disband_army", user2)
+        # The shell-army disband reminder was removed (15 Dec 2026): a 1-unit army is no longer called unneeded.
+        self.assertNotIn("disband_army", user2)
         self.assertIn("Large treasury warning", user2)
         self.assertIn("Attrition & replenishment", user2)
         self.assertIn("On `!` attrition tiles", user2)
