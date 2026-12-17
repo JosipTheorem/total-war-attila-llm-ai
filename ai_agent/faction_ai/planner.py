@@ -18,6 +18,8 @@ from ai_agent.claude_agent import client as claude_client
 from ai_agent.claude_agent.client import ClaudeSession, send_message as send_claude_message
 from ai_agent.ollama_agent import client as ollama_client
 from ai_agent.ollama_agent.client import OllamaSession, send_message as send_ollama_message
+from ai_agent.player2_agent import client as player2_client
+from ai_agent.player2_agent.client import Player2Session, send_message as send_player2_message
 
 from . import config
 from .briefing import attitude_tier, format_attitude_tag
@@ -29,7 +31,8 @@ _ORIG_SEND_AGY = send_agy_message
 _ORIG_SEND_CODEX = send_codex_message
 _ORIG_SEND_CLAUDE = send_claude_message
 _ORIG_SEND_OLLAMA = send_ollama_message
-_SUPPORTED_AGENTS = ("agy", "codex", "claude", "ollama")
+_ORIG_SEND_PLAYER2 = send_player2_message
+_SUPPORTED_AGENTS = ("agy", "codex", "claude", "ollama", "player2")
 
 BASE_SYSTEM_ROLE = (
     "You are a strategy AI for a faction in the game Total War: ATTILA. "
@@ -1206,6 +1209,8 @@ def _supports_standalone_system_prompt(agent: str, system_prompt: str | None) ->
         return claude_client._fits_system_prompt_arg(system_prompt, executable=exe)
     if agent == "ollama":
         return send_ollama_message is _ORIG_SEND_OLLAMA
+    if agent == "player2":
+        return send_player2_message is _ORIG_SEND_PLAYER2
     return False
 
 
@@ -1267,6 +1272,16 @@ def _invoke_agent_text(
             if not enforce_min_timeout:
                 extra["enforce_min_timeout"] = False
         raw_reply = send_ollama_message(
+            prompt,
+            model=model,
+            thinking=thinking,
+            timeout=timeout,
+            **extra,
+        )
+    elif agent == "player2":
+        if send_player2_message is _ORIG_SEND_PLAYER2 and system_prompt:
+            extra["system_prompt"] = system_prompt
+        raw_reply = send_player2_message(
             prompt,
             model=model,
             thinking=thinking,
@@ -1373,6 +1388,13 @@ class TurnSession:
                 ollama_kwargs["system_prompt"] = self.system_prompt
             self._native = cls(**ollama_kwargs)
             self.session_kind = "ollama_session"
+        elif reuse_context and agent == "player2" and send_player2_message is _ORIG_SEND_PLAYER2:
+            cls = getattr(player2_client, "Player2Session", Player2Session)
+            player2_kwargs: dict[str, Any] = {"model": model, "thinking": thinking, "timeout": timeout}
+            if self.system_prompt is not None:
+                player2_kwargs["system_prompt"] = self.system_prompt
+            self._native = cls(**player2_kwargs)
+            self.session_kind = "player2_session"
         elif agent not in _SUPPORTED_AGENTS:
             raise ValueError(f"Unsupported agent {agent!r}; expected one of {', '.join(_SUPPORTED_AGENTS)}")
 
@@ -1448,7 +1470,7 @@ class TurnSession:
         if self._closed:
             raise RuntimeError("TurnSession is closed")
         if self._native is not None:
-            if timeout is not None and self.agent == "ollama":
+            if timeout is not None and self.agent in ("ollama", "player2"):
                 try:
                     raw_reply = self._native.ask(prompt, timeout=timeout)
                 except TypeError:
@@ -1475,7 +1497,10 @@ class TurnSession:
                 f"Your previous response had invalid JSON ({exc}). "
                 "Return ONLY one strictly valid JSON object matching the schema — escape any quotes cleanly."
             )
-            raw_reply = self._native.ask(repair_prompt)
+            if timeout is not None and self.agent in ("ollama", "player2"):
+                raw_reply = self._native.ask(repair_prompt, timeout=timeout)
+            else:
+                raw_reply = self._native.ask(repair_prompt)
             if not isinstance(raw_reply, str):
                 raise RuntimeError(f"Unexpected non-text reply from {self.agent}: {raw_reply!r}") from exc
             parsed = parser(raw_reply)

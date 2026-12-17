@@ -11,6 +11,8 @@ Nothing here is a hand-maintained model list. Each provider is asked directly:
 * ollama - the running Ollama app's `/api/tags` (installed models) and `/api/show`
            (capabilities). Embedding-only models are skipped; thinking levels are offered
            only for models with the "thinking" capability.
+* player2 - the running Player2 app's `/v1/catalog/models?kind=llm`: models this player may
+           suggest (patron-only ones only for patrons). "CLI default" = the app's own choice.
 
 None of these discovery steps sends a prompt or uses model quota.
 Results are cached in JSON so the launcher opens instantly and still works offline.
@@ -30,8 +32,9 @@ from ai_agent.agy_agent import client as agy_client
 from ai_agent.claude_agent import client as claude_client
 from ai_agent.codex_agent import client as codex_client
 from ai_agent.ollama_agent import client as ollama_client
+from ai_agent.player2_agent import client as player2_client
 
-AGENTS = ("agy", "codex", "claude", "ollama")
+AGENTS = ("agy", "codex", "claude", "ollama", "player2")
 # Ollama's `think` field: false, or a level (verified with qwen3.5 on Ollama 0.35.1).
 OLLAMA_THINKING_LEVELS = ("none", "low", "medium", "high")
 # Only used to recognise effort words when reading `--help` text, never as the offered list.
@@ -192,6 +195,13 @@ def discover_ollama(timeout: float = 30.0) -> list[dict[str, Any]]:  # noqa: ARG
     return models
 
 
+# ----------------------------------------------------------------------------- player2
+def discover_player2(timeout: float = 30.0) -> list[dict[str, Any]]:  # noqa: ARG001 - HTTP calls have own timeouts
+    player2_client.health()
+    patron = bool(player2_client.joules().get("patron_tier"))
+    return [_model(m["model"], efforts=[], label=m.get("label")) for m in player2_client.list_models(patron=patron)]
+
+
 from ai_agent.proc_utils import run_with_tree_timeout
 
 _ORIG_SUBPROCESS_RUN = subprocess.run
@@ -207,6 +217,7 @@ DISCOVERERS: dict[str, Callable[[float], list[dict[str, Any]]]] = {
     "codex": discover_codex,
     "claude": discover_claude,
     "ollama": discover_ollama,
+    "player2": discover_player2,
 }
 
 

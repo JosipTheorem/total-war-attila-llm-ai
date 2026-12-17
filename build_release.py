@@ -31,6 +31,8 @@ HIDDEN_IMPORTS = (
     "ai_agent.claude_agent.client",
     "ai_agent.ollama_agent",
     "ai_agent.ollama_agent.client",
+    "ai_agent.player2_agent",
+    "ai_agent.player2_agent.client",
     "ai_agent.faction_ai",
     "ai_agent.faction_ai.config",
     "ai_agent.faction_ai.briefing",
