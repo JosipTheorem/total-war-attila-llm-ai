@@ -2,6 +2,7 @@
 
     python battle_bridge/live_tests.py <suite> [<suite> ...]
     suites: orders ai_free controls combat siege ravenna siege_artillery naval options campaign campaign_siege
+            auto_siege auto_siege_londinium ability_lab rally_lab
 
 Each suite launches Attila itself (shared launch_battle.launched: Attila is always stopped and the
 protected files checked), prints one JSON line per step and writes runtime/<suite>_report.json.
@@ -960,6 +961,545 @@ def t_ravenna_assault() -> dict[str, Any]:
             "verified": breach and crossed and len(on_wall) == 2}
 
 
+# ---------- suite: auto_siege (crew binding + automatic gate/wall targeting via siege.SiegeDesk) ----------
+def _equipment(spec_name: str, alliance: int) -> list[str]:
+    al = load_spec(SPECS / spec_name)["alliances"][alliance - 1]
+    return [e["name"] for army in (al.get("armies") or [al]) for e in army.get("assault_equipment", [])]
+
+
+def _nearest(items: list[dict[str, Any]], near: dict[str, Any]) -> dict[str, Any]:
+    return min(items, key=lambda b: (dist(b["anchor"] or b["pos"], near), int(b["i"])))
+
+
+def t_auto_siege(spec_name: str, attacker: int = ATT, speed: int = 3, timeout_s: float = 900) -> dict[str, Any]:
+    """Unseen-layout siege: bind crews from geometry, pick targets deterministically, let the desk find
+    the gate piece (hint first, then 1..8 one at a time), verify breach, wall ascent and crossing."""
+    from battle_bridge import siege
+
+    equipment = _equipment(spec_name, attacker)
+    send("halt", f"{attacker}.1.*")
+    send("fire_at_will", f"{attacker}.1.*", "0")
+    wait_ticks(4)
+    desk = siege.SiegeDesk(attacker, lambda *a: client.send(*a, wait_s=6.0), client.read_state,
+                           equipment=equipment, window=6)
+    hist = desk._window()
+    bound = siege.bind_crews(hist, attacker, equipment)
+    by_role = {c["role"]: (vi, c) for vi, c in bound["crews"].items() if c["role"]}
+    if not {"ram", "ladder", "tower"} <= set(by_role):
+        return {"bound": bound, "verified": False, "error": "could not bind ram, ladder and tower unambiguously"}
+    s = hist[-1]
+    forts = [b for b in s["buildings"] if (b.get("health") or 0) > 0 and b.get("anchor")]
+    veh = {int(v["i"]): v for v in s["vehicles"]}
+    ram_v, ram = by_role["ram"]
+    gate = _nearest([b for b in forts if "gate" in b["name"]], veh[ram_v]["pos"])
+    walls = [b for b in forts if "straight" in b["name"] and dist(b["anchor"], gate["anchor"]) > 40]
+    lad_v, lad = by_role["ladder"]
+    tow_v, tow = by_role["tower"]
+    lad_wall = _nearest(walls, veh[lad_v]["pos"])
+    tow_wall = _nearest([w for w in walls if dist(w["anchor"], lad_wall["anchor"]) > 30], veh[tow_v]["pos"])
+    crews = {c["crew"] for _, c in bound["crews"].items()}
+    reserve = next(u for u in alive(s, attacker) if u.get("inf") and u["id"] not in crews and not u["id"].endswith(".1"))
+    # Negative controls through the same validated path: wrong role, non-crew infantry.
+    negatives = {"ladder_crew_on_gate": desk.request("breach_gate", lad["crew"], int(gate["i"])),
+                 "infantry_on_gate": desk.request("breach_gate", reserve["id"], int(gate["i"])),
+                 "ram_crew_on_wall": desk.request("assault_wall", ram["crew"], int(lad_wall["i"]))}
+    hints_before = siege.load_hints()
+    send("speed", str(speed))
+    started = {"ram": desk.request("breach_gate", ram["crew"], int(gate["i"])),
+               "ladder": desk.request("assault_wall", lad["crew"], int(lad_wall["i"])),
+               "tower": desk.request("assault_wall", tow["crew"], int(tow_wall["i"]))}
+    outside = veh[ram_v]["pos"]
+    a = gate["anchor"]
+    n = dist(outside, a) or 1
+    approach = {"x": a["x"] + (outside["x"] - a["x"]) * 35 / n, "z": a["z"] + (outside["z"] - a["z"]) * 35 / n}
+    stage, crossed_at, deadline = "wait_breach", None, time.monotonic() + timeout_s
+    capture = (RT / f"auto_siege_{Path(spec_name).stem}_states.jsonl").open("w", encoding="utf-8")
+    last_tick = None
+    while time.monotonic() < deadline:
+        st = state()
+        if st["tick"] != last_tick:   # local evidence for later analysis (ignored runtime folder)
+            last_tick = st["tick"]
+            capture.write(json.dumps({"tick": st["tick"], "vehicles": st.get("vehicles"), "units": client.units(st, attacker),
+                                      "forts": [b for b in st["buildings"] if dist(b.get("anchor") or b["pos"], a) < 400]}) + "\n")
+        g = next(b for b in st["buildings"] if b["i"] == gate["i"])
+        r = next((u for u in client.units(st, attacker) if u["id"] == reserve["id"]), None)
+        if stage == "wait_breach" and (g.get("health") or 0) == 0:
+            send("move", reserve["id"], f'{approach["x"]:.0f}', f'{approach["z"]:.0f}', "1")
+            stage = "to_gate"
+        elif stage == "to_gate" and r and dist(r, approach) < 15:
+            x, z = siege.through_gate(gate, outside, 45)
+            send("move", reserve["id"], f"{x:.0f}", f"{z:.0f}", "1")
+            stage = "crossing"
+        elif stage == "crossing" and r and siege.crossed(r, gate, outside, 15):
+            crossed_at = {"tick": st["tick"], "pos": r["pos"]}
+            stage = "crossed"
+        engines_done = not desk.active and len(desk.done) >= 3
+        ram_failed = any(x["role"] == "ram" and x["phase"] == "failed" for x in desk.done)
+        if st.get("phase") == "Complete" or (engines_done and (stage == "crossed" or ram_failed)):
+            break
+        time.sleep(0.5)
+    capture.close()
+    send("speed", "1")
+    reports = {r["role"]: r for r in desk.done}
+    ram_r = next((r for r in desk.done if r["role"] == "ram"), {})
+    ok_ram = bool(ram_r.get("result", {}).get("breached")) and ram_r["result"].get("all_hits_attributable")
+    on_wall = {r["role"]: bool(r.get("result", {}).get("on_wall")) for r in desk.done if r["role"] in ("ladder", "tower")}
+    refused = all(not v.get("ok") for v in negatives.values())
+    return {"bound": {vi: {k: c[k] for k in ("crew", "role", "listed_role", "evidence")} for vi, c in bound["crews"].items()},
+            "rejected_bindings": bound["rejected"], "gate": {k: gate[k] for k in ("i", "name", "anchor")},
+            "walls": {"ladder": lad_wall["i"], "tower": tow_wall["i"]}, "hint_before": hints_before.get(gate["name"]),
+            "hint_after": siege.load_hints().get(gate["name"]), "negatives": negatives, "started": started,
+            "reports": reports, "reserve": reserve["id"], "reserve_crossed": crossed_at,
+            "verified": ok_ram and on_wall.get("ladder") is True and on_wall.get("tower") is True
+                        and crossed_at is not None and refused}
+
+
+# ---------- suite: ability_lab (inventory, ammo types, ability effects with controls) ----------
+LAB = "ability_lab.json"
+
+
+def _men(s: dict[str, Any], uid: str) -> float:
+    return unit(s, uid).get("men") or 0
+
+
+def _volley_trial(pairs: list[tuple[str, str, str]], min_shots: float = 300, max_s: float = 60) -> list[dict[str, Any]]:
+    """pairs = (archer, target, shot type). All fire at once; stop when each spent min_shots or max_s."""
+    for archer, target, shot in pairs:
+        send("shot", archer, shot)
+    s0 = state()
+    for archer, target, _ in pairs:
+        send("fire_at_will", archer, "1")
+        send("attack", archer, target, "0")
+    t0 = time.monotonic()
+    while time.monotonic() - t0 < max_s:
+        time.sleep(2)
+        s = state()
+        if all(unit(s0, a)["ammo"] - unit(s, a)["ammo"] >= min_shots for a, _, _ in pairs):
+            break
+    for archer, _, _ in pairs:
+        send("fire_at_will", archer, "0")
+        send("halt", archer)
+    s1 = wait_ticks(4)
+    out = []
+    for archer, target, shot in pairs:
+        shots = unit(s0, archer)["ammo"] - unit(s1, archer)["ammo"]
+        kills = unit(s1, archer)["kills"] - unit(s0, archer)["kills"]
+        out.append({"archer": archer, "target": target, "shot": shot, "shots": shots, "kills": kills,
+                    "target_men": [_men(s0, target), _men(s1, target)],
+                    "kills_per_100": round(100 * kills / shots, 2) if shots else None})
+    return out
+
+
+def t_lab_setup() -> dict[str, Any]:
+    send("halt", "2.1.*")
+    send("fire_at_will", "2.1.*", "0")
+    for t in ("2.1.6", "2.1.7"):
+        send("morale", t, "fearless")  # targets hold still under fire (script rout control is not rally evidence)
+    send("halt", "1.1.*")
+    send("fire_at_will", "1.1.*", "0")
+    s = wait_ticks(3)
+    from battle_bridge import unit_data
+    from game_controler.start_game_continue.launch_continue import detect_game_root
+
+    inv = unit_data.inventory(detect_game_root())
+    profiles = {u["id"]: unit_data.unit_profile(inv, u["type"]) for u in client.units(s)}
+    (RT / "ability_inventory.json").write_text(json.dumps(profiles, indent=1), encoding="utf-8")
+    return {"profiles": {k: {"abilities": v["abilities"], "shots": sorted(v["shot_types"])} for k, v in profiles.items()},
+            "verified": all(len(profiles) and v is not None for v in profiles.values())}
+
+
+def t_ammo_types() -> dict[str, Any]:
+    """Default vs whistling arrows (6+1 vs 32+6 damage in projectiles_tables) on matched lanes, ABBA."""
+    accepted = {}
+    for u, k in (("1.1.2", "small_arm_default"), ("1.1.2", "small_arm_whistling"), ("1.1.2", "small_arm_heavy"),
+                 ("1.1.2", "small_arm_flaming"), ("1.1.2", "artillery_flammable"), ("1.1.2", "small_arm_poison"),
+                 ("1.1.2", "bogus_shot_type"), ("1.1.6", "small_arm_flaming"), ("1.1.8", "small_arm_whistling"),
+                 ("1.1.4", "small_arm_heavy"), ("1.1.1", "small_arm_flaming")):
+        r = client.send("shot", u, k)
+        accepted[f"{u}:{k}"] = ("ok" if r.get("ok") else "REJECTED " + str(r.get("detail"))[:100])
+    trials = []
+    plan = [("small_arm_default", "small_arm_whistling"), ("small_arm_whistling", "small_arm_default"),
+            ("small_arm_whistling", "small_arm_default"), ("small_arm_default", "small_arm_whistling")]
+    for a_shot, b_shot in plan:
+        trials.append(_volley_trial([("1.1.2", "2.1.6", a_shot), ("1.1.3", "2.1.7", b_shot)]))
+    agg: dict[str, list[float]] = {}
+    for t in trials:
+        for r in t:
+            agg.setdefault(r["shot"], [0, 0])
+            agg[r["shot"]][0] += r["kills"]
+            agg[r["shot"]][1] += r["shots"]
+    rate = {k: round(100 * v[0] / v[1], 2) if v[1] else None for k, v in agg.items()}
+    pairs_ok = sum(1 for t in trials if (lambda d, w: d["kills_per_100"] is not None and w["kills_per_100"] is not None
+                                         and d["kills_per_100"] > w["kills_per_100"])(
+        *sorted(t, key=lambda r: r["shot"] != "small_arm_default")))
+    return {"acceptance": accepted, "trials": trials, "kills_per_100_shots": rate, "trials_default_beats_whistling": pairs_ok,
+            "verified": pairs_ok == len(trials) and rate.get("small_arm_default", 0) > 2 * (rate.get("small_arm_whistling") or 0),
+            "note": "verified = the switched type changes damage in every matched trial (no active-type getter exists)"}
+
+
+def _fire_rate(uids: list[str], secs: float = 30) -> dict[str, float]:
+    s0 = state()
+    t0 = time.monotonic()
+    time.sleep(secs)
+    s1 = state()
+    return {u: round((unit(s0, u)["ammo"] - unit(s1, u)["ammo"]) / (time.monotonic() - t0), 2) for u in uids}
+
+
+def _ground_fire(uids: list[str], dz: float = 120) -> None:
+    for u in uids:
+        p = unit(state(), u)["pos"]
+        send("fire_at_will", u, "0")
+        send("attack_location", u, f'{p["x"] + 90:.0f}', f'{p["z"] + dz:.0f}', "0")  # off the target lanes
+
+
+def t_fire_rate_abilities() -> dict[str, Any]:
+    """quick_reload (ballistarii) and precision_shot (sagittarii) by ammo/s at the ground, with the twin
+    unit of the same type as the concurrent control; then a non-owned ability on the control."""
+    out = {}
+    for ability, a, b in (("quick_reload", "1.1.4", "1.1.5"), ("precision_shot", "1.1.2", "1.1.3")):
+        send("shot", a, "small_arm_default"); send("shot", b, "small_arm_default")
+        _ground_fire([a, b])
+        time.sleep(6)
+        base = _fire_rate([a, b], 25)
+        st0 = client.send("ability_state", a, ability).get("detail")
+        res = client.send("ability", a, ability)
+        time.sleep(1)
+        st1 = client.send("ability_state", a, ability).get("detail")
+        on = _fire_rate([a, b], 25)
+        st2 = client.send("ability_state", a, ability).get("detail")
+        for u in (a, b):
+            send("halt", u)
+        ratio = lambda r: r[a] / r[b] if r[b] else None
+        rb, ro = ratio(base), ratio(on)
+        out[ability] = {"unit": a, "control": b, "accepted": res.get("ok"), "state": [st0, st1, st2],
+                        "ammo_per_s_base": base, "ammo_per_s_on": on,
+                        "relative_change": round(ro / rb, 2) if rb and ro else None}
+    q = out["quick_reload"]["relative_change"]
+    return {"results": out, "verified": bool(q and q > 1.15),
+            "note": "verified = quick_reload raises the unit's fire rate vs its twin (precision_shot reported as measured)"}
+
+
+MOVE_ABILITIES = [("form_testudo_defensive", "1.1.6", "1.1.7"), ("form_diamond", "1.1.8", "1.1.9"),
+                  ("form_testudo", "1.1.10", "1.1.1"), ("form_shield_wall", "1.1.10", "1.1.1"),
+                  ("rapid_advance", "2.1.2", "2.1.3"), ("form_wedge", "2.1.4", "2.1.5")]
+
+
+def _pair_speed(a: str, b: str, dz: float) -> dict[str, float]:
+    for u in (a, b):
+        p = unit(state(), u)["pos"]
+        send("move", u, f'{p["x"]:.0f}', f'{p["z"] + dz:.0f}', "0")
+    time.sleep(3)
+    s0, t0 = state(), time.monotonic()
+    time.sleep(6)
+    s1 = state()
+    v = {u: round(dist(unit(s0, u), unit(s1, u)) / (time.monotonic() - t0), 2) for u in (a, b)}
+    for u in (a, b):
+        send("halt", u)
+    time.sleep(2)
+    return v
+
+
+def t_move_abilities() -> dict[str, Any]:
+    """Speed with vs without each formation/movement ability; twin unit walks at the same time as control.
+    Then the same ability sent to a unit that does not own it (negative control)."""
+    out = {}
+    for ability, a, b in MOVE_ABILITIES:
+        dz = 60 if a.startswith("1.") else -60
+        base = _pair_speed(a, b, dz)
+        st0 = client.send("ability_state", a, ability).get("detail")
+        res = client.send("ability", a, ability)
+        time.sleep(3)
+        st1 = client.send("ability_state", a, ability).get("detail")
+        on = _pair_speed(a, b, -dz)
+        rel = (on[a] / on[b]) / (base[a] / base[b]) if base[b] and on[b] and base[a] else None
+        off = client.send("ability", a, ability)          # toggle back (formations); records acceptance
+        out[f"{ability}@{a}"] = {"accepted": res.get("ok"), "detail": res.get("detail"), "state": [st0, st1],
+                                 "m_s_base": base, "m_s_on": on, "relative_speed": round(rel, 2) if rel else None,
+                                 "second_send_ok": off.get("ok")}
+        time.sleep(3)
+    neg = {}
+    for ability, u in (("form_testudo", "1.1.9"), ("form_diamond", "1.1.7"), ("rapid_advance", "1.1.6"), ("bogus_ability", "1.1.6")):
+        twin = {"1.1.9": "1.1.8", "1.1.7": "1.1.6", "1.1.6": "1.1.7"}[u]
+        base = _pair_speed(u, twin, 50)
+        st = client.send("ability_state", u, ability).get("detail")
+        res = client.send("ability", u, ability)
+        time.sleep(3)
+        on = _pair_speed(u, twin, -50)
+        rel = (on[u] / on[twin]) / (base[u] / base[twin]) if base[twin] and on[twin] and base[u] else None
+        neg[f"{ability}@{u}"] = {"accepted": res.get("ok"), "detail": str(res.get("detail"))[:120], "state": st,
+                                 "relative_speed": round(rel, 2) if rel else None}
+    slow = [k for k, v in out.items() if v["relative_speed"] and v["relative_speed"] < 0.8]
+    return {"positive": out, "negative_controls": neg, "slowed": slow,
+            "verified": bool(slow) and all(v["relative_speed"] is None or 0.8 <= v["relative_speed"] <= 1.25 for v in neg.values())}
+
+
+def t_general_ability_availability() -> dict[str, Any]:
+    """Availability before/after use (cooldown readback) and whether a target argument is accepted."""
+    keys = "com_rally+com_war_cry+att_gen_rally_03+att_gen_war_03+form_diamond"
+    before = client.send("ability_state", "1.1.1", keys).get("detail")
+    other = client.send("ability_state", "1.1.2", "com_rally+com_war_cry").get("detail")
+    probes = {}
+    e = unit(state(), "2.1.6")["pos"]
+    for label, args in (("war_cry_plain", ("s:com_war_cry",)), ("war_cry_unit_target", ("s:com_war_cry", "u:2.1.6")),
+                        ("rally_position", ("s:com_rally", f"p:{e['x']:.0f}:{e['z']:.0f}"))):
+        probes[label] = client.send("try", "1.1.1", "perform_special_ability", *args).get("detail")
+        time.sleep(1)
+        probes[label + "_after"] = client.send("ability_state", "1.1.1", "com_rally+com_war_cry").get("detail")
+    time.sleep(20)
+    later = client.send("ability_state", "1.1.1", "com_rally+com_war_cry").get("detail")
+    return {"general_before": before, "archer_has": other, "probes": probes, "after_20s": later,
+            "verified": "com_rally=1" in str(before) and "com_rally=0" in str(other)}
+
+
+ABILITY_LAB = [("setup_inventory", t_lab_setup), ("ammo_types_abba", t_ammo_types),
+               ("fire_rate_abilities", t_fire_rate_abilities), ("movement_abilities", t_move_abilities),
+               ("general_ability_availability", t_general_ability_availability)]
+
+
+# ---------- suite: rally_lab (natural routs, matched conditions, repeated) ----------
+LANES = [("1.1.2", "2.1.2"), ("1.1.3", "2.1.3"), ("1.1.4", "2.1.4"), ("1.1.5", "2.1.5")]
+CONDITIONS = ["near_rally", "near_none", "far_rally", "none"]
+
+
+def _park_general(x: float = 0, z: float = -700) -> None:
+    send("teleport", "1.1.1", f"{x:.0f}", f"{z:.0f}", "0", "30")
+    send("halt", "1.1.1")
+
+
+def _engage(attacker: str, target: str, run: bool = True, within: float = 70, max_s: float = 90) -> None:
+    """Close in first (attack orders ignore targets the attacker's side can't see), then attack."""
+    t0 = time.monotonic()
+    while time.monotonic() - t0 < max_s:
+        s = state()
+        a, t = unit(s, attacker), unit(s, target)
+        if dist(a, t) < within:
+            break
+        send("move", attacker, f'{t["pos"]["x"]:.0f}', f'{t["pos"]["z"]:.0f}', "1" if run else "0")
+        time.sleep(3)
+    send("attack", attacker, target, "1" if run else "0")
+
+
+def _natural_rout(weak: str, strong: str, max_s: float = 120) -> dict[str, Any] | None:
+    send("halt", weak)
+    _engage(strong, weak)
+    t0 = time.monotonic()
+    while time.monotonic() - t0 < max_s:
+        s = state()
+        w = unit(s, weak)
+        if w.get("shattered") or (w.get("men") or 0) <= 0:
+            send("halt", strong)
+            return {"shattered_before_rout": True}
+        if w.get("routing"):
+            send("halt", strong)
+            send("fire_at_will", strong, "0")
+            return {"tick": s["tick"], "men": w["men"], "pos": w["pos"], "secs": round(time.monotonic() - t0, 1)}
+        time.sleep(0.5)
+    send("halt", strong)
+    return None
+
+
+def _apply(condition: str, weak: str) -> dict[str, Any]:
+    p = unit(state(), weak)["pos"]
+    if condition.startswith("near"):
+        send("teleport", "1.1.1", f'{p["x"] + 15:.0f}', f'{p["z"]:.0f}', "0", "30")
+    elif condition == "far_rally":
+        send("teleport", "1.1.1", f'{p["x"]:.0f}', f'{p["z"] - 250:.0f}', "0", "30")
+    send("halt", "1.1.1")
+    time.sleep(0.5)
+    out = {"general_dist_m": round(dist(unit(state(), "1.1.1"), unit(state(), weak)), 1)}
+    if condition.endswith("_rally"):
+        out["state_before"] = client.send("ability_state", "1.1.1", "com_rally").get("detail")
+        out["ability_ok"] = client.send("ability", "1.1.1", "com_rally").get("ok")
+        time.sleep(1)
+        out["state_after"] = client.send("ability_state", "1.1.1", "com_rally").get("detail")
+    return out
+
+
+def t_rally_trials(rounds: int = 3, watch_s: float = 45) -> dict[str, Any]:
+    send("halt", "2.1.*"); send("halt", "1.1.*")
+    _park_general()
+    trials = []
+    for rnd in range(rounds):
+        for li, (weak, strong) in enumerate(LANES):
+            cond = CONDITIONS[(li + rnd) % 4]
+            s = state()
+            if unit(s, weak).get("shattered") or (unit(s, weak).get("men") or 0) < 20:
+                trials.append({"round": rnd, "lane": li, "condition": cond, "skipped": "weak unit spent"})
+                continue
+            r = _natural_rout(weak, strong)
+            if not r or r.get("shattered_before_rout"):
+                trials.append({"round": rnd, "lane": li, "condition": cond, "no_natural_rout": r})
+                continue
+            applied = _apply(cond, weak)
+            t0, stopped, shattered = time.monotonic(), None, False
+            while time.monotonic() - t0 < watch_s:
+                w = unit(state(), weak)
+                if w.get("shattered"):
+                    shattered = True
+                    break
+                if not w.get("routing"):
+                    stopped = round(time.monotonic() - t0, 1)
+                    break
+                time.sleep(0.5)
+            trials.append({"round": rnd, "lane": li, "weak": weak, "condition": cond, "rout": r, **applied,
+                           "recovered_after_s": stopped, "shattered": shattered})
+            print(json.dumps({"trial": trials[-1]}), flush=True)
+            _park_general()
+            p = unit(state(), weak)["pos"]
+            if not shattered:   # walk back to the lane, give the next trial a fresh start
+                send("move", weak, f"{[-600, -200, 200, 600][li]}", "-250", "1")
+            time.sleep(8)
+    summary = {}
+    for c in CONDITIONS:
+        rs = [t for t in trials if t.get("condition") == c and "rout" in t]
+        rec = [t["recovered_after_s"] for t in rs if t["recovered_after_s"] is not None]
+        summary[c] = {"n": len(rs), "recovered": len(rec), "median_s": sorted(rec)[len(rec) // 2] if rec else None,
+                      "times": [t["recovered_after_s"] for t in rs]}
+    near_r, near_n = summary["near_rally"], summary["near_none"]
+    fast = lambda c: [t for t in c["times"] if t is not None and t <= 5]
+    return {"trials": trials, "summary": summary,
+            "verified": near_r["n"] >= 2 and len(fast(near_r)) == near_r["n"] and not fast(near_n) and not fast(summary["none"]),
+            "note": "verified = every near+rally trial recovers within 5 s and no near/no-ability or no-general trial does"}
+
+
+def t_war_cry_trials(rounds: int = 2) -> dict[str, Any]:
+    """Our legionaries vs enemy farmers in two lanes; seconds from first enemy loss to enemy rout with the
+    general 20 m behind our unit: war cry vs no ability (alternating lanes)."""
+    lanes = [("1.1.6", "2.1.6"), ("1.1.7", "2.1.7")]
+    trials = []
+    for rnd in range(rounds):
+        for li, (ours, theirs) in enumerate(lanes):
+            cond = "war_cry" if (li + rnd) % 2 == 0 else "none"
+            s = state()
+            if unit(s, theirs).get("shattered") or (unit(s, theirs).get("men") or 0) < 20:
+                trials.append({"round": rnd, "lane": li, "condition": cond, "skipped": "enemy unit spent"})
+                continue
+            send("morale", theirs, "default")
+            o = unit(s, ours)["pos"]
+            send("teleport", "1.1.1", f'{o["x"]:.0f}', f'{o["z"] - 20:.0f}', "0", "30")
+            send("halt", "1.1.1")
+            men0 = unit(s, theirs)["men"]
+            _engage(ours, theirs)
+            t0, contact, routed, used = time.monotonic(), None, None, None
+            while time.monotonic() - t0 < 120:
+                st = state()
+                e = unit(st, theirs)
+                p = unit(st, ours)["pos"]
+                if contact is None and e["men"] < men0:
+                    contact = time.monotonic()
+                    send("teleport", "1.1.1", f'{p["x"]:.0f}', f'{p["z"] - 20:.0f}', "0", "30")
+                    send("halt", "1.1.1")
+                    if cond == "war_cry":
+                        used = {"before": client.send("ability_state", "1.1.1", "com_war_cry").get("detail"),
+                                "ok": client.send("ability", "1.1.1", "com_war_cry").get("ok"),
+                                "after": client.send("ability_state", "1.1.1", "com_war_cry").get("detail")}
+                if e.get("routing") or e.get("shattered"):
+                    routed = round(time.monotonic() - (contact or t0), 1)
+                    break
+                time.sleep(0.5)
+            send("halt", ours)
+            trials.append({"round": rnd, "lane": li, "condition": cond, "used": used, "rout_after_contact_s": routed,
+                           "enemy_men": [men0, unit(state(), theirs)["men"]],
+                           "general_dist_m": round(dist(unit(state(), "1.1.1"), unit(state(), theirs)), 1)})
+            print(json.dumps({"war_cry_trial": trials[-1]}), flush=True)
+            _park_general()
+            send("move", ours, f'{[-400, 400][li]}', "-450", "1")
+            time.sleep(25)   # let the routed enemy recover before the next round
+    return {"trials": trials, "verified": False,
+            "note": "reported only: enemy morale has no readback; see trials for rout timing per condition"}
+
+
+RALLY_LAB = [("rally_natural_rout_trials", t_rally_trials), ("war_cry_trials", t_war_cry_trials)]
+
+# ---------- suite: mod_check (this branch's controls with a mod list: MK1212, Dawnless Days) ----------
+DD_MODS = SPECS / "mods" / "dawnless_days.txt"
+FORMATION_KEYS = ("form_testudo_defensive", "form_wedge", "form_diamond", "form_testudo", "form_shield_wall", "rapid_advance")
+
+
+def _mod_inventory(mods: Path) -> dict[str, Any]:
+    from battle_bridge import unit_data
+    from game_controler.start_game_continue.launch_continue import detect_game_root
+
+    return unit_data.inventory(detect_game_root(), mods)
+
+
+def mod_check_steps(spec_name: str, mods: Path) -> list[tuple[str, Callable[[], dict[str, Any]]]]:
+    from battle_bridge import unit_data
+
+    inv_box: dict[str, Any] = {}
+
+    def loaded() -> dict[str, Any]:
+        s = state()
+        spec = load_spec(SPECS / spec_name)
+        want = [[u if isinstance(u, str) else u["type"] for u in al["units"]] for al in spec["alliances"]]
+        got = [[u["type"] for u in client.units(s, a)] for a in (1, 2)]
+        send("halt", "2.1.*"); send("fire_at_will", "2.1.*", "0")
+        send("halt", "1.1.*"); send("fire_at_will", "1.1.*", "0")
+        for t in ("2.1.2", "2.1.3"):
+            send("morale", t, "fearless")
+        inv_box["inv"] = _mod_inventory(mods)
+        return {"types": got, "verified": got == want and all(alive(s, a) for a in (1, 2))}
+
+    def orders() -> dict[str, Any]:
+        s0 = state()
+        u = unit(s0, "1.1.4")
+        send("move", "1.1.4", f'{u["pos"]["x"]:.0f}', f'{u["pos"]["z"] + 150:.0f}', "0")
+        g = unit(s0, "2.1.1")
+        send("move", "2.1.1", f'{g["pos"]["x"] + 60:.0f}', f'{g["pos"]["z"]:.0f}', "1")
+        s1 = wait_ticks(6)
+        send("halt", "1.1.4"); send("halt", "2.1.1")
+        s2 = wait_ticks(2); s3 = wait_ticks(3)
+        own, enemy, after = dist(unit(s0, "1.1.4"), unit(s1, "1.1.4")), dist(g, unit(s1, "2.1.1")), dist(unit(s2, "1.1.4"), unit(s3, "1.1.4"))
+        return {"own_moved_m": round(own, 1), "enemy_moved_m": round(enemy, 1), "after_halt_m": round(after, 1),
+                "verified": own > 3 and enemy > 3 and after < 2}
+
+    def ability() -> dict[str, Any]:
+        prof = unit_data.unit_profile(inv_box["inv"], unit(state(), "1.1.4")["type"])
+        key = next((k for k in FORMATION_KEYS if k in prof["abilities"]), None)
+        if not key:
+            return {"abilities": prof["abilities"], "verified": False, "error": "no formation ability in data"}
+        base = _pair_speed("1.1.4", "1.1.5", -60)
+        st = client.send("ability_state", "1.1.4", key).get("detail")
+        res = client.send("ability", "1.1.4", key)
+        time.sleep(3)
+        on = _pair_speed("1.1.4", "1.1.5", 60)
+        rel = (on["1.1.4"] / on["1.1.5"]) / (base["1.1.4"] / base["1.1.5"]) if base["1.1.4"] and on["1.1.5"] else None
+        neg = client.send("ability", "1.1.2", key)   # archers don't own it
+        return {"ability": key, "state": st, "accepted": res.get("ok"), "m_s_base": base, "m_s_on": on,
+                "relative_speed": rel and round(rel, 2), "not_owned_rejected": not neg.get("ok"),
+                "verified": bool(res.get("ok") and rel is not None and abs(rel - 1) > 0.2 and not neg.get("ok"))}
+
+    def shots() -> dict[str, Any]:
+        prof = unit_data.unit_profile(inv_box["inv"], unit(state(), "1.1.2")["type"])
+        allowed = set(prof["shot_types"])
+        out = {}
+        for k in sorted(allowed | {"small_arm_whistling", "artillery_flammable", "small_arm_poison"}):
+            out[k] = {"in_data": k in allowed, "accepted": bool(client.send("shot", "1.1.2", k).get("ok"))}
+        client.send("shot", "1.1.2", prof["default_shot"] or "small_arm_default")
+        return {"unit": prof["unit"], "results": out, "verified": all(v["in_data"] == v["accepted"] for v in out.values())}
+
+    def fire() -> dict[str, Any]:
+        from battle_bridge.ammo_session import fire as volley
+        prof = unit_data.unit_profile(inv_box["inv"], unit(state(), "1.1.2")["type"])
+        pairs = [("1.1.2", "2.1.2", prof["default_shot"] or "small_arm_default"),
+                 ("1.1.3", "2.1.3", "small_arm_flaming" if "small_arm_flaming" in prof["shot_types"] else prof["default_shot"])]
+        s0 = state()
+        diag = {a: {"ammo": unit(s0, a)["ammo"], "dist_m": round(dist(unit(s0, a), unit(s0, t)), 1),
+                    "target_seen_by": unit(s0, t).get("seen_by")} for a, t, _ in pairs}
+        r1 = volley(pairs, 150, 60)
+        r2 = None
+        if not all(r.get("shots", 0) > 0 for r in r1):   # retry from 60 m
+            for a, t, _ in pairs:
+                tp = unit(state(), t)["pos"]
+                send("move", a, f'{tp["x"]:.0f}', f'{tp["z"] - 60:.0f}', "1")
+            time.sleep(25)
+            r2 = volley(pairs, 150, 60)
+        ok = r2 if r2 is not None else r1
+        return {"diag": diag, "volleys": r1, "retry_from_60m": r2, "verified": all(r.get("shots", 0) > 0 for r in ok)}
+
+    return [("loaded_units", loaded), ("orders_own_and_enemy", orders), ("formation_ability_vs_twin", ability),
+            ("shot_types_match_data", shots), ("archers_fire_default_and_flaming", fire)]
+
 def main() -> int:
     suites: dict[str, Callable[[], None]] = {
         "orders": lambda: run_suite("orders", spec_xml("romans_vs_vandals.json"), ORDERS),
@@ -980,6 +1520,21 @@ def main() -> int:
         "options": suite_options,
         "campaign": suite_campaign,
         "campaign_siege": suite_campaign_siege,
+        "auto_siege": lambda: run_suite("auto_siege", spec_xml(SIEGE_SPEC), [("ravenna_auto", lambda: t_auto_siege(SIEGE_SPEC))],
+                                        ready_timeout=240),
+        "auto_siege_londinium": lambda: run_suite("auto_siege_londinium", spec_xml("londinium_enemy_assault.json"),
+                                                  [("londinium_auto", lambda: t_auto_siege("londinium_enemy_assault.json"))],
+                                                  ready_timeout=240),
+        "ability_lab": lambda: run_suite("ability_lab", spec_xml(LAB), ABILITY_LAB),
+        "rally_lab": lambda: run_suite("rally_lab", spec_xml("rally_lab.json"), RALLY_LAB),
+        "mod_check_mk1212": lambda: run_suite("mod_check_mk1212", spec_xml("mod_check_mk1212.json"),
+                                              mod_check_steps("mod_check_mk1212.json", MK1212_MODS), mods=MK1212_MODS),
+        "mod_check_dd": lambda: run_suite("mod_check_dd", spec_xml("mod_check_dd.json"),
+                                          mod_check_steps("mod_check_dd.json", DD_MODS), mods=DD_MODS),
+        "auto_siege_mk1212": lambda: run_suite("auto_siege_mk1212", spec_xml(SIEGE_SPEC), [("ravenna_auto_mk1212", lambda: t_auto_siege(SIEGE_SPEC))],
+                                               ready_timeout=300, mods=MK1212_MODS),
+        "auto_siege_dd": lambda: run_suite("auto_siege_dd", spec_xml(SIEGE_SPEC), [("ravenna_auto_dd", lambda: t_auto_siege(SIEGE_SPEC))],
+                                           ready_timeout=300, mods=DD_MODS),
     }
     names = sys.argv[1:] or ["orders"]
     for n in names:

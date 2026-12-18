@@ -208,8 +208,22 @@ end
 -- ---------- unit controllers ----------
 -- Selector: "1.1.3" (one unit), "1.1.2+1.1.3" (group, one army), "1.1.*" (whole army, any alliance).
 -- Taking control stops the native AI from steering those units until they are released.
+local function army_count(key)                       -- units in army "a.r" now (ids are slot indices)
+    local a, r = string.match(key or "", "^(%d+)%.(%d+)$")
+    return a and tonumber(call(call(army_at(tonumber(a), tonumber(r)), "units"), "count")) or -1
+end
+
+local stale = {}                                     -- controllers whose ids went stale (roster changed)
+
 local function controller(sel)
-    if controllers[sel] then return controllers[sel].uc end
+    local c = controllers[sel]
+    if c then
+        -- A unit leaving shifts every later slot (live, Alexandria tick 313): "1.1.11" then names the
+        -- old 1.1.12. A cached controller would keep ordering the old unit, so rebuild it.
+        if army_count(c.army) == c.count then return c.uc end
+        stale[#stale + 1] = c; controllers[sel] = nil
+        log("roster of " .. c.army .. " changed; controller for " .. sel .. " rebuilt")
+    end
     local army_key, units, ids = nil, {}, {}
     local wa, wr = string.match(sel or "", "^(%d+)%.(%d+)%.%*$")
     if wa then
@@ -231,16 +245,28 @@ local function controller(sel)
     local a, r = string.match(army_key, "^(%d+)%.(%d+)$")
     local uc = army_at(tonumber(a), tonumber(r)):create_unit_controller()
     for _, u in ipairs(units) do uc:add_units(u) end
-    controllers[sel] = { uc = uc, ids = ids }
+    controllers[sel] = { uc = uc, ids = ids, army = army_key, count = army_count(army_key) }
     return uc
 end
 
 local function release(sel)                          -- free every controller sharing a unit with sel
     local mine, n = controllers[sel] and controllers[sel].ids or {}, 0
+    if not controllers[sel] then                     -- not cached (yet): match by the ids in sel
+        local wa, wr = string.match(sel or "", "^(%d+)%.(%d+)%.%*$")
+        if wa then
+            for i = 1, army_count(wa .. "." .. wr) do mine[wa .. "." .. wr .. "." .. i] = true end
+        else
+            for id in string.gmatch(sel or "", "[^+]+") do mine[id] = true end
+        end
+    end
     for s, c in pairs(controllers) do
         local shared = false
         for id in pairs(mine) do if c.ids[id] then shared = true; break end end
         if shared then pcall(function() c.uc:release_control() end); controllers[s] = nil; n = n + 1 end
+    end
+    local army = string.match(sel or "", "^(%d+%.%d+)%.")
+    for i = #stale, 1, -1 do                         -- stale ids can't be matched: free the army's
+        if stale[i].army == army then pcall(function() stale[i].uc:release_control() end); table.remove(stale, i); n = n + 1 end
     end
     return n
 end
@@ -352,6 +378,15 @@ local GLOBAL = {
         end
         return "can:" .. table.concat(yes, "+")
     end,
+    ability_state = function(t)                      -- ability_state <id> <k1+k2..>: per key can 1/0 + current
+        local unit = unit_by_id(t[3]) or error("ability_state needs one unit id")
+        local parts = {}
+        for k in string.gmatch(t[4] or "", "[^+]+") do
+            local ok, can = pcall(invoke, unit, "can_perform_special_ability", k)
+            parts[#parts + 1] = k .. "=" .. (ok and (can and "1" or "0") or "err")
+        end
+        return table.concat(parts, ",") .. ";current=" .. tostring(call(unit, "current_special_ability"))
+    end,
     methods = function(t)                            -- methods unit <id> | uc <sel> | vehicle <i> | equipment | building <i> | battle
         local k, v = t[3], t[4]
         local obj = (k == "unit" and unit_by_id(v)) or (k == "uc" and controller(v)) or (k == "vehicle" and vehicle(v))
@@ -371,14 +406,17 @@ local GLOBAL = {
         table.sort(names)
         return type(obj) .. ": " .. table.concat(names, " ")
     end,
-    try = function(t)                                -- try <sel> <uc method> [b:<i>|v:<i>|n:<num>|t|f ...] (probing)
+    try = function(t)                                -- try <sel> <uc method> [b:<i>|v:<i>|n:<num>|s:<key>|u:<id>|p:<x>:<z>|t|f ...]
         local uc = controller(t[3])
         local fn = uc[t[4]] or error("no unit_controller method " .. tostring(t[4]))
         local args = {}
         for i = 5, #t do
             local kind, val = string.match(t[i], "^(%a):(.+)$")
+            local px, pz = string.match(val or "", "^([%-%d%.]+):([%-%d%.]+)$")
             args[#args + 1] = (kind == "b" and building(val)) or (kind == "v" and vehicle(val))
-                              or (kind == "n" and tonumber(val)) or (t[i] == "t") or false
+                              or (kind == "n" and tonumber(val)) or (kind == "s" and val)
+                              or (kind == "u" and unit_by_id(val)) or (kind == "p" and px and vec(px, pz))
+                              or (t[i] == "t") or false
         end
         local ok, err = pcall(fn, uc, unpack(args))
         return t[4] .. (ok and " ok" or (" error: " .. tostring(err)))

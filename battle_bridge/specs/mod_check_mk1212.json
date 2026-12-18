@@ -1,0 +1,31 @@
+{
+  "map": "terrain/battles/ad_decimum/",
+  "type": "land_normal",
+  "time_of_day": "day",
+  "season": "Summer",
+  "duration": 1800,
+  "skip_deployment": true,
+  "weather": "Weather\\ROME_Med\\default\\Land\\day\\dry\\morn_med_1.environment",
+  "alliances": [
+    {
+      "faction": "mk_fact_england",
+      "deployment": {"x": 0, "z": -300, "width": 1800, "height": 500},
+      "units": [
+        {"type": "mk_eng_t1_king_bodyguard", "x": 0, "z": -500, "general": true},
+        {"type": "mk_eng_t1_longbowmen", "x": -300, "z": -240},
+        {"type": "mk_eng_t1_longbowmen", "x": 300, "z": -240},
+        {"type": "mk_bur_t1_mounted_serjeants", "x": -650, "z": -450},
+        {"type": "mk_bur_t1_mounted_serjeants", "x": -550, "z": -450}
+      ]
+    },
+    {
+      "faction": "mk_fact_scotland",
+      "deployment": {"x": 0, "z": 200, "width": 1800, "height": 900},
+      "units": [
+        {"type": "mk_sco_t1_general_bodyguard", "x": 0, "z": 600, "general": true},
+        {"type": "mk_sco_t1_pikemen", "x": -300, "z": -130, "angle": 0.0},
+        {"type": "mk_sco_t1_pikemen", "x": 300, "z": -130, "angle": 0.0}
+      ]
+    }
+  ]
+}

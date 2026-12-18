@@ -1,6 +1,6 @@
 # Battle bridge: technical overview
 
-Status on 18 December 2026. Everything marked ✔ was verified **live** from game readback (positions, ammo, kills, wall health, phases) via `battle_bridge/live_tests.py` or direct bridge probes. How to run it: [HOW_TO_RUN_BATTLE_LIVE_TESTS.md](HOW_TO_RUN_BATTLE_LIVE_TESTS.md). Results: `docs/agents/experiment-log.md` (14, 17 and 18 Dec). Open work: `TODO_battles.txt`.
+Status on 18 December 2026. Everything marked ✔ was verified **live** from game readback (positions, ammo, kills, wall health, phases) via `battle_bridge/live_tests.py` or direct bridge probes. How to run it: [HOW_TO_RUN_BATTLE_LIVE_TESTS.md](HOW_TO_RUN_BATTLE_LIVE_TESTS.md). Results: `docs/agents/experiment-log.md` (14, 17 and 18 Dec; 18 Dec "five gaps" entry for siege automation, abilities and ammo). Open work: `TODO_battles.txt`.
 
 Goal: LLMs command every side of a battle (player army, enemy AI armies, allied armies of other factions). Nothing assumes "alliance 1 = us".
 
@@ -17,6 +17,9 @@ Goal: LLMs command every side of a battle (player army, enemy AI armies, allied 
 | `battle_bridge/packs.py` | Read-only pack access: shipped battle XMLs (`shipped_battle_xml`, `swap_sides`), db keys + spec validation (`validate_spec`, vanilla + mod lists). |
 | `battle_bridge/launch_battle.py` | Shared install / backup / launch / teardown (`start`, `stop`, `launched`), campaign hook install. CLI for hand play. |
 | `battle_bridge/live_tests.py` | Live suites: `orders ai_free controls morale rally combat siege ravenna siege_artillery naval options campaign campaign_siege`; `campaign_session()` = disposable campaign save + hook + cleanup. |
+| `battle_bridge/siege.py` | Crew binding without vehicle types, role from crew geometry, `EngineAssault` (automatic gate/wall piece selection, recovery, damage attribution), `SiegeDesk` (runs validated `breach_gate` / `assault_wall`), learned piece hints (`runtime/gate_hints.json`). |
+| `battle_bridge/unit_data.py` | Read-only inventory from installed db tables: unit abilities, missile weapon, allowed shot types (vanilla + mod list). |
+| `battle_bridge/ammo_session.py` | Live ammo session (`specs/ammo_lab.json`): flaming for visual check, default vs whistling volleys; stays open until `runtime/stop_session`. |
 | `battle_bridge/record.py` | Record a battle a human plays (`--spec`, `--shipped`, `--campaign <save>`): per-second changes + engine command events (`runtime/recording.jsonl`). |
 | `battle_bridge/specs/*.json` | Battle setups (field, ally, versus, siege, naval, MK1212). |
 | `ai_agent/battle_ai/` | LLM layer: `orders.py` (validate model JSON), `run_battle.py` (one model), `run_versus.py` (two models). |
@@ -98,8 +101,8 @@ Selector: `1.1.3`, `1.1.2+1.1.3` (one army) or `1.1.*` (whole army), for any all
 | `attack <sel> <target> [run]` | `attack_unit` | ✔ only for **visible** targets (unseen ones are ignored silently) |
 | `attack_location <sel> x z` | `attack_location` | ✔ archers and ballistae (only in range; does not move the unit) |
 | `fire_at_will 0/1`, `melee 0/1`, `run 0/1`, `withdraw [run]` | same names | ✔ fire on/off by ammo; melee: archers charge to 9 m; run 2.4 -> 5.4 m/s; withdraw (engaged units only) |
-| `ability <key>` / `can_ability <id> <k1+k2>` | `perform_special_ability` | ✔ by effect: defensive testudo 1.24 -> 0 m/s, diamond 1.63 -> 0.62 m/s. `current_special_ability` never reports it. |
-| `shot <type>` | `change_shot_type` | ✔ engine-validated (flaming accepted, invalid rejected); no readback |
+| `ability <key>` / `can_ability <id> <k1+k2>` / `ability_state <id> <k1+k2>` | `perform_special_ability` (one argument only) | ✔ by effect, matrix in §5b. A key the unit does not own raises an engine error. `current_special_ability` stays `none` and `can_perform` stays true after use (no activation/cooldown readback). |
+| `shot <type>` | `change_shot_type` | ✔ engine-validated against the unit's data (11/11 matched, §5b); flaming confirmed visually by the user; no getter for the active type |
 | `morale default\|fearless\|rout` | `morale_behavior_*` | ✔ `rout` routs a unit; `fearless` ends a rout within 1 s; `default` does not end one |
 | `teleport <sel> x z deg [width]` | `teleport_to_location` | ✔ deployment placement of own, allied and enemy units (≤5.3 m) |
 | `attack_building <sel> <i> [run] [piece]` | `attack_building` | ✔ onager vs wall 1.0 -> 0.8. Alexandria ram: piece 2. Ravenna ram: piece 5. Wall crews: piece 1 (§5a). |
@@ -110,7 +113,8 @@ Selector: `1.1.3`, `1.1.2+1.1.3` (one army) or `1.1.*` (whole army), for any all
 | `release <sel>` | `release_control` on every cached controller that shares a unit | ✔ |
 | `ui_dump`, `ui_click`, `building_names`, `ping` | UI / diagnostics | ✔ |
 | `methods <unit\|uc\|vehicle\|equipment\|building\|battle> [id]` | metatable listing | ✔ lists the engine methods of an object (the wiki was unreachable) |
-| `try <sel> <uc method> [b:i\|v:i\|n:x\|t\|f ...]` | any `unit_controller` method | ✔ probing: b = building, v = vehicle, n = number, t/f = bool |
+| `try <sel> <uc method> [b:i\|v:i\|n:x\|s:key\|u:id\|p:x:z\|t\|f ...]` | any `unit_controller` method | ✔ probing only (never model output): b = building, v = vehicle, n = number, s = string, u = unit, p = position, t/f = bool |
+| `breach_gate` / `assault_wall` (model actions, not bridge verbs) | `siege.SiegeDesk` -> `attack_building` | ✔ Ravenna + Londinium (§5a) |
 
 ### 5a. Siege engines — Alexandria and Ravenna verified 18 Dec
 
@@ -145,15 +149,41 @@ The `siege` suite now uses Ravenna too. The separate `siege_artillery` variant a
 
 The target piece depends on gate geometry. Here **roman_fort_gateway_e used 5**. Pieces 2–4 produced events without moving the ram. Alexandria's **eastern_fort_small_wall_gateway_a used 2**. These are observations on two fixtures. Check the actual target, ordered position and movement before generalizing. Enemy deployment can reshuffle crews even with explicit XML positions. The Ravenna suite checks initial officer proximity and tower height and fails on unexpected assignments.
 
-#### Proposed automatic gate targeting (design only, 18 Dec)
+#### Automatic siege targeting (`battle_bridge/siege.py`, live 18 Dec)
 
-The model should eventually request a breach, e.g. `{"action":"breach_gate","units":["2.1.4"],"target":1757}`. This is **not** in the eight-action model schema today. Python owns crew matching, retries, approach paths and evidence. Keep raw `try` and arbitrary Lua inaccessible to model output.
+Model JSON `{"action":"breach_gate","units":["2.1.4"],"target":<gate i>}` or `assault_wall` (ladder/tower) is validated by `orders.py` (one own unit, an intact fortification index of the right kind) and executed by `SiegeDesk`. Raw `try` and Lua are never reachable from model output.
 
-1. Check unit ownership, current identity, crew/vehicle pairing, gate health and visibility. Refuse ambiguous assignments. Record the current vehicle, gate anchor, health and ordered destination before issuing anything. Native AI may already be moving.
-2. Try one positive piece index at a time at walk. Prefer a previously verified mapping for the same gate asset and game/mod context, then known candidates and a bounded ascending search without duplicates. Start with 2 for Alexandria's gate and 5 for Ravenna's. Stop on a confirmed out-of-range upper bound, loss of crew, a replaced order, battle end or retry/time limit.
-3. Wait for fresh ticks between attempts. An acknowledgment or Attack Building event does not establish movement. A matching destination is provisional. Give the engine time to turn and check vehicle progress toward the anchor. Once a crew is responding, stop probing. Do not overwrite a working attack. If it stalls, distinguish a path obstruction from a rejected piece and try a limited waypoint recovery.
-4. Confirm repeated health loss while the ram is at the gate. Exclude artillery and other attackers before learning a mapping. Damage and stopping distance vary between gates. Cache only verified results with the asset and context, never a battle-local building ID. Revalidate next encounter and invalidate a failed hint. Report a breach only at zero health, and verify passage separately.
-5. Return explicit failure or uncertainty when evidence runs out. Log attempts, rejection details, ticks, movement, damage and interference. Replay both recorded sieges plus false positives before testing on a new settlement.
+1. **Crew binding** (`bind_crews`) over a window of ≥5 fresh states with an unchanged roster. Per vehicle and unit, evidence per sample: centre overlap <0.5 m (pre-attachment, campaign), officer within 8 m **and** crew width, idle ordered position within 6 m. Strong evidence (overlap, officer + width) beats an officer that only stands close; a rival with the same kind of evidence makes the vehicle ambiguous unless paired movement (crew moving with the vehicle ≥80 %) separates them. One unit can't crew two vehicles. Rejected vehicles are reported, never guessed.
+2. **Roles from geometry:** attached crew width (vanilla, MK1212) 9.0 = ram, 5.6 = ladder, 7.0 = tower; officer >10 m above the vehicle = tower. Held on Alexandria, Ravenna (×2) and Londinium with three unit types. The XML equipment order matched vehicle index in all custom battles but is only a cross-check: a conflict rejects the binding. When geometry gives no role and nothing contradicts the battle's equipment list (Dawnless Days ram crew), the listed role is used and reported as `role_source: equipment list`. Without a list (campaign; Alexandria after deployment, widths not attached yet) the role stays unknown and siege actions are refused.
+3. **Piece selection** (`EngineAssault`): verified hint for the gate **asset** first (`SEED_PIECES` + learned `runtime/gate_hints.json`), then 1..8 one at a time. A piece is accepted only when the crew's ordered destination moves to within 18 m of the anchor on a fresh tick (wrong pieces leave it unchanged: Ravenna 2–4, Alexandria crew 12 piece 1, Londinium 1–2). An "out of range" error bounds the search. A native destination already at the target is halted first so a response is attributable.
+4. **Approach and recovery:** progress toward the anchor; after 30 ticks without progress: 1) waypoint 35 m in front of the target on the engine's side, 2) sidestep, then fail; walls retarget to the next nearest wall (deterministic) after two recoveries. A docked wall engine without ascent re-issues the attack (max 2).
+5. **Evidence:** a gate hit counts only with the ram ≤12 m from the anchor and no own shooting (ammo per living man) or artillery; a hint is learned after 2 attributable hits and invalidated when it fails later. Breach = health 0. Wall ascent = crew ≥5 m above the vehicle (tower: formation centre only, its officer starts on the deck) within 30 m of the anchor and moving ≥5 m along the parapet away from the engine. Crossing = unit centre ≥15 m past the anchor on the far side at ground level (`siege.crossed`).
+6. Unit ids shift when the roster shrinks; the assault rebinds from the vehicle (strict, same type) or fails. The Lua controller cache is rebuilt when an army's unit count changes.
+
+Live (`live_tests.py auto_siege` / `auto_siege_londinium`, enemy Saxons scripted):
+
+| | Ravenna (regression) | Londinium tile (unseen, new armies) |
+|---|---|---|
+| Binding | ram 2.1.4, ladder 2.1.2, tower 2.1.3, 0 rejected | same, 0 rejected |
+| Gate | `roman_fort_gateway_e` (index 1800 this launch, 1757 before) | `western_fort_small_wall_gateway_a` #11 |
+| Pieces | hint 5, accepted first try | 1, 2 no change; 3 accepted; learned 3 |
+| Damage | 8 hits at 6.33 m, all attributable, health 0 | 8 hits, all attributable, health 0 |
+| Reserve crossing | ✔ | ✔ |
+| Ladder | ✘ stalled 80 m short (old sidestep recovery) | ✔ officer y 28 (parapet), moved along the wall |
+| Tower | ✔ formation on the parapet | ✘ docked 13.6 m from the wall, crew stepped off to the ground |
+| Negatives (ladder→gate, infantry→gate, ram→wall) | all refused | all refused |
+
+With mod lists loaded (Ravenna spec, `auto_siege_mk1212` / `auto_siege_dd`), after the recovery changes:
+
+| | MK1212 | Dawnless Days |
+|---|---|---|
+| Binding | geometry, all three | ladder/tower by geometry; ram crew width differs under DD, role from the battle's equipment list (`role_source`) |
+| Gate | hint 5 first try, 1 stall recovery, 22 attributable hits, breached | hint 5 first try, 26 attributable hits, breached |
+| Reserve crossing | ✔ | ✔ |
+| Ladder / tower on wall | ✔ (ladder after 1 docked re-issue) / ✔ | ✔ / ✔ (2 re-issues each) |
+| Negatives | refused | refused |
+
+Gate damage per hit depends on the mod (8 hits vanilla, 22 MK1212, 26 DD). The learned-hint key takes a caller-supplied context (`SiegeDesk(context=...)`); the suites still use `vanilla`, so mod runs share the vanilla key (the same piece 5 worked in all three). Not re-run: the vanilla Ravenna ladder and Londinium tower after the recovery changes. Building indices change between launches of the same battle: never cache them. Offline replays of both 18 Dec captures reproduce every recorded outcome (`tests/test_battle_siege.py`).
 
 ### Taking armies away from the native AI (`live_tests.py ai_free`) ✔
 
@@ -164,9 +194,41 @@ The model should eventually request a breach, e.g. `{"action":"breach_gate","uni
 
 ### General abilities
 
-- `com_rally` has no measurable effect on a script-forced rout.
-- In a natural rout during combat, the general teleported next to the routing unit and `com_rally` was accepted. The unit stopped routing 20 s later. That is plausible but not proven, because units also recover on their own.
-- War cry: no readback.
+- `com_rally` / `com_war_cry` given through the XML: `ability_state` shows them on the general only (archers 0). `att_gen_*` are 0 unless granted.
+- `perform_special_ability` takes exactly one argument: a unit or position target raises "expecting one argument". Rally and war cry are area abilities around the general; there is no target.
+- No activation readback: availability stays 1 right after use and 20 s later; `current_special_ability` stays `none`.
+- `com_rally` has no measurable effect on a script-forced rout (not evidence either way). One natural rout recovered 20 s after rally (17 Dec): plausible, not proven. The matched-condition suite (`live_tests.py rally_lab`: near+rally, near without ability, far+rally, no general; repeated; plus war cry vs none) is written but **not run**: the user closed the ability work after visual confirmations. Rally and war cry effects remain unproven.
+
+### 5b. Ability and ammo matrix (vanilla, 18 Dec; mods below)
+
+Denominator from installed data (`unit_data.py`): **30 distinct unit abilities** on 875 land units (`a_mp_test_5` is a test entry), plus 15 general abilities (`com_*`, `att_gen_*`); **8 shot types** on 371 missile units. Measured with a twin unit of the same type as concurrent control (`live_tests.py ability_lab`).
+
+| Ability | Unit | Target | Accepted | Measured effect | Notes |
+|---|---|---|---|---|---|
+| form_testudo_defensive | legio comitatenses | self | ✔ | 1.24 -> 0 m/s (twin 1.20 -> 1.39) | ✔ |
+| form_diamond | equites promoti | self | ✔ | speed ×0.24 vs twin | ✔ |
+| form_wedge | Moorish light cavalry | self | ✔ | speed ×0.19 vs twin | ✔ |
+| rapid_advance | Vandal berserkers | self | ✔ | speed ×1.29 vs twin | ✔, also seen by the user |
+| form_testudo, form_shield_wall | palatina guards | self | ✔ | ×1.13 / ×1.14 (no slowdown) | effect not shown by speed |
+| quick_reload | ballistarii | self | ✔ | invalid trial (unit barely firing, 0.28 vs 6.32 shots/s) | unproven |
+| precision_shot | sagittarii | self | ✔ | fire rate ×0.75 vs twin | single trial |
+| frenzy | berserkers, Moorish cavalry | self | in data | not measured | untested |
+| com_rally, com_war_cry | general | area | ✔ | see General abilities | unproven |
+| any ability the unit lacks (4 cases) / bogus key | — | — | ✘ engine error | speed ×0.92–1.05 | negative controls ✔ |
+| other 21 unit abilities (douse_fire, use_the_whip, steady_retreat, form_hoplite_phalanx, refill_ammo, …) | — | — | — | — | untested |
+
+| Shot type | Unit | Accepted | Effect |
+|---|---|---|---|
+| small_arm_default / flaming / heavy / whistling | sagittarii (bow) | ✔ all four | flaming: seen by the user; whistling vs default on armoured nobles: 0 kills/234 vs 13/391 (one trial) |
+| small_arm_poison, artillery_flammable, bogus | sagittarii | ✘ ("does not support this shot type") | — |
+| small_arm_flaming | legionaries (javelin, default only) | ✘ | — |
+| small_arm_whistling | equites promoti | ✘ | — |
+| small_arm_heavy | ballistarii | ✔ | — |
+| small_arm_flaming | general (no missile) | ✘ | — |
+
+Acceptance matched the data inventory in 11/11 cases (vanilla), 7/7 MK1212 longbowmen (default, heavy, extended, flaming accepted; whistling, poison, artillery rejected) and 5/5 Dawnless Days Gondor archers (default, flaming).
+
+Mods (`live_tests.py mod_check_mk1212` / `mod_check_dd`, own + enemy orders, formation ability vs twin, shot types, archers firing default and flaming, all 5/5 each): MK1212 `form_wedge` on mounted serjeants ×0.49; DD `form_testudo_defensive` on Gondor citadel guard 0 m/s; abilities a unit lacks rejected in both. Mods use `a_mp_test_*` keys as real abilities (DD: most units), so they count in a mod's denominator. Dawnless Days faction keys are `rom_fact_*` (e.g. `rom_fact_gondor`): the plain name `gondor` passes `validate_spec` (it checks against every string in the table) but crashes Attila on load. A sagittarii unit that had fired ~2,240 arrows later refused whistling it had accepted earlier (probably ammo-dependent). There is no getter for the active type (unit methods listed live); the selected type is inferred from accepted switch + damage or visuals.
 
 ---
 
@@ -222,6 +284,7 @@ The human always commands alliance 0, and in a siege the engine makes alliance 0
 - `UIComponent` is a callable table in battle. `battle:ui_component("layout")` works; `UICreated` does not reach our script.
 - `building:is_garrisoned` is not a plain getter. `army:ships()` is empty in naval battles (ships are ordinary units, `att_shp_*`).
 - Attacks ignore unseen targets. Released AI armies resume their own plan (the Vandals defend ~900 m west).
+- Unit ids (`a.r.u`) are slot indices and shift when a unit leaves; in campaign battles names shift too. Building indices change between launches of the same custom battle.
 - Battle-Lua prints go to `<game>/TWASE/logs/twase-*.log` (`[Lua] [llm_battle] ...`).
 
 ---

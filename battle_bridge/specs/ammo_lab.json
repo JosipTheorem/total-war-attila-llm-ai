@@ -1,0 +1,29 @@
+{
+  "map": "terrain/battles/ad_decimum/",
+  "type": "land_normal",
+  "time_of_day": "day",
+  "season": "Summer",
+  "duration": 3600,
+  "skip_deployment": true,
+  "weather": "Weather\\ROME_Med\\default\\Land\\day\\dry\\morn_med_1.environment",
+  "alliances": [
+    {
+      "faction": "att_fact_eastern_roman_empire",
+      "deployment": {"x": 0, "z": -300, "width": 1800, "height": 500},
+      "units": [
+        {"type": "att_rom_palatina_guards", "x": 0, "z": -500, "general": {"stars": 3}},
+        {"type": "att_rom_sagittarii", "x": -300, "z": -240},
+        {"type": "att_rom_sagittarii", "x": 300, "z": -240}
+      ]
+    },
+    {
+      "faction": "att_fact_vandali",
+      "deployment": {"x": 0, "z": 200, "width": 1800, "height": 900},
+      "units": [
+        {"type": "att_ger_vandal_warlord", "x": 0, "z": 600, "general": {"name": 2147350406, "stars": 3}},
+        {"type": "att_ger_jewelled_nobles", "x": -300, "z": -140, "angle": 0.0},
+        {"type": "att_ger_jewelled_nobles", "x": 300, "z": -140, "angle": 0.0}
+      ]
+    }
+  ]
+}

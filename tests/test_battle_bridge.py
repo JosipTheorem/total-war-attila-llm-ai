@@ -243,6 +243,51 @@ class ReleaseSharedControllerTests(BattleScriptLuaTests):
         pass
 
 
+@unittest.skipIf(lupa is None, "lupa not installed")
+class RosterShiftTests(BattleScriptLuaTests):
+    """Unit ids are slot indices: when a unit leaves, cached controllers must not keep ordering it."""
+
+    def run_lua(self, rt, first, second):
+        src = (REPO / "battle_bridge" / "battle_script.lua").read_text(encoding="utf-8")
+        mock = self.MOCK.replace("local army = {units=function() return coll({u1, u2}) end,",
+                                 "roster = {u1, u2}\n    local army = {units=function() return coll(roster) end,")
+        L = lupa.LuaRuntime()
+        L.execute("print = function() end")
+        L.execute(mock)
+        L.execute(src.replace("__LLM_BATTLE_DIR__", rt.as_posix()))
+        (rt / "command.txt").write_text(first)
+        L.execute("llm_battle_tick()")
+        L.execute("table.remove(roster, 1)")            # unit 1 leaves: old 1.1.2 is now 1.1.1
+        with (rt / "command.txt").open("a") as fh:
+            fh.write(second)
+        L.execute("llm_battle_tick()")
+        return L, list(L.globals().orders.values())
+
+    def test_cached_controller_rebuilt_after_roster_change(self):
+        with tempfile.TemporaryDirectory() as d:
+            L, orders = self.run_lua(Path(d), "c1 move 1.1.1 1 1\n", "c2 move 1.1.1 2 2\nc3 release 1.1.*\n")
+            self.assertEqual(orders[:2], ["goto a1_u1 1 1", "goto a1_u2 2 2"])
+            self.assertIn("release a1_u1", orders)       # the stale controller is freed with its army
+            self.assertIn("release a1_u2", orders)
+
+    def test_ability_state_and_typed_try(self):
+        with tempfile.TemporaryDirectory() as d:
+            rt = Path(d)
+            src = (REPO / "battle_bridge" / "battle_script.lua").read_text(encoding="utf-8")
+            L = lupa.LuaRuntime()
+            L.execute("print = function() end")
+            L.execute(self.MOCK)
+            L.execute(src.replace("__LLM_BATTLE_DIR__", rt.as_posix()))
+            (rt / "command.txt").write_text("c1 ability_state 1.1.1 com_rally+form_x\nc2 try 1.1.1 goto_location p:5:-7 t\n")
+            L.execute("llm_battle_tick()")
+            res = {r["id"]: r for r in client.read_results(rt)}
+            self.assertEqual(res["c1"]["detail"], "com_rally=err,form_x=err;current=nil")  # mock unit lacks the getters
+            self.assertIn("goto a1_u1 5 -7", list(L.globals().orders.values()))
+
+    def test_state_and_commands_round_trip(self):
+        pass
+
+
 class ResetRuntimeTests(unittest.TestCase):
     def test_reset_clears_one_shot_flags(self):
         from battle_bridge.launch_battle import reset_runtime

@@ -1,0 +1,31 @@
+{
+  "map": "terrain/battles/ad_decimum/",
+  "type": "land_normal",
+  "time_of_day": "day",
+  "season": "Summer",
+  "duration": 1800,
+  "skip_deployment": true,
+  "weather": "Weather\\ROME_Med\\default\\Land\\day\\dry\\morn_med_1.environment",
+  "alliances": [
+    {
+      "faction": "rom_fact_gondor",
+      "deployment": {"x": 0, "z": -300, "width": 1800, "height": 500},
+      "units": [
+        {"type": "gon_denethor", "x": 0, "z": -500, "general": true},
+        {"type": "gon_archers", "x": -300, "z": -240},
+        {"type": "gon_archers", "x": 300, "z": -240},
+        {"type": "gon_citadel_guard", "x": -650, "z": -450},
+        {"type": "gon_citadel_guard", "x": -550, "z": -450}
+      ]
+    },
+    {
+      "faction": "rom_fact_mordor",
+      "deployment": {"x": 0, "z": 200, "width": 1800, "height": 900},
+      "units": [
+        {"type": "mor_uruk_bodyguards", "x": 0, "z": 600, "general": true},
+        {"type": "mor_morgul_orcs", "x": -300, "z": -130, "angle": 0.0},
+        {"type": "mor_morgul_orcs", "x": 300, "z": -130, "angle": 0.0}
+      ]
+    }
+  ]
+}

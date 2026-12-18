@@ -1,0 +1,37 @@
+{
+  "map": "terrain/battles/ad_decimum/",
+  "type": "land_normal",
+  "time_of_day": "day",
+  "season": "Summer",
+  "duration": 3600,
+  "skip_deployment": true,
+  "weather": "Weather\\ROME_Med\\default\\Land\\day\\dry\\morn_med_1.environment",
+  "alliances": [
+    {
+      "faction": "att_fact_eastern_roman_empire",
+      "deployment": {"x": 0, "z": -300, "width": 1800, "height": 500},
+      "units": [
+        {"type": "att_rom_palatina_guards", "x": 0, "z": -500, "general": {"stars": 5}, "abilities": ["com_rally", "com_war_cry"]},
+        {"type": "att_rom_civilian_farmers", "x": -600, "z": -250},
+        {"type": "att_rom_civilian_farmers", "x": -200, "z": -250},
+        {"type": "att_rom_civilian_farmers", "x": 200, "z": -250},
+        {"type": "att_rom_civilian_farmers", "x": 600, "z": -250},
+        {"type": "att_rom_legio_comitatenses", "x": -400, "z": -450},
+        {"type": "att_rom_legio_comitatenses", "x": 400, "z": -450}
+      ]
+    },
+    {
+      "faction": "att_fact_vandali",
+      "deployment": {"x": 0, "z": 200, "width": 1800, "height": 900},
+      "units": [
+        {"type": "att_ger_vandal_warlord", "x": 0, "z": 650, "general": {"name": 2147350406, "stars": 3}},
+        {"type": "att_ger_vandal_berserkers", "x": -600, "z": 50},
+        {"type": "att_ger_vandal_berserkers", "x": -200, "z": 50},
+        {"type": "att_ger_vandal_berserkers", "x": 200, "z": 50},
+        {"type": "att_ger_vandal_berserkers", "x": 600, "z": 50},
+        {"type": "att_ger_civilian_farmers", "x": -400, "z": 150, "angle": 3.14},
+        {"type": "att_ger_civilian_farmers", "x": 400, "z": 150, "angle": 3.14}
+      ]
+    }
+  ]
+}

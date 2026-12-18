@@ -30,7 +30,7 @@ RUNTIME_DIR = Path(__file__).resolve().parent / "runtime"
 VERBS = {
     "move", "attack", "attack_location", "halt", "withdraw", "fire_at_will", "rotate", "formation", "melee",
     "run", "ability", "shot", "morale", "teleport", "place", "attack_building", "climb", "occupy_vehicle",
-    "ping", "speed", "end_phase", "release", "reinforce", "can_ability", "methods", "try", "building_names", "ui_dump", "ui_click",
+    "ping", "speed", "end_phase", "release", "reinforce", "can_ability", "ability_state", "methods", "try", "building_names", "ui_dump", "ui_click",
 }
 # Engine group formations (db/formations_to_subcultures, vanilla).
 FORMATIONS = {

@@ -115,9 +115,23 @@ python battle_bridge/live_tests.py naval      # shipped Cartagena: ship movement
 python battle_bridge/live_tests.py options    # other maps, night/winter/snow, campaign tile, our siege + naval specs, MK1212 units
 python battle_bridge/live_tests.py campaign   # real campaign battle (AI_ARMY_IN_OPEN.save, MK1212): fight click, reinforcements, end, back to map
 python battle_bridge/live_tests.py campaign_siege  # Aksum siege.save (vanilla): Alexandria assault, script drives ram + ladders (gate piece 2, wall piece 1, see technical §5a)
+python battle_bridge/live_tests.py auto_siege      # Ravenna: automatic crew binding + gate piece search + ladder/tower + reserve crossing via SiegeDesk (~4 min)
+python battle_bridge/live_tests.py auto_siege_londinium  # same on the Londinium tile with new armies (unseen gate asset, ~6 min)
+python battle_bridge/live_tests.py ability_lab     # ability/shot inventory from data, ammo acceptance, movement + fire-rate abilities with twin controls, general ability availability (~12 min)
+python battle_bridge/live_tests.py rally_lab       # natural routs: near+rally / near none / far+rally / none, repeated; war cry vs none (NOT run yet)
+python battle_bridge/live_tests.py mod_check_mk1212  # MK1212 units: orders, formation ability vs twin, shot types vs data, archers firing (~4 min)
+python battle_bridge/live_tests.py mod_check_dd      # same with Dawnless Days (specs/mods/dawnless_days.txt; factions rom_fact_*)
+python battle_bridge/live_tests.py auto_siege_mk1212 # automatic Ravenna siege with the MK1212 mod list loaded
+python battle_bridge/live_tests.py auto_siege_dd     # same with Dawnless Days
+python battle_bridge/ammo_session.py               # flaming (for a visual check) then default vs whistling volleys; create runtime/stop_session to close
 ```
 
-For new siege layouts, see the gate probing proposal in [technical §5a](battle_bridge_technical.md#5a-siege-engines--alexandria-and-ravenna-verified-18-dec). The current suites use fixture-specific piece indices. Log failed and successful attempts separately.
+Siege automation notes:
+- The piece hint file is `battle_bridge/runtime/gate_hints.json` (asset name -> piece, 0 = invalidated). Delete an entry to force a fresh bounded search.
+- `auto_siege*` write every tick to `runtime/auto_siege_<spec>_states.jsonl`; the step report holds each engine's `tried` pieces, hits, recoveries and a 10-tick vehicle track.
+- Equipment, ammo and ability checks: hold the rest of the army with `halt` + `fire_at_will 0` so damage and movement are attributable. Never use `morale rout` as rally evidence.
+
+For new siege layouts use `auto_siege*` (automatic targeting, [technical §5a](battle_bridge_technical.md#5a-siege-engines--alexandria-and-ravenna-verified-18-dec)). `ravenna` and `campaign_siege` keep their fixture-specific piece indices as regression checks.
 
 Each suite launches and stops Attila itself and checks the protected files (`"protected"` line at the end). Report: `battle_bridge/runtime/<suite>_report.json`. **Run one at a time; wait for `"protected"` before the next.**
 
@@ -184,6 +198,7 @@ Close Attila (or Ctrl+C) when done. Output: `battle_bridge/runtime/recording.jso
 
 Copy `battle_bridge/specs/romans_vs_vandals.json` and change the factions, unit lists, `map`, `weather`, `time_of_day`, `season`, `duration` or `skip_deployment`.
 
+- Use unit and faction keys that exist in the game data of the mod list you launch with. `validate_spec` only proves the string exists somewhere in the table: Dawnless Days factions are `rom_fact_<name>`, the bare `<name>` crashes on load.
 - Use unit and faction keys that exist in vanilla. Known-good keys are in the shipped XMLs (`att_rom_*`, `att_ger_*`, `att_nor_*`, `att_fact_eastern_roman_empire`, `att_fact_western_roman_empire`, `att_fact_vandali`, `att_fact_visigothi`, `att_fact_saxones`).
 - Keys are not checked against the game DB yet, so a wrong key will probably crash the game.
 - Only `terrain/battles/ad_decimum/` has been verified as a map.

@@ -6,12 +6,17 @@ Model reply (JSON object only):
         {"units": ["1.1.6"], "action": "attack", "target": "2.1.3", "run": true},
         {"units": "all", "action": "formation", "formation": "single_line"},
         {"units": ["1.1.5"], "action": "fire_at_will", "on": true},
-        {"units": ["1.1.4"], "action": "halt"}
+        {"units": ["1.1.4"], "action": "halt"},
+        {"units": ["2.1.4"], "action": "breach_gate", "target": 1757},
+        {"units": ["2.1.3"], "action": "assault_wall", "target": 1761}
      ],
      "note": "short plan for the next round"}
 
 Model output is data: only these actions, our own unit ids, enemy target ids, bounded
 coordinates and known formation keys are accepted. Everything else is rejected with a reason.
+breach_gate / assault_wall name one own crew and a fortification index from the state; they become
+("breach_gate"|"assault_wall", crew, index) for battle_bridge.siege.SiegeDesk, which binds the crew to
+its engine, picks the building piece itself and refuses ambiguous crews. They are never sent raw.
 """
 from __future__ import annotations
 
@@ -22,7 +27,9 @@ from battle_bridge import client
 
 MAX_ORDERS = 16
 COORD_LIMIT = 960.0  # playable_area 1924 m, centre 0,0
-ACTIONS = {"move", "attack", "attack_location", "halt", "withdraw", "fire_at_will", "formation", "rotate"}
+ACTIONS = {"move", "attack", "attack_location", "halt", "withdraw", "fire_at_will", "formation", "rotate",
+           "breach_gate", "assault_wall"}
+SIEGE_ACTIONS = {"breach_gate", "assault_wall"}
 _ID_RE = re.compile(r"^\d+\.\d+\.\d+$")
 
 
@@ -109,6 +116,19 @@ def to_commands(reply: dict[str, Any], state: dict[str, Any], *, own_alliance: i
                 commands.append((action, sel, key))
         elif action == "fire_at_will":
             commands.append((action, sel, "1" if order.get("on", True) else "0"))
+        elif action in SIEGE_ACTIONS:
+            target = order.get("target")
+            forts = {int(b["i"]): b for b in state.get("buildings") or [] if (b.get("health") or 0) > 0}
+            b = forts.get(target) if type(target) is int else None
+            want_gate = action == "breach_gate"
+            if "+" in (sel or "") or "*" in (sel or ""):
+                reason = f"{action} takes exactly one crew unit"
+            elif b is None:
+                reason = f"target {target!r} is not an intact fortification index from the state"
+            elif ("gate" in b["name"]) != want_gate:
+                reason = f"target {target} is {'not ' if want_gate else ''}a gate"
+            else:
+                commands.append((action, sel, str(target)))
         elif action == "rotate":
             deg = _num(order.get("degrees"), 360)
             if deg is None:

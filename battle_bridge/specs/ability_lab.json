@@ -1,0 +1,40 @@
+{
+  "map": "terrain/battles/ad_decimum/",
+  "type": "land_normal",
+  "time_of_day": "day",
+  "season": "Summer",
+  "duration": 3600,
+  "skip_deployment": true,
+  "weather": "Weather\\ROME_Med\\default\\Land\\day\\dry\\morn_med_1.environment",
+  "alliances": [
+    {
+      "faction": "att_fact_eastern_roman_empire",
+      "deployment": {"x": 0, "z": -300, "width": 1800, "height": 500},
+      "units": [
+        {"type": "att_rom_palatina_guards", "x": 0, "z": -450, "general": {"stars": 5}, "abilities": ["com_rally", "com_war_cry"]},
+        {"type": "att_rom_sagittarii", "x": -450, "z": -250},
+        {"type": "att_rom_sagittarii", "x": 450, "z": -250},
+        {"type": "att_rom_ballistarii", "x": -150, "z": -400},
+        {"type": "att_rom_ballistarii", "x": 150, "z": -400},
+        {"type": "att_rom_legio_comitatenses", "x": -700, "z": -450},
+        {"type": "att_rom_legio_comitatenses", "x": -600, "z": -450},
+        {"type": "att_rom_equites_promoti", "x": 600, "z": -450},
+        {"type": "att_rom_equites_promoti", "x": 700, "z": -450},
+        {"type": "att_rom_palatina_guards", "x": -300, "z": -500}
+      ]
+    },
+    {
+      "faction": "att_fact_vandali",
+      "deployment": {"x": 0, "z": 200, "width": 1800, "height": 900},
+      "units": [
+        {"type": "att_ger_vandal_warlord", "x": 0, "z": 600, "general": {"name": 2147350406, "stars": 3}},
+        {"type": "att_ger_vandal_berserkers", "x": -700, "z": 450},
+        {"type": "att_ger_vandal_berserkers", "x": -600, "z": 450},
+        {"type": "att_ger_light_moorish_cavalry", "x": 600, "z": 450},
+        {"type": "att_ger_light_moorish_cavalry", "x": 700, "z": 450},
+        {"type": "att_ger_civilian_farmers", "x": -450, "z": -130, "angle": 3.14},
+        {"type": "att_ger_civilian_farmers", "x": 450, "z": -130, "angle": 3.14}
+      ]
+    }
+  ]
+}
