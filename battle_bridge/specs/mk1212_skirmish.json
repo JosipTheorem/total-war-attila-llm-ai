@@ -1,0 +1,29 @@
+{
+  "map": "terrain/battles/ad_decimum/",
+  "type": "land_normal",
+  "time_of_day": "day",
+  "season": "Summer",
+  "duration": 900,
+  "skip_deployment": true,
+  "weather": "Weather\\ROME_Med\\default\\Land\\day\\dry\\morn_med_1.environment",
+  "alliances": [
+    {
+      "faction": "mk_fact_england",
+      "units": [
+        "mk_eng_t1_king_bodyguard",
+        "mk_eng_t1_levy_billmen",
+        "mk_eng_t1_longbowmen",
+        "mk_eng_t1_knights"
+      ]
+    },
+    {
+      "faction": "mk_fact_scotland",
+      "units": [
+        "mk_sco_t1_general_bodyguard",
+        "mk_sco_t1_pikemen",
+        "mk_sco_t1_longbow_militia",
+        "mk_sco_t1_knights"
+      ]
+    }
+  ]
+}

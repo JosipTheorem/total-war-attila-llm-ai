@@ -1,0 +1,48 @@
+{
+  "map": "terrain/battles/ad_decimum/",
+  "type": "land_normal",
+  "time_of_day": "day",
+  "season": "Autumn",
+  "duration": 1800,
+  "skip_deployment": false,
+  "weather": "Weather\\ROME_Med\\default\\Land\\day\\dry\\morn_med_1.environment",
+  "alliances": [
+    {
+      "armies": [
+        {
+          "faction": "att_fact_eastern_roman_empire",
+          "units": [
+            {
+              "type": "att_rom_palatina_guards",
+              "general": {
+                "stars": 3
+              }
+            }
+          ]
+        },
+        {
+          "faction": "att_fact_western_roman_empire",
+          "units": [
+            "att_rom_legio_comitatenses",
+            "att_rom_legio_comitatenses",
+            "att_rom_western_auxilia_palatina",
+            "att_rom_ballistarii",
+            "att_rom_scout_equites",
+            "att_rom_scout_equites"
+          ]
+        }
+      ]
+    },
+    {
+      "faction": "att_fact_vandali",
+      "units": [
+        "att_ger_vandal_warlord",
+        "att_ger_vandal_raiders",
+        "att_ger_vandal_raiders",
+        "att_ger_vandal_berserkers",
+        "att_ger_vandal_berserkers",
+        "att_ger_light_moorish_cavalry"
+      ]
+    }
+  ]
+}

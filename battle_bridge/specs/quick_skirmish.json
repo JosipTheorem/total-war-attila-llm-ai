@@ -1,0 +1,19 @@
+{
+  "map": "terrain/battles/ad_decimum/",
+  "type": "land_normal",
+  "time_of_day": "day",
+  "season": "Autumn",
+  "duration": 900,
+  "skip_deployment": true,
+  "weather": "Weather\\ROME_Med\\default\\Land\\day\\dry\\morn_med_1.environment",
+  "alliances": [
+    {
+      "faction": "att_fact_eastern_roman_empire",
+      "units": ["att_rom_equites_promoti", "att_rom_equites_promoti", "att_rom_comitatensis_spears", "att_rom_comitatensis_spears"]
+    },
+    {
+      "faction": "att_fact_vandali",
+      "units": ["att_ger_vandal_raiders"]
+    }
+  ]
+}

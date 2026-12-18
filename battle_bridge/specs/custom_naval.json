@@ -1,0 +1,34 @@
+{
+  "map": "Terrain/battles/main_attila_map/",
+  "tile_map_position": {
+    "x": 0.1325,
+    "y": 0.613
+  },
+  "tile_upgrades": [
+    "level2_att_cult_roman"
+  ],
+  "type": "naval_normal",
+  "time_of_day": "day",
+  "season": "Summer",
+  "duration": 1800,
+  "skip_deployment": true,
+  "sea_surface": "wind_level_4",
+  "alliances": [
+    {
+      "faction": "att_fact_vandali",
+      "units": [
+        "att_shp_van_heavy_marauders_lon_heavy",
+        "att_shp_van_heavy_marauders_lon_heavy",
+        "att_shp_van_bowmen_lon_light_sword"
+      ]
+    },
+    {
+      "faction": "att_fact_western_roman_empire",
+      "units": [
+        "att_shp_rom_heavy_marines_lib_heavy",
+        "att_shp_rom_light_marines_lib_light",
+        "att_shp_rom_light_marines_lib_light"
+      ]
+    }
+  ]
+}

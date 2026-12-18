@@ -1,0 +1,114 @@
+{
+  "map": "Terrain/battles/main_attila_map/",
+  "tile_map_position": {
+    "x": 0.32185,
+    "y": 0.425887
+  },
+  "tile_upgrades": [
+    "level2",
+    "escalation3"
+  ],
+  "type": "settlement_standard",
+  "duration": 2400,
+  "season": "Summer",
+  "skip_deployment": true,
+  "sea_surface": "wind_level_4",
+  "fortification_wall_damage": 0.0,
+  "fortification_building_damage": 0.0,
+  "battlefield_owner": 0,
+  "timeout_winner": 0,
+  "subculture": "att_sub_cult_roman_west",
+  "alliances": [
+    {
+      "faction": "att_fact_western_roman_empire",
+      "deployment": "map",
+      "starting_tickets": 100,
+      "units": [
+        {
+          "type": "att_rom_magister_militum",
+          "x": -330,
+          "z": -350,
+          "general": true
+        },
+        {
+          "type": "att_rom_legio_comitatenses",
+          "x": -385,
+          "z": -410
+        },
+        {
+          "type": "att_rom_western_auxilia_palatina",
+          "x": -343,
+          "z": -455
+        }
+      ]
+    },
+    {
+      "faction": "att_fact_saxones",
+      "deployment": "map",
+      "deploys_first": true,
+      "victory": [
+        "kill_or_rout_enemy",
+        "capture_settlement"
+      ],
+      "assault_equipment": [
+        {
+          "name": "battering_ram_medium",
+          "x": -646,
+          "z": -568,
+          "angle": 0.79
+        },
+        {
+          "name": "siege_ladder_15m",
+          "x": -686,
+          "z": -528,
+          "angle": 0.79
+        },
+        {
+          "name": "siege_tower_15m_heavy",
+          "x": -602,
+          "z": -612,
+          "angle": 0.79
+        }
+      ],
+      "units": [
+        {
+          "type": "att_nor_nordic_raid_leader",
+          "x": -725,
+          "z": -663,
+          "general": {
+            "name": 2147350406,
+            "stars": 3
+          },
+          "angle": 0.79
+        },
+        {
+          "type": "att_nor_hearth_guard",
+          "x": -646,
+          "z": -568,
+          "angle": 0.79,
+          "width": 16
+        },
+        {
+          "type": "att_nor_hearth_guard",
+          "x": -686,
+          "z": -528,
+          "angle": 0.79,
+          "width": 16
+        },
+        {
+          "type": "att_nor_hearth_guard",
+          "x": -602,
+          "z": -612,
+          "angle": 0.79,
+          "width": 16
+        },
+        {
+          "type": "att_nor_saxon_spears",
+          "x": -687,
+          "z": -623,
+          "angle": 0.79
+        }
+      ]
+    }
+  ]
+}

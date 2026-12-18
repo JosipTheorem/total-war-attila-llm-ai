@@ -1,0 +1,72 @@
+{
+  "map": "terrain/battles/ad_decimum/",
+  "type": "land_normal",
+  "time_of_day": "day",
+  "season": "Autumn",
+  "duration": 1800,
+  "skip_deployment": false,
+  "weather": "Weather\\ROME_Med\\default\\Land\\day\\dry\\morn_med_1.environment",
+  "alliances": [
+    {
+      "armies": [
+        {
+          "faction": "att_fact_eastern_roman_empire",
+          "units": [
+            {
+              "type": "att_rom_palatina_guards",
+              "general": {
+                "stars": 5
+              },
+              "abilities": [
+                "com_rally",
+                "att_gen_rally_03",
+                "com_war_cry"
+              ]
+            },
+            {
+              "type": "att_rom_sagittarii",
+              "abilities": [
+                "arrow_flaming"
+              ]
+            },
+            "att_rom_comitatensis_spears",
+            "att_rom_equites_promoti"
+          ]
+        },
+        {
+          "faction": "att_fact_western_roman_empire",
+          "units": [
+            "att_rom_legio_comitatenses",
+            "att_rom_legio_comitatenses",
+            "att_rom_ballistarii"
+          ]
+        }
+      ]
+    },
+    {
+      "armies": [
+        {
+          "faction": "att_fact_vandali",
+          "units": [
+            {
+              "type": "att_ger_vandal_warlord",
+              "general": {
+                "name": 2147350406,
+                "stars": 3
+              }
+            },
+            "att_ger_vandal_raiders",
+            "att_ger_vandal_berserkers"
+          ]
+        },
+        {
+          "faction": "att_fact_vandali",
+          "units": [
+            "att_ger_light_moorish_cavalry",
+            "att_ger_light_moorish_cavalry"
+          ]
+        }
+      ]
+    }
+  ]
+}

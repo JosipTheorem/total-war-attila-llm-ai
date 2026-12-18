@@ -1215,3 +1215,205 @@ Vanilla ATTILA (no `used_mods.txt` argument), TWASE loaded, Attila launched dire
 - Removed the conditional "Idle shell army reminder" rule, its `disband_army` schema example and `has_disbandable_shell_army()` from `planner.py` and `imperial.py`. The prompt called any 1-2 unit non-leader army outside a city "unneeded", including armies a model may be building up and armies the native AI just raised with queued recruits. In the Gondor vs Mordor run this produced a native-raise / LLM-disband loop at Thaurband (see the 14 December T1-T91 note).
 - The executor still validates `disband_army` with the same guards. Disbands now sort before the other army orders, and a valid disband frees one army-cap slot for a `raise_army` in the same batch (`executor.py`). New test `test_disband_army_frees_army_cap_slot_same_turn`; the prompt test now asserts `disband_army` is never offered.
 - Offline: 6 affected tests in `tests/test_faction_ai.py` passed. Full suite not run. Not tested in game: native shell armies will now persist, use army-cap slots and cost upkeep.
+
+## 17 December 2026 — Battle orders, enemy control, battle end and the first LLM-commanded battle
+
+Vanilla ATTILA launched directly into generated battles (`battle_bridge/`, bridge v0.2): `romans_vs_vandals.json` (6 v 5 units) and `quick_skirmish.json` (4 v 1 units) on `terrain/battles/ad_decimum/`. Protected saves and `used_mods.txt` were unchanged after every launch, and each Attila we started was closed. Details: `docs/agents/battle_bridge_technical.md`.
+
+- **Orders, final run of `battle_bridge/live_order_test.py`, every step verified from state readback:**
+  - walk 7.7 m vs run 16.1 m in 8 ticks; halt 0 m afterwards
+  - rotate 88.9° (needs ~10 s; an earlier 6 s check looked like a failure); `face 90` gave bearing 90.0
+  - whole-army `formation column` + move, and a group move of 3 units
+  - speed 0.25: 1.38 -> 0.48 m/s; near-pause 0.1: 0.40 m/s and still ticking; resume 3.3 m/s; speed 0 refused
+  - archers `attack` + `fire_at_will`: ammo 2240 -> 2160; fire_at_will off: ammo unchanged
+  - cavalry `attack`: 284 -> 78 m, 1 kill; `withdraw` moved an engaged unit 61 m
+  - `release` (engine call only)
+- **Fog of war:** `attack_unit` on targets the attacker's alliance can't see does nothing and raises no error (two runs with targets ~950 m away). State now carries `seen_by` from `is_visible_to_alliance`.
+- **Enemy control:** an AI cavalry unit moved 100 m toward a target we set, and the whole AI army (`2.1.*`) marched ~700 m into contact. Released, the Vandal AI walked back to its defensive spot ~900 m west.
+- **Speed:** timers run on game time. At speed 0, and also at 0.05, the timer never fires again, so the bridge can't unpause. 0.1 works. The tick interval is re-registered as 1000 × speed ms, with a 100 ms minimum.
+- `skirmish` doesn't exist on Attila's `unit_controller`; `withdraw` requires a bool argument.
+- **Battle end:**
+  1. `VictoryCountdown`, then `end_phase`, then `Complete` after 9–57 s (once it came by itself).
+  2. At `Complete` the timer stops and `alliances():count()` is no longer a number. The final men count comes from the last cached snapshot.
+  3. The results screen `in_battle_results_popup` is handled inside `PanelOpenedBattle`. `UIComponent` is a callable table in battle.
+  4. Clicking `button_dismiss_results` closed Attila cleanly.
+  5. Winner by standing men agreed with the results screen: one win (478 v 0 standing), one loss (0 v 381 standing, `faction_flag` state `loser`; it was `default` after the win).
+  6. The `"Battle Results"` command event never fired.
+- **LLM loop** (`ai_agent/battle_ai/run_battle.py`, Claude Code `haiku`, low thinking, player side, think speed 0.1, 10 s between rounds):
+  - **Run 1:** 23 rounds, median reply 1.4 s, 71/72 orders accepted (`skirmish` failed). The army advanced north, but the enemy defended at x≈-850 out of sight and was never found; the run was stopped.
+  - Added last-seen enemy positions, fog-of-war filtering of the prompt, and a scouting hint.
+  - **Run 2:** 50 rounds, median 1.3 s (max 2.0 s), 122/122 orders accepted, 0 rejected, 0 model errors, ~7.2k output tokens. Cavalry scouted west and found the army in round 10, the line turned west and engaged. Undecided at the round limit: 343 v 338 men.
+- Offline: full suite 547 tests OK (`tests/test_battle_bridge.py`, `tests/test_battle_ai.py` included). Recording `faction_flag` in `_battle_end` was added after the last live run and has not run live yet.
+
+## 18 December 2026 — Full battle control check, campaign battles, LLM vs LLM
+
+Vanilla generated battles plus shipped battles (`battle_bridge/shipped.py`): Londinium siege benchmark and Cartagena naval. Campaign: disposable copy of `AI_ARMY_IN_OPEN.save` with the MK1212 mod list (`used_mods.txt` backed up and restored). Protected files were unchanged or restored after every run, and every Attila we started was stopped. Status table: `docs/agents/battle_bridge_technical.md` section 9.
+
+- **Confirmed by readback** (`live_control_test.py`, `control_suite.json`):
+  - Deployment placement with `teleport` for own, allied and enemy units (1.6–5.2 m off target), then `end_phase`.
+  - Allied Western Roman army (1.2) beside the player's ERE army loads and moves on orders.
+  - Walk→run mid-move: 2.5 -> 5.3 m/s.
+  - `attack_location`: archers 2240 -> 2089 arrows, ballistae 2400 -> 2391 (only when in range; a target ~440 m away was ignored).
+  - Melee mode: archers charged to 8 m instead of standing off at ~150 m.
+  - Abilities by effect: defensive testudo 1.29 -> 0.0 m/s, diamond 1.64 -> 0.97 m/s. `current_special_ability` stays "none", and `can_perform` stays true.
+  - Ammo: `change_shot_type small_arm_flaming` accepted, invalid/unsupported types rejected by the engine. There is no readback of the active type.
+- **Not confirmed:**
+  - General abilities (war cry): accepted, no readback exists.
+  - Fire arrows (`arrow_flaming`): not performable by `att_rom_sagittarii`, even with it in `unit_capabilities`.
+- **Reinforcements:** 8 XML layouts of `reinforcement_army` / `approach_angle` (flag inside the army, container, alliance-level) all crashed Attila on load (0xC0000005). The builder now refuses them. `get_reinforcement_units` / `deploy_reinforcement` are wired but untested.
+- **Siege:**
+  - The map has 30,517 buildings, mostly props. Fortifications are `western_fort_small_wall_*` and `tower_western`, and the bridge now indexes them once.
+  - Defender unit moved 34 m on command.
+  - An onager moved into range on command and destroyed a wall section (health 0.02 -> 0.0, 4 stones).
+  - **Rams, ladders and towers: not confirmed.** Crews walk to the equipment, but no vehicle moved under our orders in 4 attempts (`occupy_vehicle`, then `attack_building`/`climb`/`move`). The first "pass" was the Saxon AI moving them.
+  - A battle-Lua index using 4-argument `string.find` / `string.lower` / a closure per item broke the Lua state (later phase names came back as functions). The plain-call version works.
+- **Naval:** ships are plain units (`att_shp_*`, 10 v 11). Movement works (69 m). Attack is not confirmed: 60 s at 28 m with no kills or losses.
+- **Campaign battle** (`live_campaign_test.py`, `campaign_hook.lua`):
+  1. The hook's `add_custom_battlefield` returned ok on load.
+  2. England's John (46) attacked Scotland's William (38) 7.8 map units away. The pre-battle popup has two `button_attack`; the right one is `button_set_attack/button_attack`, clicked after a ~2 s delay (earlier clicks are ignored).
+  3. The battle loaded with the bridge (9 v 9 MK1212 units). It waited on "wait / start deployment" in `PrebattleWeather` until two `end_phase` calls reached `Deployed`.
+  4. A unit moved 32 m. England lost (0 v 1982 standing; campaign `pending_battle`: `decisive_defeat` / `decisive_victory`).
+  5. `button_dismiss_results` returned to the campaign map and `state_reader` answered again.
+  - Turn-1 saves (Aksum, Gundabad) had no enemy army within reach (157–203 map units), and Attila's campaign API has no `teleport_to`.
+- **LLM vs LLM** (`run_versus.py`, `versus_ally_vs_enemy.json`, Claude haiku low on both sides, no speed changes, 8 s interval):
+  - Model A (allied WRE army 1.2): 28 rounds, median 1.1 s, 91/91 orders accepted.
+  - Model B (Vandals 2.1): 30 rounds, median 1.5 s, 59/59 accepted.
+  - 0 rejected, 0 model errors. Focus fire and withdrawal of routing units were visible in the notes.
+  - Undecided at the round limit: 351 v 348 men. The player general (1.1.1) stayed out of the fight with 160/160 men, but at (-416, -542), not the requested corner (-800, -800); the engine probably clamped the XML position.
+- Test-harness slips, fixed:
+  - Two runs overlapped once (the second refused to start).
+  - The campaign test left Attila running once, when the launcher raised before returning the pid. It now falls back to the image name, since the test verified no Attila was running before launch.
+- **Independent code review** (`/code-review high`): 7 findings, all real.
+  - Cleanup (stop Attila, restore protected files) is skipped in `run_battle --launch` when the bridge never gets ready, and in `live_campaign_test.py` when the hook install fails.
+  - `release` frees only the exact selector's controller, so a unit stays under script control through a group controller.
+  - `run_loop` never leaves deployment or the pre-battle screen (the "wait / start deployment" stall).
+  - A stale `results_click.txt` survives `reset_runtime`.
+  - The siege building index is never rebuilt if it was built before the map loaded.
+  - Two `run_versus` threads append to `command.txt` without a lock.
+  - All 7 fixed. The offline suite (555) passes. Live check on `control_suite.json`: `start_battle()` Deployment -> Deployed, `release 1.1.4` freed 2 controllers, the bridge kept ticking, and the building index scanned once.
+
+## 18 December 2026 (later) — Simplified battle code, native-AI control, remaining controls
+
+The battle code was rewritten smaller with no loss of function. The in-battle Lua went from 730 to ~490 lines (table-driven orders; dead paths removed). Launch/teardown is shared (`launch_battle.start/stop/launched`). Four test scripts became `battle_bridge/live_tests.py` with suites. `shipped.py` was folded into `packs.py`, which also validates spec keys against the game db. Total battle code went from ~3,560 to ~2,700 lines with more features. Offline: all battle tests pass. Every run: protected files unchanged or restored, Attila stopped.
+
+- **Native AI control (`ai_free`):**
+  - Baseline: the AI moved the ally 71 m and the enemy 362 m in 40 s; the player army 0 m.
+  - After `halt` on both AI armies: ≤1 m in 60 s.
+  - `release`: 305 m in 40 s, so the AI is back.
+  - Holding half the enemy army: held half ≤2.1 m, free half 132 m.
+- **orders:**
+  - Walk 7.8 / run 16.3 m; halt 0 m; rotate 89°; `place`-based face 0.6° off; speeds 0.25 and 0.1 work, 0 refused; release frees 2 shared controllers.
+  - Exact formations (`client.form`, per-unit `place`): line, column and wedge with every unit within 12.7 m.
+  - Engine `change_group_formation`: no shape change in 2 runs ("column" wider than "single_line").
+- **controls / morale:**
+  - Deployment placement of own, ally and enemy units (≤5.3 m).
+  - Testudo 1.24 -> 0 m/s, diamond 1.63 -> 0.62 m/s.
+  - `morale rout` routs a unit; `fearless` ends the rout in 1 s; `default` does not.
+  - Ammo types validated; archers' and ballistae's ground attacks; run toggle 2.4 -> 5.4 m/s; melee charge to 9.3 m.
+  - Rally has no effect on a script-forced rout. In a natural rout in combat (`rally` suite), `com_rally` next to the unit was followed by recovery after 20 s: plausible, not proven.
+- **combat:** archers 2240 -> 2126 ammo; fire hold kept ammo at 2117; cavalry 24 kills; withdraw 16 m; fought to the end, winner 1 (322 v 0 standing), flag `default`, results dismissed.
+- **siege** (Londinium, walls at full health):
+  - 89 fortification pieces indexed; a defender moved 65 m; an onager took a wall section from 1.0 to 0.8.
+  - The ram moved ~10 m when crewed, but then neither ram, ladder nor tower advanced under `attack_building` / `climb` / `move`. This also happened with only the non-crew units held.
+  - Next: `record.py --siege-attacker` with a human playing.
+- **naval** (Cartagena, enemy fleet left to its AI): ship moved 69.5 m. The fleet attacked from 305 m: ammo 1986 -> 822, 34 kills, enemy men 956 -> 909.
+- **options:**
+  - Catalaunian Plains; Adrianople at night, Winter, snow, 600 s (598.8 s remaining); MK1212 units via the mod list.
+  - Our builder's naval, siege and you-attack siege specs now load. A campaign-map battle needs a `<weather>` block: shipped Cartagena minus its weather crashed, and the builder now always writes one.
+  - A land battle on the Londinium tile loads; an arbitrary tile or one without its `tile_upgrade` crashes.
+- **campaign** (MK1212 `AI_ARMY_IN_OPEN.save`):
+  - Donald's army appeared as 8 reinforcement units of Scotland's army; `reinforce` brought them on (18 -> 26 units).
+  - Fight click, start past the loading screen, unit moved 33 m.
+  - Fought to the end: winner 2 (0 v 1625 standing), flag `loser`, consistent.
+  - Back on the map (`decisive_defeat`).
+- **Recording:** the bridge now logs engine command events and unit selections; "Entity Hit" (~30/s) is filtered out. `record.py --siege-attacker` (shipped siege with sides swapped) loads and records.
+
+## 18 December 2026 (evening) — Hand-played siege recording (`record.py --siege-attacker`)
+
+- The user played the shipped Londinium benchmark siege as the Saxons, and `runtime/recording.jsonl` was analysed.
+- The benchmark's own setup gives the Saxons a single `battering_ram_heavy` and no ladders or towers. Roman Rom_06/07/10 start outside the walls, in the ram's path.
+  - The recorder had not added the ladder and tower. Fixed: `--siege-attacker` now uses `live_tests.siege_xml()` (adds a ladder and a tower) and then `swap_sides`.
+- Ram sequence:
+  - Crew (Sax_11) attaches at t=35, which logs 3× `Group Destroyed` and no named order.
+  - `Attack Building western_fort_small_wall_gateway_a` at t=43.
+  - Ram moves at t=48. It pauses at t=51–82, then moves steadily at ~1.4 m/s until the battle ended at t=117, still ~150 m from the gate.
+  - The scripted test's `occupy_vehicle` + `attack_building` is the same order pair. Its 180 s "FAIL" (9.8 m) is probably the slow ram plus defenders on the path, not a wrong command. Not yet re-verified.
+- Battle end: VictoryCountdown at t=100. The whole garrison routed together at t=103 after Rom_06 broke (t=98), Rom_10 having already broken at t=54. Winner: Saxons.
+
+## 18 December 2026 (night) — Siege engines probed live (custom siege `specs/siege_saxons_attack.json`)
+
+- Side order:
+  - The engine makes the first alliance the settlement owner, whatever `battlefield_owner` says. With the Saxons first, they owned Londinium (reported by the user).
+  - Spec renamed and reordered: Romans first, defending; Saxons second, attacking. `record.py --siege-attacker` and `packs.swap_sides` removed.
+- Engines start crewed (as the user pointed out): the engine lines the 4 engines up and parks one unit behind each one (ram 2.1.6, ladders 2.1.7 / 2.1.8, tower 2.1.4). `occupy_vehicle` on an already-crewed engine does nothing, and a teleported crew snaps back.
+- Ladder: `climb <crew> <wall> 0` (walk) moved the ladder 197 m, to 26 m from the wall. Climbing onto the wall itself was not seen before the run ended.
+- Ram:
+  - `move <crew> x z 0` drives the ram at ~1.4 m/s, all the way to ~20 m from the gate (centre to gate). PASS.
+  - `attack_building` with the ram does nothing, at 220 m or at the gate, walking or running, plain or queued. `occupy_vehicle` followed by `attack_building` does nothing either.
+  - `interact_with_deployable` wants a battle_vector, and `select_deployable_object` wants an ability-name string. Both are for deployables, not the ram.
+  - Control case: crew released to the native AI with the ram at the gate → no hit in 70 s.
+  - So no ram hit has been seen in any battle so far (the hand-played benchmark ram never reached the gate either).
+- Gate damage was misattributed twice. The cause was the halted onager: `halt` does not stop missile fire, so use `fire_at_will 0` as well.
+- New probing verbs:
+  - `methods <unit|uc|vehicle|equipment|building|battle>` lists the engine methods.
+  - `try <sel> <uc method> [b:i|v:i|n:x|t|f]` calls any unit_controller method.
+  - The vehicle object only has `position`. The engine method lists are in `runtime/ram_probe.log`.
+
+## 18 December 2026 (night) — Hand-played campaign siege recorded (`record.py --campaign`)
+
+- Setup:
+  - Disposable copy of `WRE_HYBRID_50_FINAL.save`, played as Aksum, turn 54. Without `--mods` the recorder now writes an empty used_mods.txt; it first inherited the user's Dawnless Days list, and the vanilla save crashed.
+  - War on the Eastern Roman Empire forced via state_writer `force_declare_war`; verified `at_war_with` = ERE + Lazica.
+  - The user besieged Alexandria (major city), built equipment and fought the assault by hand. Protected files restored.
+- Bridge in the campaign battle: 34 units, 6 vehicles, 60 forts.
+  - Crews start ON their engines: units 7–12 sit 0 m from vehicles 1–6. In the custom siege the crews sat 13–24 m behind.
+- Ram: the user gave crew unit 11 (Afar swordsmen, on vehicle 2) **one** `Attack Building eastern_fort_small_wall_gateway_a` at walking pace (bool1 false), from ~200 m.
+  - The ram drove ~195 m at ~1.5 m/s and stopped 8 m from the gate (centre to centre).
+  - Then it hit: gate 10 health fell 1.0 → 0 in 0.08 steps every ~3.5 s (t=165–208).
+- Ladders: crews 10, 8 and 9 each got `Attack Building eastern_fort_small_wall_straight`; the human used Attack Building, not climb. Ladders 3, 5 and 4 advanced to the wall (z≈-311 / -301). Men on the walls are not visible as `garrisoned`.
+- So the human's orders are the same `attack_building` call the script sends. In the custom Londinium siege, the same call never moved the ram, and a moved ram stopped 20 m short. Next: send the scripted orders in a real campaign siege (needs a save with equipment built and the army besieging).
+
+## 18 December 2026 (late night) — Script-driven campaign siege (`live_tests.py campaign_siege`, Aksum siege.save)
+
+- Save: made by the user with the army besieging Alexandria, equipment built and the pre-battle popup open, so the battle starts as the save loads.
+  - First run: the suite waited for the campaign map. `campaign_session` now notices `_loaded` and yields `camp=None`.
+- Weather screen:
+  - Campaign battles open on `waiting_panel` (`button_battle_start` / `button_wait`).
+  - `end_phase` advanced the phase to Deployed, but the screen stayed up and nothing moved; a late `ui_click button_battle_start` then hung on `black_fade`.
+  - `client.start_battle` now clicks `button_battle_start` while `waiting_panel` is shown. Second run: `[PrebattleWeather:waiting_panel, Deployment]` → Deployed, and the user confirmed the screen was fine.
+- Hook: `campaign_fight.txt` takes several button paths; the first whose whole path is visible is clicked (`button_set_siege/button_attack` for sieges).
+- Ram by script:
+  - `attack_building <gate> 0` to the crews logs the same engine event as the human's click ("Attack Building", eastern_fort_small_wall_gateway_a at 310,-305, bool1 false), but no engine moved in 100+ s.
+  - Crews were 14–24 m behind their engines once Deployed.
+  - `attack_building` + `release` right after: no movement.
+  - `move <crew> x z 0` moved vehicles 1 and 2 at ~1.5 m/s (confirmed by the user).
+  - `attack_building` sent at ~45 m: the engine stopped at 33.6 m, gate stayed at 0.94 for 50 s (0.94 came from something else before).
+  - Stopped by the user: enemy reinforcements arrived by ship. Attila was killed and the suite's cleanup done by hand (hook removed, copy deleted, used_mods.txt restored).
+- Open: the scripted ram never hits a gate. Handed over to another agent (technical doc §5a).
+
+## 18 December 2026 — Alexandria script breach and wall ascent (one vanilla campaign launch)
+
+- Disposable copy of Aksum siege.save, speed 1. Direct client IPC with augmented position telemetry. Complete tick samples 1–319 in local ignored battle_bridge/runtime/alex_probe_18.jsonl. Weather → Deployment via bridge, fire_at_will 0 on all nine ammunition-bearing attackers at tick 25, end_phase 26. No attacker artillery. Gate 10 already at 0.94 on tick 1. Vehicles 1..6 exactly overlapped slots 12..7 before deployment. After deployment nearby infantry can be closer than the actual crew.
+- Raw try results (check detail even when outer ok=true): attack_building piece 0 rejected on gate 10 (crew 11, tick 29) and straight wall 2267 (10, 30). Piece 2 rejected on wall 2267 (10, 38), also for climb_building on 2275 (9, 40). Error: building piece index out of range.
+- Tick 37: try 1.1.11 attack_building b:10 n:2 f. One order. Vehicle 2 moved from (345.636,-506.813) to (310,-312.827). Tick 39: crew 12 gate piece 1 gave identical Attack Building event, bool1 false, same position (310,-305), vehicle 1 stayed parked. Explicit take_control tick 134 then piece 2 tick 135 drove vehicle 1 from z=-507.5 to -501.2 by tick 140. Halted 141, stayed ~194 m away.
+- Vehicle 2 remained 7.827 m from the gate anchor for every damage sample. Tick:health 193:0.92, 197:0.84, 200:0.76, 204:0.68, 208:0.60, 212:0.52, 215:0.44, 219:0.36, 223:0.28, 226:0.20, 230:0.12, 234:0.04, 237:0.00. Ammo per living attacker unchanged through breach. Tick 238 move 1.1.5 310 -251 1. Fresh unit centre (307.4,-311.4) at 306 → (309.6,-302.4) at 309 → (310.3,-288.7) at 315, officer (310.4,-283.6) inside, beyond gate centre z=-292.761.
+- Climb at walk (8→2268 tick 31, 9→2275 tick 46) left vehicles parked. Attack Building walk piece 1 drove all four: 10→2267 (raw tick 45), 7→2276 (47), 8→2268 (120), 9→2275 (121). Officers 7, 8, 9 matched defending parapet y=9.142 at (400.0,-295.6) tick 200, (260.9,-305.2) tick 265, (360.0,-295.2) tick 280. Crew 10 centre y=10.94 ticks 175–185, 10 kills by 290, officer unavailable so no separate officer confirmation. Crew 7 later routed. Attacker roster shrank at 313 and indices shifted. Do not follow old IDs blindly. User independently confirmed visible success.
+- Stopped only launched PID 17104. Five temporary hooks and disposable copy removed. Original save hash unchanged, auto_save.save and Quick Save.save unchanged, used_mods.txt restored and all three rechecked. No further launch.
+- Offline follow-up: optional [piece] on attack_building after [run] (default 1), officer/ordered/y and building anchor. Replayed recorded states through the updated campaign checker with sends mocked and gate anchor from tick 37 event. Verified true. Lua mock covered piece forwarding. The revised suites were not relaunched. Londinium enemy-side crew matching and separate tower use remain unverified.
+
+## 18 December 2026 — Enemy Saxons breach Ravenna in a new custom battle
+
+- Single vanilla launch from battle_bridge/specs/ravenna_enemy_assault.json via build_battle_xml and lb.launched. Used Ravenna terrain coordinates and upgrades from the installed map definition. New armies, deployment, full-health walls, no artillery, no benchmark or shipped mission script. Local alliance 1 = three Roman defenders. Enemy alliance 2 = Saxon general, three Hearth Guard and reserve spears. Attacker ammo zero throughout. 428 local samples (ticks 2–430, runtime/ravenna_enemy_18.jsonl).
+- The AI rearranged the equipment at spawn. Tick 10 enemy crews had native destinations. Halt 2.1.* tick 11, fire_at_will 0 tick 12. All three stopped by tick 16. Direct client orders on these same enemy units then changed their targets. Speed 2 tick 49, 4 tick 195. No teleport, release or invulnerability.
+- Ram vehicle 1, crew 2.1.4. Full-health roman_fort_gateway_e 1757 at (-464,-412). Walking attack_building pieces 2, 3, 4 at ticks 20, 33, 39 acknowledged but ram still at (-610.9,-590.5) on tick 44. Piece 5 at 45 changed destination to (-469.5,-417.5) and drove it in. At 6.33 m from anchor: tick:health 292:0.86, 296:0.72, 299:0.58, 303:0.44, 307:0.30, 311:0.16, 314:0.02, 318:0.00. Other two gates intact. Move 2.1.5 -415 -365 1 tick 320. Reserve centre (-473.0,-422.3) tick 398 → (-463.628,-412.911) tick 403 → (-423.3,-372.9) tick 418 at ground y=10.498.
+- Heavy 15 m tower vehicle 3, crew 2.1.3. Walk attack_building 1761 piece 1 tick 22. Officer started high on deck (y=27.6), then officer and formation reached parapet y=25.142. Formation moved from (-427.6,-443.9) tick 285 to (-423.0,-447.8) tick 298 while tower stationary (-437.1,-450.9).
+- 15 m ladder vehicle 2, crew 2.1.2. Walk attack_building 1751 piece 1 tick 21 stalled at (-607.1,-508.7) ticks 90–120. Switching to 1753 tick 126 advanced briefly. Move via (-555,-505) tick 162, reissue attack_building 1753 piece 1 tick 232. Ladder docked (-508.4,-376.4). Officer readback disappeared during ascent. Formation centre went from y=10.5 to 28.0 during climb, then travelled along parapet y=25.142 from (-498.5,-372.0) tick 364 to (-492.2,-376.6) tick 375. Both wall sections remained intact.
+- Closed only launched PID 26160. auto_save.save, Quick Save.save and used_mods.txt unchanged on both checks. No campaign save used. Offline: new ravenna suite skips failed probes and uses the waypoint directly. Its checks passed on the recorded states with sends mocked. This simplified sequence has not been relaunched. No LLM involved.
+
+## 18 December 2026 — Battle bridge optimization and siege follow-up (offline)
+
+- Design only: a future breach_gate action delegates piece selection to Python. Try verified gate-asset hints then bounded candidates one at a time. Check fresh destination and vehicle progress, stop on a response, recover from path obstructions, and only learn from attributable damage. Confirm zero health and passage separately. See technical §5a. No automatic probe or extra LLM action enabled.
+- Reduced repeat JSON decoding, Lua method-call allocations and command tokenization. Shared visibility and gate-hit logic. Invalid action/formation containers and oversized coordinates are rejected without losing later orders.
+- Offline comparison against pre-edit files: 319 Alexandria + 428 Ravenna samples, both alliances. All 1,494 first-round prompt, last-seen memory and eight-action validation comparisons matched. Both siege checkers passed replay with sends mocked. Supplied Alexandria's missing gate anchor from the earlier command event.
+- Local synthetic timings, medians of five batches: latest record in 5,000 events 17.058 → 2.367 ms, missing ID 18.730 → 2.829 ms (10 lookups/batch). Lua mock tick with 1,000 previously handled commands 5.165 → 3.811 ms (20 ticks/batch). Subsequent new command executed once. These numbers measure offline workloads, not game FPS.
+- Synced generated battle Lua/XML via --no-launch. No game launched. Protected files rechecked unchanged.
