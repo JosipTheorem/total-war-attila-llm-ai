@@ -10,7 +10,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-# Which AI app runs the factions: "agy", "codex", "claude" (Claude Code) or "ollama" (local models)
+# Which AI app runs the factions: "agy", "codex", "claude" (Claude Code), "ollama" (local models)
+# or "player2" (free Player2 desktop app)
 AGENT: str = "agy"
 
 # Model name passed to the CLI (e.g. "gemini-4-hydrogen-low", "gpt-5.4-mini", or None for CLI default)
@@ -28,7 +29,7 @@ STRATEGIC_THINKING: str | None = "high"
 # None auto-aligns agy -low/-medium/-high suffix from active MODEL to STRATEGIC_THINKING.
 # You can also pin an explicit model here (e.g. "gemini-4-argon-high" or "gemini-3.8-flash-high").
 STRATEGIC_MODEL: str | None = None
-STRATEGIC_TIMEOUT_S: float = 90.0
+STRATEGIC_TIMEOUT_S: float = 300.0
 # True (recommended): inside watch_turns, compute the high-thinking strategic review
 # asynchronously between turns so AI factions think while the human player takes their turn.
 STRATEGIC_PLAN_ASYNC: bool = True
@@ -52,8 +53,25 @@ FACTION_PROMPTS: dict[str, str] = {
 }
 
 
-# Every supported provider: three official CLIs plus a local Ollama server.
-AGENTS: tuple[str, ...] = ("agy", "codex", "claude", "ollama")
+# Every supported provider: three official CLIs, a local Ollama server and the Player2 app.
+AGENTS: tuple[str, ...] = ("agy", "codex", "claude", "ollama", "player2")
+
+# Player2 (free desktop app, each player signs in with their own account). See
+# ai_agent/player2_agent/client.py. The Game Client ID identifies this project (not a secret).
+PLAYER2_GAME_CLIENT_ID: str = "01a27ad6-0f1a-75ac-a99e-839e0a9c3a4e"
+# Feature name sent as `player2-resource` (only effective once Player2 registers it for this game).
+PLAYER2_RESOURCE: str | None = "campaign-planning"
+# Ping /health this often while the AI plays; stop after this long without a Player2 call.
+PLAYER2_HEARTBEAT_S: float = 60.0
+PLAYER2_HEARTBEAT_IDLE_S: float = 1800.0
+# Estimated tokens of conversation resent per call; older steps are dropped beyond it (credits).
+PLAYER2_HISTORY_TOKENS: int = 48000
+# Waits before retrying a busy Player2 AI service (HTTP 429/500/502/503), within the call's timeout.
+PLAYER2_RETRY_DELAYS_S: tuple[float, ...] = (10.0, 30.0, 60.0)
+# Retry only failures that came back within this many seconds (slow failures were likely billed).
+PLAYER2_RETRY_MAX_FAILED_S: float = 30.0
+# A retry is only sent when at least this much of the call's timeout is left after the wait.
+PLAYER2_RETRY_MIN_ATTEMPT_S: float = 120.0
 
 # Ollama (local models, free, no login). See ai_agent/ollama_agent/client.py.
 # None = the OLLAMA_HOST environment variable, else http://127.0.0.1:11434.
@@ -180,8 +198,9 @@ DIRECTED_MOVEMENT_ENABLED: bool = True
 # Straight-line screening radius for potential relief. Terrain and movement determine actual reach.
 THREAT_1TURN_RADIUS: float = 30.0
 
-# Timeout in seconds for each AI CLI call, including a follow-up call.
-TIMEOUT_S: float = 60.0
+# Timeout in seconds for each AI call, including a follow-up call. 300 s since 15 Dec 2026: Player2's
+# default model needed 113 s for one real turn prompt (9k tokens in), and 60-180 s limits timed out.
+TIMEOUT_S: float = 300.0
 
 # Map distance radius for nearby enemy/neutral regions & armies included in the briefing
 NEARBY_RADIUS: float = 65.0

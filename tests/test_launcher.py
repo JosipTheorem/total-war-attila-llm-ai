@@ -1290,13 +1290,14 @@ class PackagingAndPathsTests(unittest.TestCase):
             self.assertEqual(app_paths.worker_command(), [r"C:\bundle\ATTILA LLM AI.exe", "--worker"])
 
     def test_builtin_vanilla_profiles_one_faction_one_app_each(self) -> None:
-        self.assertEqual(list(app.BUILTIN_PROFILES), ["vanilla-agy", "vanilla-codex", "vanilla-claude", "vanilla-ollama"])
+        self.assertEqual(list(app.BUILTIN_PROFILES), ["vanilla-agy", "vanilla-codex", "vanilla-claude", "vanilla-ollama", "vanilla-player2"])
         self.assertEqual(app.DEFAULT_PROFILE, "vanilla-agy")
         expected = {
             "vanilla-agy": ("agy", "gemini-4-hydrogen-low", "low"),
             "vanilla-codex": ("codex", "gpt-6.1-terra", "medium"),
             "vanilla-claude": ("claude", "sonnet", "medium"),
             "vanilla-ollama": ("ollama", "qwen3.5:9b", "none"),
+            "vanilla-player2": ("player2", None, None),
         }
         for name, ai in expected.items():
             with self.subTest(name=name):
