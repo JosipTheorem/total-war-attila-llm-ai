@@ -195,11 +195,13 @@ SETTING_HELP: dict[str, str] = {
     "quick_pick": "Pick a provider + model + thinking level in one step from the models your CLIs reported.",
     "agent": (
         "Which AI runs the factions: agy (Antigravity), codex or claude (Claude Code) use your existing login; "
-        "ollama runs free local models on your own PC (the Ollama app must be running)."
+        "ollama runs free local models on your own PC (the Ollama app must be running); "
+        "player2 uses your free Player2 account (install the Player2 app from player2.game and sign in)."
     ),
     "model": (
         "Model used by factions that have no model of their own. 'CLI default' lets the app choose. "
-        "Ollama: pick one of your installed models (bigger = smarter but slower)."
+        "Ollama: pick one of your installed models (bigger = smarter but slower). "
+        "Player2: 'CLI default' = the model you picked in the Player2 app (each turn uses some of your daily Player2 credits)."
     ),
     "thinking": (
         "How long the model thinks before answering. Low is fast and cheap; high is smarter but slower and uses more tokens. "
@@ -368,6 +370,10 @@ BUILTIN_PROFILES: dict[str, tuple[str, str, tuple[str, str | None, str | None]]]
                        "Vanilla ATTILA · Western Roman Empire on a free local model via Ollama (no thinking). "
                        "Pick one of your installed models in Settings if this one is missing.",
                        ("ollama", "qwen3.5:9b", "none")),
+    "vanilla-player2": ("Vanilla · Player2 (free account)",
+                        "Vanilla ATTILA · Western Roman Empire on your free Player2 account "
+                        "(the Player2 app must be running and signed in).",
+                        ("player2", None, None)),
 }
 DEFAULT_PROFILE = "vanilla-agy"
 PROFILE_LABELS = {name: label for name, (label, _hint, _ai) in BUILTIN_PROFILES.items()}

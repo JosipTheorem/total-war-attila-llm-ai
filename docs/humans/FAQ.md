@@ -3,6 +3,15 @@
 ### Do I need to pay for API keys?
 **No.** The mod uses your existing **Antigravity (`agy`)**, **Codex (`codex`)**, or **Claude Code (`claude`)** login on your PC — or completely free local models through **Ollama**.
 
+### How do I use Player2 (free account, no GPU needed)?
+1. Install the **Player2** app from player2.game, start it and sign in with your own Player2 account.
+2. Pick the **Vanilla · Player2 (free)** starter profile, or in **Settings / Advanced…** set **AI app** to `player2` and leave **Model** on `CLI default`.
+- `CLI default` uses the model you chose in the Player2 app. Every model uses some of your daily Player2 credits (Joules): measured about 2-3 Joules per faction turn on the default model, about 5-13 on DeepSeek Flash. A free account's daily credits last a few game turns with several AI factions.
+- Turns can take 30-190 s per faction, and Player2's servers are sometimes busy; a faction whose call fails plays that turn with Attila's own AI.
+- AI-to-AI diplomacy offers must be answered within about 35 s while Attila waits, so on Player2 they often fall back to the default answer.
+- The Player2 app must be running and signed in while you play. **Check Preflight** shows whether it is, and your Joule balance.
+- Each player uses their own Player2 account: nobody shares a key or a quota.
+
 ### How do I use local models (Ollama)?
 1. Install **Ollama** from ollama.com, start it, and download a model, e.g. `ollama pull qwen3.5:9b`.
 2. In **Settings / Advanced…** set **AI app** to `ollama` (click **Refresh models** if your models are not listed) and pick a model.
@@ -35,7 +44,7 @@ Open Steam and sign in before clicking Play. Wait until your library is availabl
 
 ### Launching Vanilla or a different mod gives a `used_mods.txt` warning
 - For **Vanilla / DLC** with no mods: enable **Allow launch with no mods** in **Settings / Advanced…** (it is a safety check that otherwise stops *Play* when Attila's mod list is empty).
-- For **any other mod** (Dawnless Days, Ancient Empires, etc.): launch Attila through Steam/mod manager first, then use **Scan Running Game → Attach to Running Game**.
+- For **any other mod** (Dawnless Days, Ancient Empires, etc.): launch Attila through Steam/mod manager first, then click **Start** in Simple mode, or use **Scan Running Game → Attach to Running Game** in Advanced.
 
 ### Where are technical / developer docs?
 Architecture, modding internals, and testing docs live in the project repository under `docs/agents/`.

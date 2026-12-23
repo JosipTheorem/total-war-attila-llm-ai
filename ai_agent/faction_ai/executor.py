@@ -59,6 +59,9 @@ FORCE_ORDER_TYPES = ("raise_army",)
 DIPLOMACY_ORDER_TYPES = ("declare_war", "offer_peace", "propose_deal", "break_treaty")
 MAX_TRANSFER_DISTANCE = 8.0
 MUSTER_CONFIRM_TIMEOUT_S = 4.0
+# An attack sent together with a stance reset is ignored: the engine applies the stance 1-2 ticks later.
+STANCE_RESET_POLL_S = 0.15
+STANCE_RESET_POLLS = 4
 
 _TREATY_ALIASES = {
     "trade": "trade_agreement",
@@ -2132,11 +2135,26 @@ def build_state_writer_batches(
 
     immediate_actions = _sort_merge_descending(immediate_actions)
     normal_actions = _sort_merge_descending(normal_actions)
+    stance_reset_cqis = {
+        order["cqi"] for order in valid_orders if order.get("type") == "set_stance" and order.get("stance") == "DEFAULT"
+    }
+    post_reset_attacks = [
+        act for act in immediate_actions
+        if act["type"] in ("attack", "initiate_siege_assault") and act.get("character_cqi") in stance_reset_cqis
+    ]
+    immediate_actions = [act for act in immediate_actions if act not in post_reset_attacks]
 
     if immediate_actions:
         batches.append(
             sw_write.build_command(
                 immediate_actions, turn_phase="immediate", faction_key=faction_key, lite_snap=True, skip_before=True
+            )
+        )
+    if post_reset_attacks:
+        batches.append(
+            sw_write.build_command(
+                [{**act, "after_stance_reset": True} for act in post_reset_attacks],
+                turn_phase="immediate", faction_key=faction_key, lite_snap=True, skip_before=True,
             )
         )
     for deal_act in ai_deal_actions:
@@ -2323,6 +2341,39 @@ def _observed_muster(ack: dict[str, Any]) -> set[int]:
     }
 
 
+def _wait_for_default_stance(
+    waiting_for: set[int],
+    *,
+    command_path: Path,
+    result_path: Path,
+    timeout_s: float,
+    sleep_fn: Any,
+    before_write: Any,
+) -> None:
+    """Pause until the engine shows DEFAULT, for well under a second.
+
+    MUSTER can stay visible after the army is free to move, so the caller attacks even without confirmation.
+    """
+    pending = set(waiting_for)
+    for _ in range(STANCE_RESET_POLLS):
+        sleep_fn(STANCE_RESET_POLL_S)
+        probe = sw_write.build_command(
+            [{"type": "inspect", "character_cqi": cqi} for cqi in sorted(pending)],
+            turn_phase="immediate", lite_snap=True, skip_before=True,
+        )
+        _write_batches(probe, [probe], command_path, before_write)
+        try:
+            observed = sw_write.wait_for_result(probe["command_id"], result_path, timeout_s=min(timeout_s, 1.0))
+        except TimeoutError:
+            return
+        for action in observed.get("actions") or []:
+            char = (action.get("after") or {}).get("character") or {}
+            if char.get("stance") == STANCE_MAP["DEFAULT"]:
+                pending.discard(char.get("cqi"))
+        if not pending:
+            return
+
+
 def _wait_for_moves_before_muster(
     waiting_for: set[int],
     *,
@@ -2472,6 +2523,7 @@ def submit_batches(
         and deal_wait_s <= 0.0
         and len(batches) >= 2
         and not muster_dependencies
+        and not any(a.get("after_stance_reset") for a in immediate_actions)
         and callable(getattr(sw_write, "build_command_bundle", None))
     ):
         has_siege_chain = any(
@@ -2567,6 +2619,13 @@ def submit_batches(
             with measure("move_before_muster_wait"):
                 _wait_for_moves_before_muster(
                     waiting_move_cqis, command_path=command_path, result_path=result_path,
+                    timeout_s=timeout_s, sleep_fn=sleep_fn, before_write=before_write,
+                )
+        reset_cqis = {a["character_cqi"] for a in acts if a.get("after_stance_reset")}
+        if reset_cqis:
+            with measure("stance_reset_before_attack_wait"):
+                _wait_for_default_stance(
+                    reset_cqis, command_path=command_path, result_path=result_path,
                     timeout_s=timeout_s, sleep_fn=sleep_fn, before_write=before_write,
                 )
         waiting_for = (muster_dependencies & {

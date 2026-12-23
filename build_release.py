@@ -16,6 +16,7 @@ APP_NAME = "ATTILA LLM AI"
 HIDDEN_IMPORTS = (
     "campaign_data.launcher.app",
     "campaign_data.launcher.web_app",
+    "campaign_data.launcher.simple_mode",
     "campaign_data.launcher.campaign_slots",
     "campaign_data.launcher.worker",
     "campaign_data.launcher.profiles",
@@ -31,6 +32,8 @@ HIDDEN_IMPORTS = (
     "ai_agent.claude_agent.client",
     "ai_agent.ollama_agent",
     "ai_agent.ollama_agent.client",
+    "ai_agent.player2_agent",
+    "ai_agent.player2_agent.client",
     "ai_agent.faction_ai",
     "ai_agent.faction_ai.config",
     "ai_agent.faction_ai.briefing",

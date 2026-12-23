@@ -18,6 +18,8 @@ from ai_agent.claude_agent import client as claude_client
 from ai_agent.claude_agent.client import ClaudeSession, send_message as send_claude_message
 from ai_agent.ollama_agent import client as ollama_client
 from ai_agent.ollama_agent.client import OllamaSession, send_message as send_ollama_message
+from ai_agent.player2_agent import client as player2_client
+from ai_agent.player2_agent.client import Player2Session, send_message as send_player2_message
 
 from . import config
 from .briefing import attitude_tier, format_attitude_tag
@@ -29,7 +31,8 @@ _ORIG_SEND_AGY = send_agy_message
 _ORIG_SEND_CODEX = send_codex_message
 _ORIG_SEND_CLAUDE = send_claude_message
 _ORIG_SEND_OLLAMA = send_ollama_message
-_SUPPORTED_AGENTS = ("agy", "codex", "claude", "ollama")
+_ORIG_SEND_PLAYER2 = send_player2_message
+_SUPPORTED_AGENTS = ("agy", "codex", "claude", "ollama", "player2")
 
 BASE_SYSTEM_ROLE = (
     "You are a strategy AI for a faction in the game Total War: ATTILA. "
@@ -416,10 +419,8 @@ def has_large_treasury_warning(briefing: dict[str, Any]) -> bool:
 
 
 def has_instant_levies(briefing: dict[str, Any]) -> bool:
-    """Return True when levy_pool or instant/mercenary recruit options are exposed."""
+    """Return True when an army has instant/mercenary recruit options."""
     our = briefing.get("our_faction") or {}
-    if our.get("levy_pool"):
-        return True
     for arm in our.get("armies") or []:
         for opt in arm.get("recruit_options") or []:
             if isinstance(opt, dict) and opt.get("instant"):
@@ -554,7 +555,7 @@ def _order_schema_text(
         else ""
     )
     levy_rule = (
-        "\n- Instant levies / mercenaries (`instant: true` or `our_faction.levy_pool`): deploy immediately for emergency defense."
+        "\n- Instant levies / mercenaries (`instant: true`): deploy immediately for emergency defense."
         if include_instant_levy
         else ""
     )
@@ -592,9 +593,9 @@ def _order_schema_text(
     economy_rule = (
         f"{NATIVE_CONSTRUCTION_RULE}{homeless_clause}"
         if native_construction
-        else f"- Economy & construction (split turn): omitted booleans mean false; `build_options` lists ONLY pre-turn recommended builds still valid this turn — pick from them if treasury allows, or use `repair_building`/`dismantle_building` as needed while watching `treasury` and `net_income`.{homeless_clause}"
+        else f"- Economy & construction (split turn): omitted booleans mean false, omitted `upkeep_cost` means 0; `build_options` lists ONLY pre-turn recommended builds still valid this turn — pick from them if treasury allows, or use `repair_building`/`dismantle_building` as needed while watching `treasury` and `net_income`.{homeless_clause}"
         if split_tactical
-        else f"- Economy & spending: omitted booleans mean false; `build_options` lists valid affordable builds (prefer `upgrade` over empty `new_building`). Try to invest your available `treasury` purposefully each turn on buildings and armies instead of leaving gold idle, while staying within `treasury` and watching `net_income` (`income` - `expenses`).{homeless_clause}"
+        else f"- Economy & spending: omitted booleans mean false, omitted `upkeep_cost` means 0; `build_options` lists valid affordable builds (prefer `upgrade` over empty `new_building`). Try to invest your available `treasury` purposefully each turn on buildings and armies instead of leaving gold idle, while staying within `treasury` and watching `net_income` (`income` - `expenses`).{homeless_clause}"
     )
     diplomacy_rule = (
         "- War & peace (split turn): routine trade/NAP/access offers were handled before your turn (see `early_diplomacy` if present). Focus here only on `declare_war` (outside `at_war_with`; check target `allies`/`vassals`/`overlord` first), `offer_peace` (on `at_war_with`), or `break_treaty` when needed."
@@ -620,7 +621,7 @@ Rules:
 - Memory & strategy. You command the forces in the field. The Strategist gives you objectives based on an earlier campaign view. Use the latest briefing and confirmed order results to decide what is feasible this turn. Follow the strategic objective while its assumptions hold. If ownership, diplomacy, army readiness, a blocked approach, or a new threat changes what makes sense, adapt immediately. Explain the change in your turn summary and replace stale `current_goal` and `plan_notes` in `memory_update`. `prepare_war` means stage first and declare only once your armies are ready to strike. Check `declined_deals` before repeating rejected deals. Add lasting lessons after major outcomes or repeated failures.
 {economy_rule}
 - Reinforcements: `solo_ratio` is the attacker's own strength. `grp=` estimates support already near the target; `rally=` is potential after repositioning. For a direct fight at tight odds, first stage supporting armies within ~5-6 tiles of the target (for a hostile city, prefer `stage_near_settlement` so they are placed on the closest valid staging ring). Wait for refreshed positions, then include their integer CQIs in the attack's optional `support_cqis` list. A move order alone does not confirm arrival. Check reinforcements and `1t_relief` before committing a weak force. `if_war_declared` estimates the fight if you open the war and reach the target. Check the approach separately. `1t_relief` is a rough estimate using a {config.THREAT_1TURN_RADIUS:g}-tile straight-line cutoff. Check visible `farther_relief` armies and the terrain before assuming time to hold or replenish.
-- Combat reporting & retreats: rely on `combat_updates`/`combat_history` for real results; writer ACK only means dispatched. Claim capture only after ownership changes. If an attacked enemy field army retreated without fighting and your attacker still has `can_move: true`, you can pursue and issue `attack_army` again on this SAME turn (retreated armies cannot retreat twice!). If recent `combat_history` has `stalled_attempts` on this army and target, change the approach, landfall, or target before retrying. If an embarked army cannot make progress, use a different viable landing or return to a safe shore.
+- Combat reporting & retreats: rely on `combat_updates`/`combat_history` for real results; writer ACK only means dispatched. Claim capture only after ownership changes. An attacked field army can retreat once per turn, without a battle or losses (`battle_result: "target_retreated"`, now at `target_position`). It cannot retreat again that turn, so a further `attack_army` on it the same turn becomes a battle. Any of your armies with movement left and in reach can make that attack. No battle took place, so armies named in `support_cqis` the first time can support again if they are within range of its new position, or attack themselves. `attempts_without_battle` counts attacks by the same army on the same target that never led to a battle. If recent `combat_history` has `stalled_attempts` on this army and target, change the approach, landfall, or target before retrying. If an embarked army cannot make progress, use a different viable landing or return to a safe shore.
 - At most ONE movement/attack/siege/hold order per `cqi`. Use `enter_settlement` only for a land army with an owned city key. Fleets must use `move_army` for naval movement. Use `move_army` to stage on a field tile. Check `movement_outcomes` for confirmed entry and remaining AP. Movement and attacks require `can_move: true` (unless already besieging with `siege.can_assault: true`).
 - Stances: `MUSTER` works in owned/allied territory (in settlement or open field); `SET_CAMP`/`AMBUSH`/`RAIDING` require open field (`RAIDING` only in non-owned regions). `MARCH` extends move range (`cannot_attack_in_march`). Armies in `MUSTER`/`RAIDING`/`SET_CAMP`/`AMBUSH` (`can_restore_move_via_default: true`) show `can_move: false` / `movement_remaining_pct: 0` until you issue `set_stance: DEFAULT`, which can restore movement for a same-turn `move_army`/`attack_*`. Do not pair movement with a new `SET_CAMP`, `AMBUSH`, or `RAIDING` order on the same army.
 - `recruit_unit`: up to {config.MAX_RECRUITS_PER_ARMY_PER_TURN} per army per turn from `recruit_options`, subject to the game queue (requires friendly owned region); sets `MUSTER` stance for queued recruits. Emit one order per unit and omit `hold`. Recruiting may follow `move_army` in a friendly region; attacks and `MARCH` are incompatible.
@@ -775,7 +776,7 @@ def _situational_turn_rules(
         )
     if has_instant_levies(briefing):
         lines.append(
-            "- Instant levies / mercenaries (`instant: true` or `our_faction.levy_pool`): deploy immediately for emergency defense."
+            "- Instant levies / mercenaries (`instant: true`): deploy immediately for emergency defense."
         )
     if has_upkeep_pressure(briefing):
         lines.append(
@@ -801,7 +802,7 @@ def _situational_turn_rules(
         lines.append(EARLY_DIPLOMACY_RULES)
     if is_hybrid:
         lines.append(
-            "IMPERIAL HYBRID MODE: Native governors handle calm interior cities (`interior_summary`). "
+            "IMPERIAL HYBRID MODE: Native governors handle calm interior cities (`interior_summary`). `quiet_cities` lists them with coordinates; they have no unrest, damage or poor sanitation, no hostile or unfriendly neighbour, and no visible enemy land army within one turn that their garrison could not hold. "
             "Focus YOUR orders on crisis/border cities shown below, consolidating small scattered stacks into 16–20 unit field armies, active wars, and diplomacy."
         )
     return lines
@@ -976,7 +977,7 @@ def build_turn_prompt(
     briefing_for_json, ascii_map = _prepare_briefing_for_prompt(briefing)
     is_hybrid = (briefing_for_json.get("our_faction") or {}).get("imperial_mode") == "hybrid"
     hybrid_line = (
-        "\nIMPERIAL HYBRID MODE: Native governors handle calm interior cities (`interior_summary`). "
+        "\nIMPERIAL HYBRID MODE: Native governors handle calm interior cities (`interior_summary`). `quiet_cities` lists them with coordinates; they have no unrest, damage or poor sanitation, no hostile or unfriendly neighbour, and no visible enemy land army within one turn that their garrison could not hold. "
         "Focus YOUR orders on crisis/border cities shown below, consolidating small scattered stacks into 16–20 unit field armies, active wars, and diplomacy."
         if is_hybrid
         else ""
@@ -1040,6 +1041,8 @@ def build_followup_prompt(
         tags.append(
             "COMMITTED ORDERS: armies listed in `committed_orders` already moved or queued an attack this turn; "
             "keep supporting positions unless `new_visible` reveals a new threat."
+            + (" After a `target_retreated` they can also take a new attack or support order."
+               if any(fact.get("battle_result") == "target_retreated" for fact in delta.get("combat_updates") or []) else "")
         )
     if "build_or_repair_retry" in triggers:
         tags.append("SAME-TURN BUILD RETRY: check `updated_build_options` / `updated_repair_options` with remaining `treasury`.")
@@ -1066,13 +1069,19 @@ def build_followup_prompt(
     if "movement_restored" in triggers:
         tags.append("MOVEMENT RESTORED: check `changed_armies` for the newly mobile army and move it if your plan calls for it.")
     if delta.get("combat_updates"):
+        if any(fact.get("attacker_stance") for fact in delta["combat_updates"]):
+            tags.append(
+                "ATTACK DID NOT START: an army with `attacker_stance` in `combat_updates` did not move, and the game still "
+                "shows it in that stance."
+            )
         tags.append("OBSERVED COMBAT: use `combat_updates` for losses, battle results, and ownership. Only claim a capture if `captured` is true.")
     if delta.get("strategy_review_needed"):
         tags.append("STRATEGY CHANGED: the previous objective no longer fits the observed situation. Use the current state and update your orders and notes.")
     if "post_combat_or_siege" in triggers or "new_visible" in triggers:
+        tags.append("TACTICAL FOLLOW-UP: check updated unit strength, siege readiness, remaining MP, and `new_visible` enemies.")
+    if any(fact.get("battle_result") == "target_retreated" for fact in delta.get("combat_updates") or []):
         tags.append(
-            "TACTICAL FOLLOW-UP: check updated unit strength, siege readiness, remaining MP, and `new_visible` enemies. "
-            "If an attacked enemy field army retreated without fighting and your attacker still has `can_move: true`, you may pursue and `attack_army` again this same turn (retreated armies cannot retreat twice!)."
+            "TARGET RETREATED: `target_retreated` means the target has used its one retreat this turn, so another `attack_army` on it this turn becomes a battle. `own_armies_nearby` shows your armies around its new position: distance, movement left, and `in_support_range` for those that count as `support_cqis` from where they stand."
         )
     if "validation_rejected" in triggers:
         tags.append("ORDER CORRECTION: fix or replace rejected orders using valid keys/CQIs only.")
@@ -1206,6 +1215,8 @@ def _supports_standalone_system_prompt(agent: str, system_prompt: str | None) ->
         return claude_client._fits_system_prompt_arg(system_prompt, executable=exe)
     if agent == "ollama":
         return send_ollama_message is _ORIG_SEND_OLLAMA
+    if agent == "player2":
+        return send_player2_message is _ORIG_SEND_PLAYER2
     return False
 
 
@@ -1267,6 +1278,16 @@ def _invoke_agent_text(
             if not enforce_min_timeout:
                 extra["enforce_min_timeout"] = False
         raw_reply = send_ollama_message(
+            prompt,
+            model=model,
+            thinking=thinking,
+            timeout=timeout,
+            **extra,
+        )
+    elif agent == "player2":
+        if send_player2_message is _ORIG_SEND_PLAYER2 and system_prompt:
+            extra["system_prompt"] = system_prompt
+        raw_reply = send_player2_message(
             prompt,
             model=model,
             thinking=thinking,
@@ -1373,6 +1394,13 @@ class TurnSession:
                 ollama_kwargs["system_prompt"] = self.system_prompt
             self._native = cls(**ollama_kwargs)
             self.session_kind = "ollama_session"
+        elif reuse_context and agent == "player2" and send_player2_message is _ORIG_SEND_PLAYER2:
+            cls = getattr(player2_client, "Player2Session", Player2Session)
+            player2_kwargs: dict[str, Any] = {"model": model, "thinking": thinking, "timeout": timeout}
+            if self.system_prompt is not None:
+                player2_kwargs["system_prompt"] = self.system_prompt
+            self._native = cls(**player2_kwargs)
+            self.session_kind = "player2_session"
         elif agent not in _SUPPORTED_AGENTS:
             raise ValueError(f"Unsupported agent {agent!r}; expected one of {', '.join(_SUPPORTED_AGENTS)}")
 
@@ -1448,7 +1476,7 @@ class TurnSession:
         if self._closed:
             raise RuntimeError("TurnSession is closed")
         if self._native is not None:
-            if timeout is not None and self.agent == "ollama":
+            if timeout is not None and self.agent in ("ollama", "player2"):
                 try:
                     raw_reply = self._native.ask(prompt, timeout=timeout)
                 except TypeError:
@@ -1475,7 +1503,10 @@ class TurnSession:
                 f"Your previous response had invalid JSON ({exc}). "
                 "Return ONLY one strictly valid JSON object matching the schema — escape any quotes cleanly."
             )
-            raw_reply = self._native.ask(repair_prompt)
+            if timeout is not None and self.agent in ("ollama", "player2"):
+                raw_reply = self._native.ask(repair_prompt, timeout=timeout)
+            else:
+                raw_reply = self._native.ask(repair_prompt)
             if not isinstance(raw_reply, str):
                 raise RuntimeError(f"Unexpected non-text reply from {self.agent}: {raw_reply!r}") from exc
             parsed = parser(raw_reply)

@@ -11,6 +11,7 @@ import re
 import shutil
 import tempfile
 import time
+import zlib
 from typing import Any
 
 import app_paths
@@ -519,6 +520,47 @@ def pick_random_prompts(
             rand.shuffle(deck)
         out[key] = deck.pop()
     return out
+
+
+# Simple mode: which built-in personalities the automatic rivals get.
+RIVAL_STYLES: dict[str, tuple[str, ...]] = {
+    "mixed": RANDOM_PROMPT_POOL,
+    "conqueror": ("archetype_legend_of_total_war.txt",),
+    "schemer": ("archetype_trickster_schemer.txt",),
+}
+
+
+def campaign_key(campaign: Any, player: Any) -> str:
+    """Identify a campaign well enough to give it back the rivals it had."""
+    return f"{campaign or '?'}|{player or '?'}"
+
+
+def automatic_roster(raw: dict[str, Any], state: dict[str, Any], rivals: dict[str, Any]) -> dict[str, Any]:
+    """Return `raw` with AI rivals chosen from the loaded campaign (Simple mode).
+
+    Hand-picked factions win. Otherwise the rivals this campaign already had stay, and the nearest
+    living factions fill the free places. A faction always gets the same personality.
+    """
+    living = {item["key"] for item in faction_choices(state) if item["is_human"] is False}
+    watched = [key for key in rivals.get("picked") or [] if key in living]
+    if not watched:
+        count = max(1, min(MAX_FACTIONS, int(rivals.get("count") or 1)))
+        campaign = campaign_key(state.get("campaign_name"), state.get("player_faction"))
+        keep = (rivals.get("remembered") or {}).get(campaign) or []
+        watched = [key for key in keep if key in living][:count]
+        if len(watched) < count:
+            watched += select_ai_factions(state, count - len(watched), "nearest", exclude=set(watched))
+    if not watched:
+        raise ValueError("No AI factions were found in this campaign.")
+    pool = RIVAL_STYLES.get(str(rivals.get("style")), RANDOM_PROMPT_POOL)
+    return {
+        **raw,
+        "watched": watched,
+        "factions": {
+            key: {"inherit_global": True, "prompt": pool[zlib.crc32(key.encode("utf-8")) % len(pool)]}
+            for key in watched
+        },
+    }
 
 
 def cached_factions(state_file: Path = STATE_FILE) -> list[dict[str, Any]]:

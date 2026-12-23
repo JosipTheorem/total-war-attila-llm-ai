@@ -6,8 +6,12 @@ import math
 import re
 from typing import Any
 
+from . import config
 
+
+MOVEMENT_FLAGS = ("can_restore_move_via_default", "cannot_attack_in_march", "movement_estimated")
 ATTACK_ORDERS = ("attack_army", "attack_settlement")
+SAME_TURN_FIELDS = ("target_position", "own_armies_nearby", "assault_odds")  # stale next turn, so memory drops them
 
 
 def acknowledged_characters(
@@ -52,6 +56,66 @@ def _new_battles(before: dict[str, Any], after: dict[str, Any]) -> list[dict[str
     return battles
 
 
+def _visible_armies(briefing: dict[str, Any]) -> dict[Any, dict[str, Any]]:
+    """Foreign armies the faction can currently see, keyed by commander."""
+    return {
+        army["cqi"]: army
+        for faction in briefing.get("notable_factions") or []
+        for army in faction.get("nearby_armies") or []
+    }
+
+
+def _tiles_between(first: dict[str, Any], second: dict[str, Any]) -> float | None:
+    points = (first.get("x"), first.get("y"), second.get("x"), second.get("y"))
+    if None in points:
+        return None
+    return round(math.hypot(points[0] - points[2], points[1] - points[3]), 1)
+
+
+def _own_armies_near(briefing: dict[str, Any], target: dict[str, Any]) -> list[dict[str, Any]]:
+    """List armies within a turn of the target, with movement left and support range.
+
+    Only land armies for a target on land, only fleets and embarked armies for a target at sea.
+    """
+    def at_sea(force: dict[str, Any]) -> bool:
+        return bool(force.get("is_navy") or force.get("is_at_sea"))
+
+    nearby = []
+    for army in briefing["our_faction"].get("armies") or []:
+        distance = _tiles_between(army, target)
+        if at_sea(army) != at_sea(target) or distance is None or distance > config.THREAT_1TURN_RADIUS:
+            continue
+        entry = {key: army.get(key) for key in ("cqi", "name", "movement_remaining_pct", "can_move")}
+        entry.update({key: True for key in MOVEMENT_FLAGS if army.get(key)})
+        entry["distance"] = distance
+        entry["in_support_range"] = distance <= config.REINFORCEMENT_CANDIDATE_RADIUS
+        nearby.append(entry)
+    return sorted(nearby, key=lambda entry: entry["distance"])
+
+
+def _field_attack_without_battle(
+    attacker_before: dict[str, Any],
+    attacker_after: dict[str, Any],
+    target_before: dict[str, Any],
+    target_after: dict[str, Any],
+) -> dict[str, Any]:
+    """Tell a retreat from an attack that never reached its target.
+
+    A target moves during our turn only by retreating, which costs no troops and works once per turn.
+    """
+    shifted = _tiles_between(target_before, target_after)
+    unharmed = all(
+        target_after.get(metric) == target_before.get(metric) for metric in ("unit_count", "avg_strength_pct")
+    )
+    if shifted and unharmed:
+        return {"battle_result": "target_retreated", "target_position": [target_after["x"], target_after["y"]]}
+    found = {
+        "attacker_moved": _tiles_between(attacker_before, attacker_after),
+        "distance_to_target": _tiles_between(attacker_after, target_after),
+    }
+    return {key: tiles for key, tiles in found.items() if tiles is not None}
+
+
 def observe_attacks(
     orders: list[dict[str, Any]],
     dispatched: set[int],
@@ -63,11 +127,8 @@ def observe_attacks(
     """Report ownership, siege progress and losses even when no result was observable."""
     before_armies = {army["cqi"]: army for army in prev_briefing["our_faction"].get("armies") or []}
     after_armies = {army["cqi"]: army for army in next_briefing["our_faction"].get("armies") or []}
-    targets = {
-        army["cqi"]: army
-        for faction in prev_briefing.get("notable_factions") or []
-        for army in faction.get("nearby_armies") or []
-    }
+    targets = _visible_armies(prev_briefing)
+    targets_after = _visible_armies(next_briefing)
     before_regions = {region["key"]: region for region in before.get("regions") or [] if region.get("key")}
     if after is not None and before.get("turn") != after.get("turn"):
         after = None
@@ -141,6 +202,20 @@ def observe_attacks(
                 older, newer = previous_army.get(metric), current_army.get(metric)
                 if older is not None and newer is not None and newer < older:
                     fact[metric + "_before_after"] = [older, newer]
+            if not region_key and fact["battle_result"] == "unconfirmed":
+                fact.update(_field_attack_without_battle(
+                    previous_army, current_army, targets.get(target_cqi) or {}, targets_after.get(target_cqi) or {}
+                ))
+                if fact["battle_result"] == "target_retreated":
+                    # The retreat changes who is close, so the Step 1 odds and support no longer apply.
+                    target_now = targets_after[target_cqi]
+                    fact["own_armies_nearby"] = _own_armies_near(next_briefing, target_now)
+                    if target_now.get("assault_odds"):
+                        fact["assault_odds"] = target_now["assault_odds"]
+            stance = current_army.get("stance")
+            stayed = _tiles_between(previous_army, current_army) == 0
+            if stayed and fact["battle_result"] == "unconfirmed" and stance not in (None, "DEFAULT"):
+                fact["attacker_stance"] = stance
         observations.append(fact)
     return observations
 
@@ -199,6 +274,7 @@ def reconcile_delayed_attacks(memory: dict[str, Any], state: dict[str, Any], fac
         if change:
             resolved = {**fact, **change, "resolved_turn": turn}
             resolved.pop("stalled_attempts", None)
+            resolved.pop("attempts_without_battle", None)
             if resolved.get("captured"):
                 resolved.pop("owner_unchanged", None)
             history[i] = resolved

@@ -602,6 +602,52 @@ class TestPlannerAndExecutor(unittest.TestCase):
             rt._extract_immediate_results([recruitment]),
         ))
 
+    def _submit_attack_after_stance_reset(self, stances: list[str]) -> tuple[list[dict[str, Any]], list[float], list[dict[str, Any]]]:
+        """Submit reset + attack for army 20 and an unrelated attack; `stances` is what each inspect reads."""
+        orders = [
+            {"type": "set_stance", "cqi": 20, "stance": "DEFAULT", "stance_key": ex.STANCE_MAP["DEFAULT"]},
+            {"type": "attack_army", "cqi": 20, "target_cqi": 398, "target_owner": "rom_fact_mordor"},
+            {"type": "attack_army", "cqi": 412, "target_cqi": 9, "target_owner": "rom_fact_mordor"},
+        ]
+        batches = ex.build_state_writer_batches(orders, "rom_fact_gondor", mid_turn=True)
+        writes: list[dict[str, Any]] = []
+        sleeps: list[float] = []
+        reads = iter(stances)
+
+        def answer(command_id, _path, **_kwargs):
+            stance = next(reads) if writes[-1]["actions"][0]["type"] == "inspect" else "MUSTER"
+            return {"command_id": command_id, "status": "executed", "actions": [
+                {"index": i, "type": a["type"], "ok": True,
+                 "after": {"character": {"cqi": a["character_cqi"], "stance": ex.STANCE_MAP[stance]}}}
+                for i, a in enumerate(writes[-1]["actions"], 1)
+            ]}
+
+        with (
+            mock.patch.object(ex.sw_write, "write_command", side_effect=lambda cmd, _path: writes.append(cmd)),
+            mock.patch.object(ex.sw_write, "wait_for_result", side_effect=answer),
+        ):
+            acks = ex.submit_batches(batches, sleep_fn=sleeps.append)
+        self.assertEqual(combat.acknowledged_characters(batches, acks, "attack"), {20, 412})
+        return writes, sleeps, batches
+
+    def test_attack_waits_for_the_stance_reset_to_take_effect(self) -> None:
+        writes, sleeps, _ = self._submit_attack_after_stance_reset(["MUSTER", "DEFAULT"])
+        self.assertEqual(
+            [[(a["type"], a["character_cqi"]) for a in w["actions"]] for w in writes],
+            [[("force_character_force_into_stance", 20), ("attack", 412)], [("inspect", 20)], [("inspect", 20)], [("attack", 20)]],
+        )
+        self.assertEqual(sleeps, [ex.STANCE_RESET_POLL_S] * 2)
+
+        # MUSTER can stay visible although the army is free: attack anyway after a short, bounded pause.
+        writes, sleeps, _ = self._submit_attack_after_stance_reset(["MUSTER"] * 10)
+        self.assertEqual(writes[-1]["actions"][0]["type"], "attack")
+        self.assertLessEqual(sum(sleeps), 0.6)
+
+    def test_attacks_without_a_stance_reset_are_not_delayed(self) -> None:
+        orders = [{"type": "attack_army", "cqi": 412, "target_cqi": 9, "target_owner": "rom_fact_mordor"}]
+        batch, = ex.build_state_writer_batches(orders, "rom_fact_gondor", mid_turn=True)
+        self.assertNotIn("after_stance_reset", batch["actions"][0])
+
     def test_walled_settlement_siege_initiation_and_assault_gating(self) -> None:
         state = _sample_state()
         for reg in state["regions"]:
@@ -970,6 +1016,170 @@ class TestRunTurn(unittest.TestCase):
         mem.sync_memory_for_turn(memory, 4)
         self.assertEqual(memory["combat_history"], [])
 
+
+    @staticmethod
+    def _field_attack_briefing(attacker: tuple[int, int], target: tuple[int, int] | None, target_units: int = 6) -> dict[str, Any]:
+        """Turgon hunting Gorzag, with positions from the Gondor vs Mordor run."""
+        spotted = [] if target is None else [
+            {"cqi": 700, "name": "Gorzag", "x": target[0], "y": target[1], "unit_count": target_units, "avg_strength_pct": 90.0}
+        ]
+        return {
+            "our_faction": {"key": "rom_fact_gondor", "armies": [
+                {"cqi": 944, "name": "Turgon", "x": attacker[0], "y": attacker[1], "unit_count": 20, "avg_strength_pct": 100.0}
+            ]},
+            "notable_factions": [{"key": "rom_fact_mordor", "nearby_armies": spotted}],
+        }
+
+    def _observe_field_attack(self, before: dict[str, Any], after: dict[str, Any], turn: int = 70) -> dict[str, Any]:
+        order = {"type": "attack_army", "cqi": 944, "target_cqi": 700}
+        fact, = combat.observe_attacks([order], {944}, {"turn": turn}, {"turn": turn}, before, after)
+        return fact
+
+    def test_field_attack_tells_retreat_from_target_not_reached(self) -> None:
+        before = self._field_attack_briefing((347, 263), (330, 264))
+        base = {"turn": 70, "army_cqi": 944, "army": "Turgon", "target_cqi": 700, "target": "Gorzag"}
+
+        fled = self._observe_field_attack(before, self._field_attack_briefing((331, 264), (312, 270)))
+        self.assertEqual(fled, {
+            **base, "battle_result": "target_retreated", "target_position": [312, 270],
+            "own_armies_nearby": [{"cqi": 944, "name": "Turgon", "movement_remaining_pct": None, "can_move": None,
+                                   "distance": 19.9, "in_support_range": False}],
+        })
+        self.assertIn("Gorzag retreated without a battle.", rt._order_receipt_summary([], [], [fled]))
+
+        short = self._observe_field_attack(before, self._field_attack_briefing((339, 263), (330, 264)))
+        self.assertEqual(short, {**base, "battle_result": "unconfirmed", "attacker_moved": 8.0, "distance_to_target": 9.1})
+
+        # Out of sight or destroyed: say only what the briefing shows.
+        hidden = self._observe_field_attack(before, self._field_attack_briefing((331, 264), None))
+        self.assertEqual(hidden, {**base, "battle_result": "unconfirmed", "attacker_moved": 16.0})
+
+        # A retreat never costs troops, so losses mean a battle whose result was not read.
+        hurt = self._observe_field_attack(before, self._field_attack_briefing((331, 264), (312, 270), target_units=3))
+        self.assertEqual(hurt["battle_result"], "unconfirmed")
+
+    def test_supporters_of_a_retreated_target_can_be_used_again_the_same_turn(self) -> None:
+        def briefing(attacker_x: int, target_x: int, attacker_mp: int) -> dict[str, Any]:
+            state = _sample_state()
+            state["turn"] = 70
+            scot, england = [next(f for f in state["factions"] if f["key"] == key)
+                             for key in ("mk_fact_scotland", "mk_fact_england")]
+            scot["at_war_with"], england["at_war_with"] = ["mk_fact_england"], ["mk_fact_scotland"]
+            built = br.build_briefing(state, cfg.FACTION_KEY)
+            land = dict(built["our_faction"]["armies"][0], is_navy=False, is_at_sea=False, in_settlement=False,
+                        stance="DEFAULT", y=100)
+            built["our_faction"]["armies"] = [
+                {**land, "cqi": 1, "name": "First", "x": attacker_x, "can_move": attacker_mp > 0, "movement_remaining_pct": attacker_mp},
+                {**land, "cqi": 2, "name": "Support", "x": 112, "can_move": True, "movement_remaining_pct": 100},
+                {**land, "cqi": 3, "name": "Second", "x": 125, "can_move": True, "movement_remaining_pct": 80},
+                {**land, "cqi": 4, "name": "Far", "x": 400, "can_move": True, "movement_remaining_pct": 100},
+            ]
+            built["our_faction"]["at_war_with"] = ["mk_fact_england"]
+            built["notable_factions"] = [{"key": "mk_fact_england", "relation": "at_war", "at_war": True, "nearby_armies": [
+                {"cqi": 700, "name": "Prey", "x": target_x, "y": 100, "unit_count": 6, "avg_strength_pct": 90.0,
+                 "assault_odds": {"best_cqi": 3, "solo_ratio": 2.0, "verdict": "FAVORABLE"}}]}]
+            return built
+
+        before, after = briefing(90, 110, 100), briefing(109, 116, 0)
+        first = {"type": "attack_army", "cqi": 1, "target_cqi": 700, "support_cqis": [2]}
+        valid, rejected = ex.validate_orders([first], before)
+        self.assertEqual((len(valid), rejected), (1, []))
+        fact, = combat.observe_attacks([first], {1}, {"turn": 70}, {"turn": 70}, before, after)
+        self.assertEqual(fact["battle_result"], "target_retreated")
+        self.assertEqual([(a["name"], a["distance"], a["can_move"], a["in_support_range"]) for a in fact["own_armies_nearby"]],
+                         [("Support", 4.0, True, True), ("First", 7.0, False, False), ("Second", 9.0, True, False)])
+        self.assertEqual(fact["assault_odds"]["best_cqi"], 3)
+
+        # The same supporter backs a second attacker, or attacks itself.
+        for second in ({**first, "cqi": 3}, {"type": "attack_army", "cqi": 2, "target_cqi": 700}):
+            valid, rejected = ex.validate_orders([second], after)
+            self.assertEqual((len(valid), rejected), (1, []))
+        saved, = mem._merge_combat_history([], [fact])
+        self.assertFalse({"own_armies_nearby", "assault_odds", "target_position"} & set(saved))
+
+    def test_attacker_of_a_retreated_target_may_attack_again_in_a_later_step(self) -> None:
+        def state(attacker_x: int, target_x: int) -> dict[str, Any]:
+            s = _sample_state()
+            s["is_player_turn"] = False
+            scot, england = s["factions"][:2]
+            england["at_war_with"] = ["mk_fact_scotland"]
+            scot["characters"][0].update(x=attacker_x, y=617, movement_percent=0)
+            england["characters"][0].update(x=target_x, y=617)
+            return s
+
+        first, later = state(142, 146), state(145, 152)
+        attack = {"type": "attack_army", "cqi": 38, "target_cqi": 46}
+        # Step 2 names a supporter that is out of range, so Step 3 has to send the corrected attack.
+        replies = iter([{"orders": [attack]}, {"orders": [{**attack, "support_cqis": [999]}]}, {"orders": [attack]}, {"orders": []}])
+        prompts: list[str] = []
+
+        def answer(prompt, **_kwargs):
+            prompts.append(prompt)
+            return json.dumps(next(replies))
+
+        def submit(batches, **_kwargs):
+            return [{"command_id": b["command_id"], "status": "executed",
+                     "actions": [{"type": a["type"], "ok": True, "message": "queued=false"} for a in b["actions"]]} for b in batches]
+
+        def load(*_args, **_kwargs):
+            current = later if prompts else first
+            return current, br.build_briefing(current, cfg.FACTION_KEY), True
+
+        with tempfile.TemporaryDirectory() as tmp:
+            state_file = Path(tmp) / "state.json"
+            state_file.write_text(json.dumps(first), encoding="utf-8")
+            with (
+                mock.patch.object(pl, "send_codex_message", side_effect=answer),
+                mock.patch.object(rt, "submit_batches", side_effect=submit),
+                mock.patch.object(rt, "_load_and_probe_briefing", side_effect=load),
+                mock.patch.object(rt, "load_or_probe_terrain_map", return_value=None),
+                mock.patch.object(ex.sw_write, "write_command", side_effect=RuntimeError("no game in tests")),
+            ):
+                out = rt.run_faction_turn(
+                    agent="codex", state_file=state_file, memory_file=Path(tmp) / "memory.json", execute=True,
+                    refresh_state=True, mid_turn=True, strategic_review=False, include_faction_lore=False,
+                    faction_key=cfg.FACTION_KEY,
+                )
+        self.assertIn("TARGET RETREATED", prompts[1])
+        self.assertEqual([o["type"] for o in out["valid_orders"]], ["attack_army", "attack_army"])
+        self.assertFalse([r for r in out["rejected_orders"] if "already committed" in r["reason"]])
+
+    def test_armies_near_a_retreated_target_match_land_or_sea_and_keep_movement_flags(self) -> None:
+        def force(cqi: int, **flags: Any) -> dict[str, Any]:
+            return {"cqi": cqi, "name": str(cqi), "x": cqi, "y": 0, "can_move": False, "movement_remaining_pct": 0, **flags}
+
+        brief = {"our_faction": {"armies": [
+            force(1, can_restore_move_via_default=True), force(2, is_navy=True), force(3, is_at_sea=True), force(4),
+        ]}}
+        land = combat._own_armies_near(brief, {"x": 0, "y": 0})
+        self.assertEqual([a["cqi"] for a in land], [1, 4])
+        self.assertTrue(land[0]["can_restore_move_via_default"])
+        self.assertNotIn("can_restore_move_via_default", land[1])
+        self.assertEqual([a["cqi"] for a in combat._own_armies_near(brief, {"x": 0, "y": 0, "is_navy": True})], [2, 3])
+
+    def test_attack_that_never_started_reports_the_stance(self) -> None:
+        before = self._field_attack_briefing((347, 263), (330, 264))
+        after = self._field_attack_briefing((347, 263), (330, 264))
+        after["our_faction"]["armies"][0]["stance"] = "MUSTER"
+        fact = self._observe_field_attack(before, after)
+        self.assertEqual((fact["attacker_moved"], fact["attacker_stance"]), (0.0, "MUSTER"))
+        self.assertIn("ATTACK DID NOT START", pl.build_followup_prompt({"combat_updates": [fact]}, step=2, max_steps=3))
+        after["our_faction"]["armies"][0]["stance"] = "DEFAULT"
+        self.assertNotIn("attacker_stance", self._observe_field_attack(before, after))
+
+    def test_repeated_field_attacks_count_attempts_until_a_battle(self) -> None:
+        before = self._field_attack_briefing((347, 263), (330, 264))
+        fled = self._observe_field_attack(before, self._field_attack_briefing((331, 264), (312, 270)))
+        for field in combat.SAME_TURN_FIELDS:
+            fled.pop(field, None)  # memory drops what is stale next turn
+        history: list[dict[str, Any]] = []
+        for turn in (70, 73, 76):
+            history = mem._merge_combat_history(history, [{**fled, "turn": turn}])
+        self.assertEqual(history, [{**fled, "turn": 76, "attempts_without_battle": 3}])
+
+        fought = {**fled, "turn": 77, "battle_result": "victory"}
+        history = mem._merge_combat_history(history, [fought, {**fled, "turn": 78}])
+        self.assertEqual(history, [fought, {**fled, "turn": 78}])
 
     def test_delayed_capture_resolves_latest_target_without_inventing_battle(self) -> None:
         state = _sample_state()
@@ -1516,6 +1726,106 @@ class TestMidTurnAndWatchTurns(unittest.TestCase):
             saved_mem = mem.load_memory(mem_path, "mk_fact_scotland")
             self.assertTrue(saved_mem["recent_history"][-1].endswith(f"{receipt} Unverified planner note — Queued both projects"))
             self.assertEqual(saved_mem["locked_slots"].get("att_reg_eildon:1"), "mk_bld_weskingdoms_castle_1")
+
+    def _run_two_step_build_turn(self, *, live_refresh: bool) -> tuple[dict, list[str]]:
+        """Step 1 builds the castle and sends one bad order; Step 2 orders one legal and one guessed building."""
+        state = _sample_state()
+        state["is_player_turn"] = False
+        state["factions"][0]["treasury"] = 9000
+        state["db_buildings"].update({
+            "mk_bld_weskingdoms_farm_1": {"chain": "mk_bch_weskingdoms_farm", "level": 1, "create_cost": 900, "create_time": 1},
+            "mk_bld_weskingdoms_market_2": {"chain": "mk_bch_weskingdoms_market", "level": 2, "create_cost": 1400, "create_time": 2},
+        })
+        region = state["regions"][0]
+        region["slots"] = [
+            region["slots"][0],
+            {"name": "att_reg_eildon:1", "type": "secondary", "has_building": True,
+             "building": {"key": "mk_bld_weskingdoms_farm_1", "chain": "mk_bch_weskingdoms_farm", "health_pct": 100}},
+            {"name": "att_reg_eildon:2", "type": "secondary", "has_building": False},
+        ]
+        # The engine allows converting the farm to a market, but nothing in the empty slot.
+        prepared = {"buildable_by_slot": {
+            "att_reg_eildon:0": ["mk_bld_weskingdoms_castle_2"],
+            "att_reg_eildon:1": ["mk_bld_weskingdoms_market_2"],
+            "att_reg_eildon:2": {},
+        }}
+
+        def build(slot: int, key: str) -> dict:
+            return {"type": "construct_building", "region_key": "att_reg_eildon", "slot_index": slot, "building_key": key}
+
+        replies = iter([
+            {"orders": [build(0, "mk_bld_weskingdoms_castle_2"), build(1, "mk_bld_not_real")]},
+            {"orders": [build(1, "mk_bld_weskingdoms_market_2"), build(2, "mk_bld_weskingdoms_industry_1")]},
+            {"orders": []},
+        ])
+        prompts: list[str] = []
+
+        def fake_codex(prompt, **_kwargs):
+            prompts.append(prompt)
+            return json.dumps(next(replies))
+
+        def fake_submit(batches, **_kwargs):
+            return [{
+                "command_id": batch["command_id"], "status": "executed",
+                "actions": [{
+                    "type": act["type"], "ok": True, "message": "started",
+                    "after": {"slot": {"region_key": act.get("region_key"), "slot_index": act.get("slot_index"),
+                                       "slot_name": act.get("slot_name"), "has_building": True}},
+                } for act in batch["actions"]],
+            } for batch in batches]
+
+        original_load = rt._load_and_probe_briefing
+
+        def reload_from_disk(*args, **kwargs):
+            _, briefing, _ = original_load(*args, **{**kwargs, "refresh_state": False})
+            return state, briefing, True
+
+        with tempfile.TemporaryDirectory() as td:
+            state_path = Path(td) / "state.json"
+            state_path.write_text(json.dumps(state), encoding="utf-8")
+            with (
+                mock.patch.object(pl, "send_codex_message", side_effect=fake_codex),
+                mock.patch.object(rt, "submit_batches", side_effect=fake_submit),
+                mock.patch.object(rt, "_load_and_probe_briefing", side_effect=reload_from_disk) as loaded,
+                mock.patch.object(rt, "load_or_probe_terrain_map", return_value=None),
+                mock.patch.object(ex.sw_write, "write_command", side_effect=RuntimeError("offline test")),
+            ):
+                out = rt.run_faction_turn(
+                    agent="codex", state_file=state_path, memory_file=Path(td) / "mem.json", execute=True,
+                    refresh_state=live_refresh, mid_turn=True, strategic_review=False, include_faction_lore=False,
+                    prepared_briefing=prepared,
+                )
+            self.assertEqual(loaded.call_count > 1, live_refresh)
+        return out, prompts
+
+    def test_followup_steps_keep_engine_verified_buildings(self) -> None:
+        for live_refresh in (False, True):
+            with self.subTest(live_refresh=live_refresh):
+                out, prompts = self._run_two_step_build_turn(live_refresh=live_refresh)
+                built = [o["building_key"] for o in out["valid_orders"] if o["type"] == "construct_building"]
+                self.assertEqual(built, ["mk_bld_weskingdoms_castle_2", "mk_bld_weskingdoms_market_2"])
+                refused = [r["order"].get("building_key") for r in out["rejected_orders"]]
+                self.assertEqual(refused, ["mk_bld_not_real", "mk_bld_weskingdoms_industry_1"])
+                # The options sent to the model hold the legal conversion and no guessed building.
+                self.assertIn("mk_bld_weskingdoms_market_2", prompts[1])
+                self.assertNotIn("mk_bld_weskingdoms_industry_1", prompts[1])
+
+    def test_followup_buildables_drop_only_regions_with_a_dismantled_slot(self) -> None:
+        prepared = {
+            "buildable_by_slot": {"reg_a:0": ["city_2"], "reg_a:1": ["farm_2"], "reg_b:0": ["city_3"], "reg_b:1": {}},
+            "unbuilt_locked_slots": {"reg_a:2": True, "reg_b:2": True},
+            "finance": {"income": 1},
+        }
+        self.assertEqual(rt._followup_buildables(None), {})
+        self.assertEqual(rt._followup_buildables({"finance": {"income": 1}}), {})
+        self.assertEqual(rt._followup_buildables(prepared), {
+            "buildable_by_slot": prepared["buildable_by_slot"],
+            "unbuilt_locked_slots": prepared["unbuilt_locked_slots"],
+        })
+        self.assertEqual(rt._followup_buildables(prepared, [("reg_a", 1)]), {
+            "buildable_by_slot": {"reg_b:0": ["city_3"], "reg_b:1": {}},
+            "unbuilt_locked_slots": {"reg_b:2": True},
+        })
 
     def test_watch_turns_locks_diplomacy_and_monitors_cai_spending(self) -> None:
         lock_calls: list[str] = []
@@ -3467,7 +3777,7 @@ class TestSmartCampaignFeatures(unittest.TestCase):
             },
         )
         self.assertTrue(brief["our_faction"]["regions"][0]["threatened"])
-        self.assertEqual(brief_rec["our_faction"]["levy_pool"], [{"key": "mk_merc_crossbows", "count": 2}])
+        self.assertNotIn("levy_pool", brief_rec["our_faction"])
         opt0 = brief_rec["our_faction"]["armies"][0]["recruit_options"][0]
         self.assertTrue(opt0["instant"])
         self.assertFalse(opt0["needs_muster"])
@@ -3481,6 +3791,24 @@ class TestSmartCampaignFeatures(unittest.TestCase):
         # Instant mercenary/levy deploys directly without requiring a MUSTER batch!
         self.assertEqual(len(batches), 1)
         self.assertEqual([a["type"] for a in batches[0]["actions"]], ["recruit_unit"])
+
+    def test_unorderable_levies_and_zero_upkeep_stay_out_of_the_prompt(self) -> None:
+        state = _sample_state()
+        ship = "ship_gondor_six_missile_merc_nav_gondor_archer_marines"
+        state["factions"][0]["levy_pool"] = {ship: {"unit": ship, "max_count": 2}}
+        brief = br.build_briefing(state, "mk_fact_scotland")
+        prompt = pl.build_turn_prompt("Be brief.", {}, brief)
+        self.assertNotIn(ship, prompt)
+        self.assertNotIn("Instant levies / mercenaries", prompt)
+
+        self.assertEqual(br._nonzero_upkeep({"upkeep_cost": 0}), {})
+        self.assertEqual(br._nonzero_upkeep({}), {})
+        self.assertEqual(br._nonzero_upkeep({"upkeep_cost": 40}), {"upkeep_cost": 40})
+        options = [o for r in brief["our_faction"]["regions"] for o in r.get("build_options") or []]
+        self.assertTrue(options)
+        for option in options:
+            self.assertEqual(option.get("upkeep_cost", 0), state["db_buildings"][option["building_key"]].get("upkeep_cost", 0))
+            self.assertNotEqual(option.get("upkeep_cost"), 0)
 
     def test_winter_attrition_and_replenishment_cues(self) -> None:
         state = _sample_state()
@@ -5554,6 +5882,46 @@ class UniversalCompatibilityTests(unittest.TestCase):
             self.assertIn("reg_1", kept68)
             self.assertLessEqual(len(hyb68["our_faction"]["regions"][0]["build_options"]), 3)
             self.assertEqual(hyb68["our_faction"]["interior_summary"]["calm_interior_regions"], 56)
+
+    def test_hybrid_keeps_full_detail_only_for_cities_that_are_not_quiet(self) -> None:
+        from ai_agent.faction_ai import imperial as imp
+
+        def city(key: str, neighbour: str = "emp", **flags: Any) -> dict[str, Any]:
+            return {
+                "key": key, "name": key.title(), "x": 1, "y": 2, "public_order": 50, "sanitation": 3, "squalor": 0,
+                "garrison_unit_count": 5, "wealth": 100,
+                "adjacent": [{"key": "n", "name": "N", "owner": neighbour}],
+                "build_options": [{"kind": "upgrade", "slot_index": 0, "building_key": f"{key}_city_2", "cost": 900}],
+                **flags,
+            }
+
+        quiet = [city("inner"), city("ally_border", "ally"), city("neutral_border", "neutral"), city("low_but_fine", public_order=-19)]
+        detailed = [
+            city("war_border", "foe"), city("unfriendly_border", "sour"), city("unknown_border", "stranger"),
+            city("rebels_near", "att_fact_rebels"), city("unrest", public_order=-60), city("dirty", squalor=9),
+            city("damaged", repair_options=[{"slot_index": 0}]), city("besieged", under_siege=True),
+            city("reachable", exposure_1t={"ratio": 1.4}), city("big_neutral_army_near", "neutral", neutral_threat_1t={"units": 20}),
+            city("ally_border_unrest", "ally", public_order=-20),
+        ]
+        brief = {
+            "our_faction": {"key": "emp", "at_war_with": ["foe"], "regions": quiet + detailed, "armies": []},
+            "notable_factions": [
+                {"key": "foe", "attitude_tier": "bitter_enemy"}, {"key": "ally", "attitude_tier": "trusted_ally"},
+                {"key": "neutral", "attitude_tier": "neutral"}, {"key": "sour", "attitude_tier": "unfriendly"},
+                {"key": "att_fact_rebels", "attitude_tier": "neutral"},
+            ],
+        }
+        our = imp.build_hybrid_briefing(brief)["our_faction"]
+        self.assertEqual({r["key"] for r in our["regions"]}, {r["key"] for r in detailed})
+        summary = our["interior_summary"]
+        self.assertEqual(summary["quiet_cities"], [{"key": r["key"], "name": r["name"], "x": 1, "y": 2} for r in quiet])
+        self.assertNotIn("other_border_cities", summary)
+        with mock.patch.object(cfg, "IMPERIAL_HYBRID_MAX_DETAILED_REGIONS", 8):
+            capped = imp.build_hybrid_briefing(brief)["our_faction"]
+        self.assertEqual({c["key"] for c in capped["interior_summary"]["other_border_cities"]}, {"unfriendly_border", "unknown_border", "rebels_near"})
+        self.assertIn("big_neutral_army_near", {r["key"] for r in capped["regions"]})
+        # Their upgrades can still be ordered: the validator sees every owned city.
+        self.assertEqual({u["region_key"] for u in summary["top_interior_upgrades"]}, {r["key"] for r in quiet})
 
     def test_executor_and_council_speed_and_safety_fixes(self) -> None:
         from ai_agent.faction_ai import imperial as imp

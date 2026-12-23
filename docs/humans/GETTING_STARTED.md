@@ -11,6 +11,7 @@ Give rival factions in **Total War: ATTILA** real AI brains — and talk directl
    - **Antigravity (`agy`)**, **Codex (`codex`)**, or **Claude Code (`claude`)**
    *(Uses your existing subscription — no API keys or Python install needed with the `.exe` release.)*
    - **or Ollama** with a downloaded model (free, runs on your own GPU — see the FAQ)
+   - **or Player2**: the Player2 app from player2.game, signed in with a free account with daily credits (no GPU needed — see the FAQ)
 
 *(TWASE `rfuzzo/TWASE` is bundled in the release and installed automatically when you click **Install Bridge**. If running from Python source without the release zip, install Python 3.11+ and extract `rfuzzo/TWASE` into your Attila folder with `auto_load_mods = true`.)*
 
@@ -20,18 +21,28 @@ Give rival factions in **Total War: ATTILA** real AI brains — and talk directl
 
 1. **Open the App:** Start Steam, sign in and wait for your library to load. Back up your campaign, unzip into a new dedicated folder and double-click **`ATTILA LLM AI.exe`**
    *(Running from source? Run `python -m campaign_data.launcher.app`.)*
-2. **Install the Bridge:** Close Attila if it is open, then click **Fix / Install Bridge** once inside the launcher (installs missing TWASE files and bridge scripts and enables auto_load_mods in TWASE/config.ini).
+2. **Set up once:** Close Attila if it is open, then click **Set up** (installs missing TWASE files and bridge scripts and enables auto_load_mods in TWASE/config.ini). In Advanced mode the same button is called **Fix / Install Bridge**.
 
 ---
 
 ## How to Play
 
-### Option A — Launch from the App
+### Simple mode (default)
+1. Choose which AI plays, which factions it plays and how they behave.
+2. Click the big button. If Attila is closed it opens your newest save. If your campaign is already open it joins it, on any mod.
+3. Play. Press **F9** in the game to write to your rivals.
+
+Your nearest neighbours become the AI rivals, and they stay the same when you continue that campaign. **I choose…** lets you pick the exact factions yourself. The AI app always uses its newest mid-size model on medium thinking; change that in Advanced. **Refresh** checks everything again: the game, mods, saves, the connection and your AI apps.
+
+### Advanced mode
+Click **Advanced** at the top right for profiles, a model and personality per faction, prompts and all settings.
+
+#### Option A — Launch from the App
 1. Pick your **Save** at the top.
 2. Pick **1–5 rival factions** you want the AI to control.
 3. Click **Play (Launch Attila)**.
 
-### Option B — Attach to Any Open Campaign *(Any Mod)*
+#### Option B — Attach to Any Open Campaign *(Any Mod)*
 1. Start Attila normally (MK 1212 AD, Dawnless Days, Vanilla, etc.) and load your campaign.
 2. In the launcher, click **Scan Running Game**.
 3. Pick **1–5 rival factions**, then click **Attach to Running Game**.

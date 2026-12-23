@@ -4,7 +4,7 @@ This is a mod for Total War: Attila that lets LLMs play the campaign. No battles
 
 Let AI models play rival factions in **Total War: ATTILA**. They plan their turns, move armies, build, recruit and make deals, and you can talk to their rulers in-game with **`F9`**.
 
-Works with Codex (`codex`), Claude Code (`claude`) and Antigravity (`agy`) using your existing login, or with free local models through **Ollama**.
+Works with Codex (`codex`), Claude Code (`claude`) and Antigravity (`agy`) using your existing login, or with free local models through **Ollama**, or cloud models through the **Player2** app (free account with daily credits).
 
 <!-- Screenshot / GIF goes here, e.g.:
 ![Launcher and the F9 Diplomatic Court](docs/images/screenshot.png)
@@ -58,8 +58,10 @@ During an LLM faction's turn, Attila's own AI still runs its normal phase for th
 
 1. **Download** the latest release zip and extract it into a new, dedicated folder.
 2. **Start Steam**, sign in and wait for your library to load. **Launch** `ATTILA LLM AI.exe` (no Python needed).
-3. **Install the bridge:** with Attila closed, click **Fix / Install Bridge** once. This also installs the TWASE script loader if you don't have it.
-4. **Play:** pick the rival factions the AI should control (1–5 recommended), then click **Play (Launch Attila)** or, if Attila is already open, **Attach to Running Game**.
+3. **Set up once:** with Attila closed, click **Set up**. This connects the AI to the game and installs the TWASE script loader if you don't have it.
+4. **Play:** choose which AI plays and how many rivals you want, then click the big button. It opens your save, or joins the campaign you already have open.
+
+The launcher starts in **Simple** mode. **Advanced** (top right) shows every setting: profiles, a model and personality per faction, prompts and more.
 
 **Upgrading from a test build?** If the launcher finds an unfamiliar 32-bit bridge, choose Yes only if you recognize it as your previous ATTILA LLM AI installation. It will save the old file as `state_writer.dll.<id>.bak` next to Attila.exe. Choose No if unsure. Unrelated DLLs are left alone. To restore a backup, close the game, uninstall the new bridge, then rename your backup to `state_writer.dll` if that filename is free.
 
@@ -78,6 +80,7 @@ During an LLM faction's turn, Attila's own AI still runs its normal phase for th
 
 ## Known Limitations
 
+- **Player2 support is new.** Tested in game for short Vanilla runs (5 turns with 4 factions; 3 turns with 1 faction). Player2's servers were sometimes busy (failed turns fall back to Attila's own AI), and every turn uses some of the player's daily Joules.
 - **Ollama support is new.** It has been tested with real turn prompts outside the game, but not yet in a full in-game campaign.
 - **Partial control:** taxes, governors, edicts, research, agents and character skills stay with Attila's own AI (see [What the AI controls](#what-the-ai-controls-and-what-it-doesnt)).
 - **Speed:** every AI faction thinks during the AI turns, so more factions means longer waits. 1–5 factions are recommended for comfortable play (the hard limit is 100).
@@ -161,6 +164,7 @@ ai_agent/
   faction_ai/             The AI brain: turn watcher, briefing, planner, order checker, memory
   agy_agent/ codex_agent/ claude_agent/   Wrappers for the official AI apps
   ollama_agent/           Client for local models via Ollama
+  player2_agent/          Client for the Player2 desktop app (free models, player's own account)
   model_catalog.py        Finds which models each AI app offers
 state_reader/             Lua script inside Attila that writes the campaign snapshot
 state_writer/             Lua script + native DLL inside Attila that carry out orders; installer

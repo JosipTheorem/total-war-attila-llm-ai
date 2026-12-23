@@ -33,6 +33,10 @@
 
   // Memory modal transient state
   let memOverview = null;
+  let lastSimpleSig = "";
+  let rivalChoices = { items: [], max: 0 };
+  let rivalPicks = new Set();
+  let rivalsWaitFor = null; // "check" or "scan" while "I choose…" waits for the worker
 
   // Dialog resolver
   let activeDialogResolve = null;
@@ -281,6 +285,8 @@
       pendingChatDraft = "";
     }
 
+    renderMode(state);
+
     // 1. Header & Phase
     const hdrBadge = $("header-phase-badge");
     hdrBadge.textContent = state.phase_label;
@@ -296,7 +302,7 @@
     $("header-controls").classList.toggle("hidden", !showHdrControls);
     $("play-controls").classList.toggle("hidden", !state.show_controls);
 
-    for (const prefix of ["hdr", "play"]) {
+    for (const prefix of ["hdr", "play", "simple"]) {
       const pauseBtn = $(`${prefix}-pause`);
       const stopBtn = $(`${prefix}-stop`);
       const recBtn = $(`${prefix}-recover`);
@@ -420,6 +426,221 @@
         syncEfCustomModelDropdowns(undefined, undefined);
       }
     }
+  }
+
+  // ==================== SIMPLE MODE ====================
+
+  function choiceButton({ name, detail, selected, dim, onClick }) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `choice-btn${selected ? " selected" : ""}${dim ? " dim" : ""}`;
+    btn.setAttribute("aria-pressed", String(Boolean(selected)));
+    const title = document.createElement("span");
+    title.className = "choice-name";
+    title.textContent = name;
+    btn.appendChild(title);
+    if (detail) {
+      const sub = document.createElement("span");
+      sub.className = "choice-detail";
+      sub.textContent = detail;
+      btn.appendChild(sub);
+    }
+    btn.addEventListener("click", onClick);
+    return btn;
+  }
+
+  async function chooseSimple(patch) {
+    const res = await api().set_simple_options(patch);
+    if (res.ok && res.state) applyState(res.state);
+  }
+
+  function renderMode(state) {
+    const simple = state.ui_mode === "simple";
+    document.body.classList.toggle("mode-simple", simple);
+    for (const mode of ["simple", "advanced"]) {
+      const btn = $(mode === "simple" ? "mode-simple" : "mode-advanced");
+      btn.classList.toggle("selected", state.ui_mode === mode);
+      btn.setAttribute("aria-pressed", String(state.ui_mode === mode));
+      btn.disabled = state.show_controls;
+    }
+    $("btn-refresh-all").disabled = Boolean(state.refreshing) || state.show_controls;
+    $("refresh-all-label").textContent = state.refreshing ? "Checking…" : "Refresh";
+    if (simple) renderSimple(state);
+    else rivalsWaitFor = null;
+    if (rivalsWaitFor && state.phase === "idle") {
+      const scanned = rivalsWaitFor === "scan";
+      rivalsWaitFor = null;
+      openRivalsModal(scanned);
+    }
+  }
+
+  function renderSimple(state) {
+    const s = state.simple;
+    $("simple-setup").classList.toggle("hidden", state.show_controls);
+    $("simple-running").classList.toggle("hidden", !state.show_controls);
+    if (state.show_controls) {
+      $("simple-running-title").textContent = state.phase === "starting" ? "Connecting to your campaign…" : state.phase_label;
+      $("simple-running-text").textContent =
+        state.phase === "starting"
+          ? "Keep Attila open. This can take a minute while the campaign loads."
+          : `Go back to Attila and play. Press ${state.overlay_hotkey_label} in the game to write to your rivals.`;
+      const pills = $("simple-rivals");
+      pills.replaceChildren(
+        ...s.rivals.map((name) => {
+          const pill = document.createElement("span");
+          pill.className = "badge badge-good";
+          pill.textContent = name;
+          return pill;
+        })
+      );
+      $("simple-go-chat").classList.toggle("hidden", !s.rivals.length);
+      $("simple-go-feed").classList.toggle("hidden", !s.rivals.length);
+      return;
+    }
+
+    const sig = JSON.stringify([s, state.saves]);
+    if (sig === lastSimpleSig) return;
+    lastSimpleSig = sig;
+    $("simple-rows").replaceChildren(
+      ...s.rows.map((row) => {
+        const li = document.createElement("li");
+        li.className = `simple-row tone-${row.tone}`;
+        li.textContent = row.text;
+        return li;
+      })
+    );
+    $("simple-ai").replaceChildren(
+      ...s.ai.map((ai) =>
+        choiceButton({
+          name: ai.name,
+          detail: ai.ready ? ai.detail : s.refreshing ? "Checking…" : "Not found",
+          selected: ai.selected,
+          dim: !ai.ready,
+          onClick: () => chooseSimple({ ai: ai.id }),
+        })
+      )
+    );
+    $("simple-count").replaceChildren(
+      ...s.counts.map((n) =>
+        choiceButton({
+          name: String(n),
+          detail: n === 1 ? "nearest rival" : "nearest rivals",
+          selected: s.count === n,
+          onClick: () => chooseSimple({ count: n }),
+        })
+      ),
+      choiceButton({
+        name: "I choose…",
+        detail: s.picked.length ? `${s.picked.length} chosen` : "pick factions",
+        selected: s.picked.length > 0,
+        onClick: () => openRivalsModal(),
+      })
+    );
+    $("simple-count-hint").textContent = s.picked.length
+      ? `The AI plays: ${s.picked.join(", ")}`
+      : "More rivals make turns longer.";
+    $("simple-ai-note").textContent = s.ai_note;
+    $("simple-style").replaceChildren(
+      ...s.styles.map((st) =>
+        choiceButton({
+          name: st.name,
+          detail: st.detail,
+          selected: s.style === st.id,
+          onClick: () => chooseSimple({ style: st.id }),
+        })
+      )
+    );
+    $("simple-save-box").classList.toggle("hidden", !s.show_save);
+    setSelectOptions($("simple-save"), state.saves.map((sv) => ({ value: sv, label: sv.replace(/\.save$/i, "") })), state.settings.save_name || "");
+    const primary = $("simple-primary");
+    primary.textContent = s.primary.label;
+    primary.disabled = !s.primary.action;
+    $("simple-hint").textContent = s.primary.hint;
+    $("simple-warning").textContent = s.warning;
+    $("simple-warning").classList.toggle("hidden", !s.warning);
+  }
+
+  async function runSimplePrimary() {
+    const action = S && S.simple && S.simple.primary.action;
+    if (!action) return;
+    const res =
+      action === "find_game" ? await api().browse_folder("game_root")
+      : action === "install" ? await api().setup_action("install")
+      : await api().simple_start();
+    if (res.state) applyState(res.state);
+    else if (!res.ok) await showDialog({ title: "Attila", message: res.error, mode: "info" });
+  }
+
+  async function openRivalsModal(afterScan = false) {
+    const res = await api().get_rival_choices();
+    if (!res.ok && res.checking) {
+      rivalsWaitFor = "check";
+      return;
+    }
+    if (!res.ok && res.needs_scan && !afterScan) {
+      const scan = await api().setup_action("scan");
+      rivalsWaitFor = "scan";
+      if (scan.state) applyState(scan.state);
+      return;
+    }
+    if (!res.ok) {
+      await showDialog({ title: "Choose rivals", message: res.error, mode: "info" });
+      return;
+    }
+    rivalChoices = res;
+    rivalPicks = new Set(res.items.filter((i) => i.picked).map((i) => i.key));
+    $("rivals-filter").value = "";
+    renderRivalsList();
+    openModal("modal-rivals");
+  }
+
+  function renderRivalsList() {
+    const query = $("rivals-filter").value.trim().toLowerCase();
+    $("rivals-subtitle").textContent =
+      `Nearest first. ${rivalPicks.size} chosen, up to ${rivalChoices.max}. ${rivalChoices.note || ""}`.trim();
+    $("rivals-apply").disabled = rivalPicks.size === 0;
+    $("rivals-list").replaceChildren(
+      ...rivalChoices.items
+        .filter((i) => !query || i.name.toLowerCase().includes(query))
+        .map((item) => {
+          const label = document.createElement("label");
+          label.className = "checkbox-label rivals-item";
+          const box = document.createElement("input");
+          box.type = "checkbox";
+          box.checked = rivalPicks.has(item.key);
+          box.disabled = !box.checked && rivalPicks.size >= rivalChoices.max;
+          box.addEventListener("change", () => {
+            if (box.checked) rivalPicks.add(item.key);
+            else rivalPicks.delete(item.key);
+            renderRivalsList();
+          });
+          const text = document.createElement("span");
+          text.textContent = item.name;
+          label.append(box, text);
+          return label;
+        })
+    );
+  }
+
+  async function changeMode(mode) {
+    if (!S || S.ui_mode === mode) return;
+    if (S.profile_dirty) {
+      const ok = await showDialog({
+        title: "Unsaved profile changes",
+        message: `Discard unsaved changes to '${S.profile_display}'?`,
+        mode: "confirm",
+        okText: "Discard",
+        danger: true,
+      });
+      if (!ok) return;
+    }
+    const res = await api().set_ui_mode(mode);
+    if (!res.ok) {
+      await showDialog({ title: "Launcher mode", message: res.error, mode: "info" });
+      return;
+    }
+    applyState(res.state);
+    if (mode === "simple" && document.querySelector(".tab-btn.active").dataset.tab === "prompts") switchTab("play");
   }
 
   function renderRoster(state) {
@@ -1234,6 +1455,7 @@
         return;
       }
       const modals = [
+        "modal-rivals",
         "modal-lore",
         "modal-mem-limits",
         "modal-edit-faction",
@@ -1255,7 +1477,23 @@
       openModal("modal-settings");
     });
 
-    for (const prefix of ["hdr", "play"]) {
+    $("btn-refresh-all").addEventListener("click", async () => {
+      const res = await api().refresh_all();
+      if (res.ok && res.state) applyState(res.state);
+    });
+    $("mode-simple").addEventListener("click", () => changeMode("simple"));
+    $("mode-advanced").addEventListener("click", () => changeMode("advanced"));
+    $("simple-primary").addEventListener("click", runSimplePrimary);
+    $("simple-save").addEventListener("change", (e) => chooseSimple({ save_name: e.target.value }));
+    $("simple-go-chat").addEventListener("click", () => switchTab("chat"));
+    $("simple-go-feed").addEventListener("click", () => switchTab("live"));
+    $("rivals-filter").addEventListener("input", renderRivalsList);
+    $("rivals-apply").addEventListener("click", async () => {
+      await chooseSimple({ picked: [...rivalPicks] });
+      closeModal("modal-rivals");
+    });
+
+    for (const prefix of ["hdr", "play", "simple"]) {
       $(`${prefix}-pause`).addEventListener("click", () => api().control_action("pause"));
       $(`${prefix}-stop`).addEventListener("click", () => api().control_action("stop"));
       $(`${prefix}-recover`).addEventListener("click", () => api().control_action("recover"));

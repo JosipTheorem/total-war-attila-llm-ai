@@ -11,6 +11,8 @@ Nothing here is a hand-maintained model list. Each provider is asked directly:
 * ollama - the running Ollama app's `/api/tags` (installed models) and `/api/show`
            (capabilities). Embedding-only models are skipped; thinking levels are offered
            only for models with the "thinking" capability.
+* player2 - the running Player2 app's `/v1/catalog/models?kind=llm`: models this player may
+           suggest (patron-only ones only for patrons). "CLI default" = the app's own choice.
 
 None of these discovery steps sends a prompt or uses model quota.
 Results are cached in JSON so the launcher opens instantly and still works offline.
@@ -30,8 +32,9 @@ from ai_agent.agy_agent import client as agy_client
 from ai_agent.claude_agent import client as claude_client
 from ai_agent.codex_agent import client as codex_client
 from ai_agent.ollama_agent import client as ollama_client
+from ai_agent.player2_agent import client as player2_client
 
-AGENTS = ("agy", "codex", "claude", "ollama")
+AGENTS = ("agy", "codex", "claude", "ollama", "player2")
 # Ollama's `think` field: false, or a level (verified with qwen3.5 on Ollama 0.35.1).
 OLLAMA_THINKING_LEVELS = ("none", "low", "medium", "high")
 # Only used to recognise effort words when reading `--help` text, never as the offered list.
@@ -192,6 +195,13 @@ def discover_ollama(timeout: float = 30.0) -> list[dict[str, Any]]:  # noqa: ARG
     return models
 
 
+# ----------------------------------------------------------------------------- player2
+def discover_player2(timeout: float = 30.0) -> list[dict[str, Any]]:  # noqa: ARG001 - HTTP calls have own timeouts
+    player2_client.health()
+    patron = bool(player2_client.joules().get("patron_tier"))
+    return [_model(m["model"], efforts=[], label=m.get("label")) for m in player2_client.list_models(patron=patron)]
+
+
 from ai_agent.proc_utils import run_with_tree_timeout
 
 _ORIG_SUBPROCESS_RUN = subprocess.run
@@ -207,6 +217,7 @@ DISCOVERERS: dict[str, Callable[[float], list[dict[str, Any]]]] = {
     "codex": discover_codex,
     "claude": discover_claude,
     "ollama": discover_ollama,
+    "player2": discover_player2,
 }
 
 
@@ -246,6 +257,53 @@ def discover_all(agents: tuple[str, ...] = AGENTS, timeout: float = 30.0) -> dic
         t.join(max(0.0, deadline - time.monotonic()))
     return {"updated": time.time(), "providers": {a: results.get(a) or {"ok": False, "error": "timed out", "models": []}
                                                   for a in agents}}
+
+
+# Mid-size model families per provider, best match first. The CLIs do not report a model's size, so
+# this is the one hand-kept list here; version numbers are not part of it. Later names are used only
+# when an account does not offer the earlier ones. Checked December 2026:
+# codex Luna < Terra < Sol < Astra, agy Hydrogen < Neon < Carbon, claude Haiku < Sonnet < Opus.
+MEDIUM_FAMILIES: dict[str, tuple[str, ...]] = {
+    "agy": ("neon", "hydrogen", "flash"),
+    "codex": ("terra", "sol", "luna"),
+    "claude": ("sonnet", "opus", "haiku"),
+}
+
+
+def _version(name: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in re.findall(r"\d+", name))
+
+
+def _parameter_count(model: dict[str, Any]) -> float:
+    found = re.search(r"(\d+(?:\.\d+)?)\s*([bm])\b", f"{model.get('label') or ''} {model['model']}".lower())
+    return float(found.group(1)) * (0.001 if found.group(2) == "m" else 1.0) if found else 0.0
+
+
+def newest_medium(catalog: dict[str, Any], agent: str) -> tuple[str | None, str | None]:
+    """Return (model, thinking): the newest mid-size model this account offers, on medium thinking.
+
+    Unknown families fall back to the provider's own default model (None = let the CLI choose).
+    Ollama gets the middle one of the installed models without thinking: on qwen3.5:9b even low
+    thinking took 111 s for a turn that took 10 s without it.
+    """
+    models = models_for(catalog, agent)
+    if agent == "ollama":
+        ranked = sorted(models, key=_parameter_count)
+        return (ranked[(len(ranked) - 1) // 2]["model"] if ranked else None), "none"
+    if agent == "player2":
+        return None, None
+    for family in MEDIUM_FAMILIES.get(agent, ()):
+        members = [
+            m for m in models
+            if family in (words := re.split(r"[-_. ]", m["model"].lower())) and "orchestrator" not in words
+        ]
+        if members:
+            newest = max(_version(m["model"]) for m in members)
+            latest = [m for m in members if _version(m["model"]) == newest]
+            best = next((m for m in latest if "medium" in m["efforts"]), latest[0])
+            return best["model"], "medium" if "medium" in best["efforts"] else None
+    default = next((m for m in models if m.get("is_default")), None)
+    return (default["model"] if default else None), "medium" if not default or "medium" in default["efforts"] else None
 
 
 def merge_catalog(old: dict[str, Any] | None, new: dict[str, Any]) -> dict[str, Any]:

@@ -683,7 +683,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--used-mods", help="'keep' (current mod list), 'empty' (vanilla) or a used_mods.txt file to apply.")
     p.add_argument("--max-steps", type=int, default=config.MAX_TURN_STEPS, help="Re-plans per turn, 1-3 (default 3).")
     p.add_argument("--pre-plan", action="store_true", help="Pre-plan while other factions play (more tokens).")
-    p.add_argument("--timeout", type=float, default=180.0, help="Per model call timeout in seconds.")
+    p.add_argument("--timeout", type=float, default=config.TIMEOUT_S,
+                   help=f"Per model call timeout in seconds (default {config.TIMEOUT_S:g}).")
     p.add_argument("--end-turn-timeout", type=float, default=900.0, help="Per End Turn timeout in seconds.")
     p.add_argument("--native", action="store_true",
                    help="Baseline: Attila's own AI plays everything (no LLM); --factions are only tracked in snapshots.")

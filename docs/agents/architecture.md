@@ -159,6 +159,15 @@ python -m ai_agent.ollama_agent --list
 python -m ai_agent.ollama_agent --prompt "Reply with JSON {\"ok\": true}" --model qwen3.5:9b-q4_K_M --thinking none
 ```
 
+### `ai_agent.player2_agent`
+
+- **`ai_agent/player2_agent/client.py`**: stdlib `urllib` client for the Player2 desktop app's local API (`http://127.0.0.1:<port>/v1`, port from `%APPDATA%/game.player2.client/api.port`, default 4315). Every request sends `player2-game-key: PLAYER2_GAME_CLIENT_ID`. `/health` + `/joules` (preflight: app running, signed in, balance), `/catalog/models?kind=llm` (model discovery; patron-only models only for patrons), streamed `/chat/completions` (`stream: true`; unstreamed calls hit a ~60 s gateway timeout on Player2's side) with `response_format: json_object` and no `model` field (the player's model in the app; a chosen launcher model is only sent as `player2-suggested-model` with `player2-resource: PLAYER2_RESOURCE`, effective once Player2 registers that feature). 401/402/429 become clear errors. Quick busy errors (429/500/502/503 back within `PLAYER2_RETRY_MAX_FAILED_S`) are retried after `PLAYER2_RETRY_DELAYS_S` only when `PLAYER2_RETRY_MIN_ATTEMPT_S` remains; slow failures are not retried (they were billed). A stream without `[DONE]`/`finish_reason` is an error. `stop_heartbeat()` runs when the launcher's LLM session ends. A daemon heartbeat pings `/health` every `PLAYER2_HEARTBEAT_S` and stops after `PLAYER2_HEARTBEAT_IDLE_S` without a call. `Player2Session` keeps history client-side, capped at `PLAYER2_HISTORY_TOKENS` (estimated).
+
+```powershell
+python -m ai_agent.player2_agent --status
+python -m ai_agent.player2_agent --prompt "Reply with JSON {\"ok\": true}"
+```
+
 ### `ai_agent.ollama_agent`
 
 - **`ai_agent/ollama_agent/client.py`**: stdlib `urllib` client for the running Ollama app (`OLLAMA_HOST` or `127.0.0.1:11434`): `/api/version` (preflight), `/api/tags` + `/api/show` (model discovery; embedding-only models skipped, thinking levels only for models with the `thinking` capability), streamed `/api/chat` with `format: "json"`, one fixed `num_ctx` per model (`OLLAMA_NUM_CTX` capped by the model limit; Ollama's 4096-token default would silently cut 5k–18k-token turn prompts, and mixing sizes reloads the model), conservative client-side size checks, `done_reason: length` reported as an error, `think` = `false`/`low`/`medium`/`high`, `keep_alive`, an end-to-end deadline of at least `OLLAMA_MIN_TIMEOUT_S`, and an error instead of a silently cut prompt. `OllamaSession` keeps the conversation client-side and drops the oldest exchanges when it would no longer fit.

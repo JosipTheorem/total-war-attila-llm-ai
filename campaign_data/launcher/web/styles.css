@@ -1338,6 +1338,158 @@ html, body {
   gap: 10px;
 }
 
+/* Simple / Advanced mode */
+.mode-switch {
+  display: inline-flex;
+  border: 1px solid var(--border-gold);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+}
+
+.mode-btn {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  font-weight: 600;
+  padding: 7px 14px;
+  cursor: pointer;
+}
+.mode-btn:hover:not(:disabled) { color: var(--text-primary); }
+.mode-btn.selected { background: var(--bg-selected); color: var(--gold-bright); }
+.mode-btn:disabled { cursor: not-allowed; opacity: 0.6; }
+.mode-btn:focus-visible, .choice-btn:focus-visible { outline: 2px solid var(--gold); outline-offset: -2px; }
+
+#simple-play { display: none; }
+.mode-simple #simple-play { display: flex; }
+.mode-simple .play-layout,
+.mode-simple #btn-open-settings,
+.mode-simple .header-status-row:has(#header-notice:empty),
+.mode-simple #header-phase-badge,
+.mode-simple .tab-btn[data-tab="prompts"] { display: none; }
+
+.simple-layout {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  justify-content: center;
+  align-items: flex-start;
+  padding: 10px 0 16px;
+}
+
+.simple-card {
+  width: min(620px, 100%);
+  padding: 20px 30px 20px;
+}
+
+.simple-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 22px;
+  font-weight: 700;
+  color: var(--gold-bright);
+}
+
+.simple-rows {
+  list-style: none;
+  margin: 12px 0 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+  gap: 7px 14px;
+}
+
+.simple-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13.5px;
+  color: var(--text-primary);
+}
+.simple-row::before {
+  content: "•";
+  width: 18px;
+  text-align: center;
+  font-weight: 700;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+.simple-row.tone-good::before { content: "✓"; color: var(--good-text); }
+.simple-row.tone-warning { color: var(--warn-text); }
+.simple-row.tone-warning::before { content: "!"; color: var(--warn-text); }
+.simple-row.tone-busy::before { content: "…"; color: var(--busy-text); }
+
+.simple-choice { margin-top: 15px; }
+
+.simple-question {
+  display: block;
+  margin: 0 0 7px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.choice-row {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  gap: 8px;
+}
+
+.choice-btn {
+  appearance: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-height: 42px;
+  padding: 8px 6px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-inset);
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+.choice-btn:hover { border-color: var(--border-gold); background: var(--bg-hover); }
+.choice-btn.selected { border-color: var(--gold); background: var(--bg-selected); }
+.choice-btn.selected .choice-name { color: var(--gold-bright); }
+.choice-btn.dim .choice-name { color: var(--text-muted); }
+.choice-name { font-size: 14px; font-weight: 600; }
+.choice-detail { font-size: 11.5px; color: var(--text-secondary); }
+
+.simple-primary {
+  width: 100%;
+  margin-top: 18px;
+  padding: 13px 20px;
+  font-size: 16px;
+}
+
+.simple-hint, .simple-running-text {
+  margin: 9px 0 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+.simple-hint { text-align: center; min-height: 20px; }
+#simple-rivals { margin-top: 14px; flex-wrap: wrap; }
+.simple-running-actions { display: flex; gap: 8px; margin-top: 18px; }
+
+.rivals-list {
+  margin-top: 10px;
+  max-height: 340px;
+  overflow-y: auto;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--bg-inset);
+}
+.rivals-item { display: flex; padding: 8px 12px; }
+.rivals-item:hover { background: var(--bg-hover); }
+
 /* F9 Overlay Specific Styles */
 body.overlay-body {
   background: rgba(12, 16, 22, 0.96);

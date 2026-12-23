@@ -24,6 +24,7 @@ from ai_agent.codex_agent.client import find_codex
 from ai_agent.claude_agent.client import find_claude
 from ai_agent.ollama_agent.client import find_ollama, list_models as ollama_models, normalize_model_name
 from ai_agent.ollama_agent.client import unload_model as unload_ollama_model
+from ai_agent.player2_agent.client import find_player2, stop_heartbeat as stop_player2_heartbeat
 from ai_agent.faction_ai import config, diplomatic_chat, watch_turns as watcher
 from state_writer import install
 from . import campaign_slots, profiles
@@ -214,6 +215,12 @@ def preflight(profile: profiles.Profile, *, starting: bool) -> tuple[dict[str, A
         agents.append(profile.emperor_ai.agent)
     for agent in dict.fromkeys(agents):
         if agent == "ollama":
+            continue
+        if agent == "player2":
+            try:
+                add("Player2 app", True, find_player2())
+            except Exception as exc:  # noqa: BLE001 - a missing app is a failed check, never a crash
+                add("Player2 app", False, str(exc))
             continue
         try:
             program = {"agy": find_agy, "claude": find_claude}.get(agent, find_codex)()
@@ -659,7 +666,10 @@ class SessionWorker:
                     active_mods=list(env.get("used_mods", {}).get("mods") or []),
                 )
 
-    def _start(self, name: str, profile: profiles.Profile) -> None:
+    def _start(
+        self, name: str, profile: profiles.Profile,
+        *, raw_profile: dict[str, Any] | None = None, rivals: dict[str, Any] | None = None,
+    ) -> None:
         self.lease = contextlib.ExitStack()
         self.lease.enter_context(bridge_lock(self.data_dir))
         self._check_cancel()
@@ -694,6 +704,12 @@ class SessionWorker:
         else:
             self.process = GameProcess(profile.game_root)
         state = self._attach_snapshot(require_writer=True)
+        if rivals is not None:
+            profile = profiles.resolve_profile(profiles.automatic_roster(raw_profile or {}, state, rivals))
+            self.emit(
+                "rivals_chosen", factions=[faction.key for faction in profile.factions],
+                campaign=state.get("campaign_name"), player=state.get("player_faction"),
+            )
         if profile.preset == "mk1212" and profile.player is None:
             # Option 1 leaves the detected human court under player control.
             factions = tuple(faction for faction in profile.factions if faction.key != state.get("player_faction"))
@@ -949,6 +965,8 @@ class SessionWorker:
         ais = [faction.ai for faction in profile.factions]
         if profile.emperor_ai is not None:
             ais.append(profile.emperor_ai)
+        if any(ai.agent == "player2" for ai in ais):
+            stop_player2_heartbeat()  # Player2 counts /health pings as play time: stop when play stops
         models = [ai.model for ai in ais if ai.agent == "ollama" and ai.model]
         unloaded = [model for model in dict.fromkeys(models) if unload_ollama_model(model)]
         if unloaded:
@@ -1021,7 +1039,10 @@ class SessionWorker:
         else:
             profile = profiles.resolve_profile(command.get("profile"))
             if name in ("start", "attach"):
-                self._start(name, profile)
+                rivals = command.get("rivals")
+                self._start(
+                    name, profile, raw_profile=command["profile"], rivals=rivals if isinstance(rivals, dict) else None,
+                )
             else:
                 self._setup_action(name, profile)
                 self._phase("idle")

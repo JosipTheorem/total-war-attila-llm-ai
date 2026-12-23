@@ -1204,6 +1204,35 @@ class LauncherPresentationTests(unittest.TestCase):
             self.assertEqual([f.key for f in w.profile.factions], ["mk_fact_scotland"])
             self.assertTrue(any(e["event"] == "pruned_dead_factions" and e["factions"] == ["mk_fact_wales"] for e in emitted))
 
+    def test_worker_chooses_rivals_from_the_loaded_campaign(self) -> None:
+        emitted: list[dict] = []
+        w = worker.SessionWorker(lambda event, **fields: emitted.append({"event": event, **fields}))
+        state = {
+            "campaign_name": "main_attila", "player_faction": "att_fact_huns",
+            "regions": [{"key": "a", "x": 0, "y": 0}, {"key": "b", "x": 5, "y": 0}, {"key": "c", "x": 90, "y": 0}],
+            "factions": [
+                {"key": "att_fact_huns", "is_human": True, "regions": ["a"], "forces": []},
+                {"key": "att_fact_franci", "is_human": False, "regions": ["c"], "forces": []},
+                {"key": "att_fact_goths", "is_human": False, "regions": ["b"], "forces": []},
+            ],
+        }
+        raw = {**profiles.builtin_profile("custom"), "watched": ["att_fact_not_in_this_campaign"],
+               "ai": {"agent": "claude", "model": "sonnet", "thinking": "medium"}}
+        with (
+            mock.patch.object(worker, "preflight", return_value=({"attila_running": True}, [])),
+            mock.patch.object(worker, "bridge_lock", side_effect=lambda _folder: worker.contextlib.nullcontext()),
+            mock.patch.object(worker, "GameProcess"),
+            mock.patch.object(w, "_attach_snapshot", return_value=state),
+            mock.patch.object(w, "_bind_campaign_memory"),
+            mock.patch.object(w, "_watch"),
+        ):
+            w._perform({"cmd": "attach", "profile": raw, "rivals": {"count": 1, "style": "schemer"}})
+        self.assertEqual([(f.key, f.ai.agent, f.ai.model) for f in w.profile.factions], [("att_fact_goths", "claude", "sonnet")])
+        self.assertEqual(w.profile.factions[0].prompt.name, "archetype_trickster_schemer.txt")
+        chosen, = [e for e in emitted if e["event"] == "rivals_chosen"]
+        self.assertEqual((chosen["factions"], chosen["player"]), (["att_fact_goths"], "att_fact_huns"))
+        worker.writer.enable_serialized_writes(False)
+
     def test_overlay_hotkey_parser_and_profile_round_trip(self) -> None:
         self.assertEqual(overlay.parse_hotkey("F9"), (overlay.MOD_NOREPEAT, 0x78))
         self.assertEqual(
@@ -1290,13 +1319,14 @@ class PackagingAndPathsTests(unittest.TestCase):
             self.assertEqual(app_paths.worker_command(), [r"C:\bundle\ATTILA LLM AI.exe", "--worker"])
 
     def test_builtin_vanilla_profiles_one_faction_one_app_each(self) -> None:
-        self.assertEqual(list(app.BUILTIN_PROFILES), ["vanilla-agy", "vanilla-codex", "vanilla-claude", "vanilla-ollama"])
+        self.assertEqual(list(app.BUILTIN_PROFILES), ["vanilla-agy", "vanilla-codex", "vanilla-claude", "vanilla-ollama", "vanilla-player2"])
         self.assertEqual(app.DEFAULT_PROFILE, "vanilla-agy")
         expected = {
             "vanilla-agy": ("agy", "gemini-4-hydrogen-low", "low"),
             "vanilla-codex": ("codex", "gpt-6.1-terra", "medium"),
             "vanilla-claude": ("claude", "sonnet", "medium"),
             "vanilla-ollama": ("ollama", "qwen3.5:9b", "none"),
+            "vanilla-player2": ("player2", None, None),
         }
         for name, ai in expected.items():
             with self.subTest(name=name):

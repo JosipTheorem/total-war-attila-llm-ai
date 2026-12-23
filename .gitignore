@@ -45,6 +45,7 @@ campaign_data/launcher/.bridge.lock
 campaign_data/launcher/profiles/
 campaign_data/launcher/sessions/
 campaign_data/launcher/model_cache.json
+campaign_data/launcher/simple_mode.json
 campaign_data/launcher/commands.txt
 
 # ---------- Campaign test runs, benchmarks, prompt dumps ----------

@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import queue
 import re
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -396,6 +398,224 @@ class WebLauncherControllerTests(unittest.TestCase):
         st = self.ctrl.get_state()
         self.assertEqual([r["key"] for r in st["roster"]], ["att_fact_western_roman_empire"])
         self.assertIn("Cleared 1 dead/unavailable", st["choice_status"])
+
+    # ---- Simple mode ----
+
+    _CAMPAIGN = {
+        "campaign_name": "main_attila", "player_faction": "att_fact_eastern_roman_empire", "turn": 7,
+        "regions": [{"key": f"r{i}", "x": i * 10, "y": 0} for i in range(5)],
+        "factions": [
+            {"key": key, "is_human": i == 0, "regions": [f"r{i}"], "forces": []}
+            for i, key in enumerate((
+                "att_fact_eastern_roman_empire", "att_fact_huns", "att_fact_western_roman_empire",
+                "att_fact_sassanid_empire", "att_fact_franci",
+            ))
+        ],
+    }
+
+    def _simple(self, *agents: str) -> web_app.WebLauncherController:
+        """A Simple-mode launcher with Attila installed and these AI apps answering."""
+        (self.game_root / "Attila.exe").write_bytes(b"exe")
+        ctrl = web_app.WebLauncherController(
+            auto_poll=False, client=self.client, browse_folder_fn=lambda _init: str(self.game_root), ui_mode="simple",
+        )
+        ctrl.model_catalog = {"providers": {
+            agent: {"ok": True, "models": {
+                "ollama": [{"model": "local-one:7b", "efforts": ["none"]}],
+                "claude": [{"model": m, "efforts": ["low", "medium"]} for m in ("opus", "sonnet")],
+            }.get(agent, [])}
+            for agent in agents
+        }}
+        ctrl._sync_simple_ai_unlocked()
+        return ctrl
+
+    def _pass_checks(self, ctrl: web_app.WebLauncherController, **failed: str) -> None:
+        ctrl.setup_action("check")
+        ctrl.handle_event({"event": "preflight", "checks": [
+            {"ok": label not in failed.values(), "label": label, "detail": ""} for label in ("Writer DLL", "Steam client")
+        ]})
+        ctrl.handle_event({"event": "session", "phase": "idle"})
+
+    def test_simple_button_always_shows_the_next_step(self) -> None:
+        ctrl = self._simple()
+        primary = lambda: ctrl.get_state()["simple"]["primary"]
+        self._pass_checks(ctrl)
+        self.assertIsNone(primary()["action"])
+        self.assertIn("one AI app", primary()["hint"])
+        self.assertFalse(any(ai["selected"] for ai in ctrl.get_state()["simple"]["ai"]))
+
+        ctrl = self._simple("claude")
+        self._pass_checks(ctrl, setup="Writer DLL")
+        self.assertEqual(primary()["action"], "install")
+        self._pass_checks(ctrl, steam="Steam client")
+        self.assertIsNone(primary()["action"])
+        self.assertIn("Start Steam", primary()["hint"])
+        self._pass_checks(ctrl)
+        self.assertEqual((primary()["label"], primary()["action"]), ("Open Attila and start", "start"))
+
+        (self.game_root / "Attila.exe").unlink()
+        self.assertEqual(primary()["action"], "find_game")
+
+    def test_simple_picks_the_ai_app_that_answers_until_the_player_chooses(self) -> None:
+        ctrl = self._simple("ollama")
+        self.assertEqual((ctrl.vars["agent"], ctrl.vars["model"], ctrl.vars["thinking"]), ("ollama", "local-one:7b", "none"))
+        ctrl = self._simple("codex", "claude")
+        self.assertEqual(ctrl.vars["agent"], "codex")
+        self.assertTrue(ctrl.set_simple_options({"ai": "claude", "count": 5, "style": "schemer"})["ok"])
+        self.assertEqual((ctrl.vars["agent"], ctrl.vars["model"], ctrl.vars["thinking"]), ("claude", "sonnet", "medium"))
+        # Choices are saved at once and survive a restart, and closing never asks about unsaved changes.
+        self.assertEqual(ctrl.close_guard()["action"], "close")
+        again = self._simple("codex", "claude")
+        self.assertEqual((again.vars["agent"], again.prefs["count"], again.prefs["style"]), ("claude", 5, "schemer"))
+        self.assertEqual(again.set_simple_options({"count": 99, "style": "?", "ai": "?"})["state"]["simple"]["count"], 5)
+
+    def test_simple_mode_supports_player2_and_every_registered_agent(self) -> None:
+        self.assertEqual(set(web_app.simple_mode.AI_NAMES), set(profiles.AGENTS))
+        ctrl = self._simple("player2")
+        self.assertEqual((ctrl.vars["agent"], ctrl.vars["model"], ctrl.vars["thinking"]), ("player2", "", web_app.CLI_DEFAULT))
+        st = ctrl.get_state()["simple"]
+        self.assertIn("Player2 app", st["ai_note"])
+        self.assertTrue(any(ai["id"] == "player2" and ai["ready"] and ai["selected"] for ai in st["ai"]))
+        ctrl.model_catalog = {"providers": {"player2": {"ok": False, "models": []}}}
+        ctrl.set_simple_options({"ai": "player2"})
+        self.assertIn("Player2 app", ctrl.get_state()["simple"]["primary"]["hint"])
+
+    def test_simple_start_attaches_or_launches_and_remembers_rivals(self) -> None:
+        ctrl = self._simple("claude")
+        started = ctrl.simple_start()
+        self.assertTrue(started["ok"])
+        self.assertIsNone(started["switch_tab"])
+        launch = self.client.sent[-1]
+        self.assertEqual((launch["cmd"], launch["profile"]["save_name"]), ("start", "wre_turn1.save"))
+        ctrl.handle_event({"event": "session", "phase": "idle"})
+
+        with mock.patch.object(web_app, "is_attila_running", return_value=True):
+            ctrl.simple_start()
+        attach = self.client.sent[-1]
+        self.assertEqual((attach["cmd"], attach["profile"]["save_name"], attach["rivals"]["count"]), ("attach", None, 3))
+        ctrl.handle_event({
+            "event": "rivals_chosen", "campaign": "main_attila", "player": "att_fact_eastern_roman_empire",
+            "factions": ["att_fact_franci"],
+        })
+        remembered = web_app.simple_mode.load_prefs()["last_rivals"]
+        self.assertEqual(remembered, {"main_attila|att_fact_eastern_roman_empire": ["att_fact_franci"]})
+        roster = profiles.automatic_roster({}, self._CAMPAIGN, {"count": 2, "style": "conqueror", "remembered": remembered})
+        self.assertEqual(roster["watched"], ["att_fact_franci", "att_fact_huns"])
+
+    def test_automatic_roster_uses_living_picks_then_nearest(self) -> None:
+        build = lambda **rivals: profiles.automatic_roster({"name": "simple"}, self._CAMPAIGN, rivals)
+        self.assertEqual(build(count=2)["watched"], ["att_fact_huns", "att_fact_western_roman_empire"])
+        self.assertEqual(build(count=1, picked=["att_fact_franci", "gone"])["watched"], ["att_fact_franci"])
+        self.assertEqual(build(count=1, picked=["gone", "att_fact_eastern_roman_empire"])["watched"], ["att_fact_huns"])
+        self.assertEqual(build(count=3, style="mixed"), build(count=3, style="mixed"))
+        with self.assertRaises(ValueError):
+            profiles.automatic_roster({}, {**self._CAMPAIGN, "factions": self._CAMPAIGN["factions"][:1]}, {"count": 3})
+
+    def test_rivals_can_be_chosen_by_name_with_attila_open_or_closed(self) -> None:
+        ctrl = self._simple("claude")
+        with mock.patch.object(profiles, "cached_state", return_value=None):
+            self.assertFalse(ctrl.get_rival_choices()["ok"])
+        with mock.patch.object(profiles, "cached_state", return_value=self._CAMPAIGN):
+            closed = ctrl.get_rival_choices()
+            self.assertEqual([i["key"] for i in closed["items"]][:2], ["att_fact_huns", "att_fact_western_roman_empire"])
+            self.assertIn("last campaign", closed["note"])
+            ctrl.attila_running = True
+            self.assertTrue(ctrl.get_rival_choices()["needs_scan"])
+            ctrl.choices_live_scanned = True
+            self.assertEqual(ctrl.get_rival_choices()["note"], "")
+        ctrl.set_simple_options({"picked": ["att_fact_franci"]})
+        with mock.patch.object(web_app, "is_attila_running", return_value=True):
+            ctrl.simple_start()
+        sent = self.client.sent[-1]["rivals"]
+        self.assertEqual(profiles.automatic_roster({}, self._CAMPAIGN, sent)["watched"], ["att_fact_franci"])
+
+    def test_simple_uses_the_newest_save_until_the_player_picks_one(self) -> None:
+        self._simple("claude").simple_start()  # stores the profile
+        for age, name in ((10, "middle.save"), (20, "newest.save")):
+            (self.save_dir / name).write_bytes(b"save")
+            os.utime(self.save_dir / name, (time.time() + age,) * 2)
+        ctrl = self._simple("claude")
+        self.assertEqual(ctrl.vars["save_name"], "newest.save")
+        ctrl.set_simple_options({"save_name": "middle.save"})
+        (self.save_dir / "later.save").write_bytes(b"save")
+        os.utime(self.save_dir / "later.save", (time.time() + 30,) * 2)
+        ctrl.refresh_models = mock.Mock()
+        ctrl.refresh_all()
+        self.assertEqual(ctrl.vars["save_name"], "middle.save")
+        self.assertEqual(self._simple("claude").vars["save_name"], "later.save")
+
+    def test_hand_picked_rivals_do_not_come_back_as_nearest(self) -> None:
+        ctrl = self._simple("claude")
+        ctrl.set_simple_options({"picked": ["att_fact_franci"]})
+        chosen = {"event": "rivals_chosen", "campaign": "main_attila", "player": "att_fact_eastern_roman_empire"}
+        ctrl.handle_event({**chosen, "factions": ["att_fact_franci"]})
+        self.assertEqual(ctrl.prefs["last_rivals"], {})
+        ctrl.set_simple_options({"count": 1})
+        ctrl.handle_event({**chosen, "factions": ["att_fact_huns"]})
+        self.assertEqual(list(ctrl.prefs["last_rivals"].values()), [["att_fact_huns"]])
+
+    def test_a_scan_started_in_simple_mode_never_changes_an_advanced_profile(self) -> None:
+        ctrl = self._simple("claude")
+        ctrl.set_ui_mode("advanced")
+        ctrl.raw["watched"] = ["att_fact_franci", "mk_fact_venice"]
+        ctrl._advanced_profile = ctrl.profile_name
+        scanned = {
+            "event": "factions", "player": "att_fact_eastern_roman_empire", "campaign": "main_attila", "turn": 3,
+            "choices": profiles.faction_choices(self._CAMPAIGN),
+        }
+        ctrl._scan_from_simple, ctrl.phase, ctrl.setup_request = True, "checking", "scan"
+        ctrl.handle_event(scanned)
+        self.assertEqual(ctrl.raw["watched"], ["att_fact_franci", "mk_fact_venice"])
+        self.assertFalse(ctrl.set_simple_options({"picked": ["att_fact_franci"]})["ok"])
+        ctrl.handle_event({"event": "session", "phase": "idle"})
+        ctrl.setup_action("scan")  # Advanced's own scan still cleans the roster, as before
+        ctrl.handle_event(scanned)
+        self.assertEqual(ctrl.raw["watched"], ["att_fact_franci"])
+
+    def test_simple_keeps_the_game_folder_and_scans_after_a_running_check(self) -> None:
+        ctrl = self._simple("claude")
+        other = self.game_root.parent / "other_attila"
+        other.mkdir()
+        ctrl.update_settings({"game_root": str(other)})
+        self.assertEqual(self._simple("claude").vars["game_root"], str(other))
+
+        ctrl.phase, ctrl.setup_request = "checking", "check"
+        ctrl.refresh_models = mock.Mock()
+        with mock.patch.object(web_app, "is_attila_running", return_value=True):
+            ctrl.attila_running = True
+            self.assertTrue(ctrl.get_rival_choices()["checking"])
+            ctrl.refresh_all()
+        self.assertTrue(ctrl._scan_after_check)
+        ctrl.set_ui_mode("advanced")
+        self.assertFalse(ctrl._scan_after_check)
+
+    def test_switching_modes_keeps_the_advanced_profile_untouched(self) -> None:
+        before = self.ctrl.get_state()
+        self.assertEqual(self.ctrl.set_ui_mode("simple")["state"]["profile_name"], "simple-mode")
+        self.assertEqual(web_app.simple_mode.load_prefs()["mode"], "simple")
+        self.ctrl.set_active_tab("play")
+        after = self.ctrl.set_ui_mode("advanced")["state"]
+        for key in ("profile_name", "settings", "roster", "profile_dirty"):
+            self.assertEqual(after[key], before[key])
+        self.assertIsNone(after["simple"])
+        self.ctrl.phase = "watching"
+        self.assertFalse(self.ctrl.set_ui_mode("simple")["ok"])
+
+    def test_refresh_all_rechecks_and_scans_an_open_campaign_in_simple_mode(self) -> None:
+        ctrl = self._simple("claude")
+        (self.save_dir / "newer.save").write_bytes(b"save")
+        with (
+            mock.patch.object(web_app, "is_attila_running", return_value=True),
+            mock.patch.object(ctrl, "refresh_models") as models,
+            mock.patch.object(ctrl, "setup_action") as action,
+        ):
+            state = ctrl.refresh_all()["state"]
+            self.assertIn("newer.save", state["saves"])
+            models.assert_called_once()
+            ctrl.handle_event({"event": "session", "phase": "idle"})
+            for thread in [t for t in web_app.threading.enumerate() if t.name == "simple-scan"]:
+                thread.join(2)
+            action.assert_called_once_with("scan")
 
     def test_close_guard_dirty_and_clean(self) -> None:
         self.assertEqual(self.ctrl.close_guard()["action"], "close")

@@ -22,6 +22,7 @@ from state_writer import install
 PERSONAL_DATA_PATHS: tuple[str, ...] = (
     "launcher/profiles",
     "launcher/sessions",
+    "launcher/simple_mode.json",
     "prompts",
     "memory",
 )
