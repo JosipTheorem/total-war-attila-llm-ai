@@ -185,6 +185,11 @@ def _is_cold_winter_location(
     return y_val > threshold
 
 
+def _nonzero_upkeep(building: dict[str, Any]) -> dict[str, Any]:
+    """Most buildings have no upkeep, so the briefing lists it only when there is one."""
+    return {"upkeep_cost": building["upkeep_cost"]} if building.get("upkeep_cost") else {}
+
+
 def _extract_levy_keys(levy_pool: Any) -> set[str]:
     """Normalize faction levy/mercenary pool entries to a set of unit_key strings."""
     keys: set[str] = set()
@@ -1848,7 +1853,7 @@ def _build_region_slots_and_options(
                             "building_key": ckey,
                             "cost": cost,
                             "create_time": cinfo.get("create_time"),
-                            "upkeep_cost": cinfo.get("upkeep_cost", 0),
+                            **_nonzero_upkeep(cinfo),
                         }
                     )
                 else:
@@ -1864,7 +1869,7 @@ def _build_region_slots_and_options(
                                 "building_key": ckey,
                                 "cost": cost,
                                 "create_time": cinfo.get("create_time"),
-                                "upkeep_cost": cinfo.get("upkeep_cost", 0),
+                                **_nonzero_upkeep(cinfo),
                             },
                         )
                     )
@@ -1906,7 +1911,7 @@ def _build_region_slots_and_options(
                         "building_key": next_key,
                         "cost": cost,
                         "create_time": next_info.get("create_time"),
-                        "upkeep_cost": next_info.get("upkeep_cost", 0),
+                        **_nonzero_upkeep(next_info),
                     }
                 )
                 break
@@ -2015,7 +2020,7 @@ def _build_region_slots_and_options(
                         "building_key": bkey,
                         "cost": cost,
                         "create_time": binfo.get("create_time"),
-                        "upkeep_cost": binfo.get("upkeep_cost", 0),
+                        **_nonzero_upkeep(binfo),
                     }
                 )
 
@@ -2263,8 +2268,9 @@ def build_briefing(
         {"season": state.get("season"), "is_winter": is_winter, "climate_phase_index": climate_phase, "campaign_name": campaign_name},
         terrain_map=terrain_map,
     )
-    levy_pool = own.get("levy_pool")
-    levy_keys = _extract_levy_keys(levy_pool)
+    # Only marks matching recruit_options as instant. The pool itself stays out of the briefing: units that
+    # are missing from an army's recruit_options cannot be ordered.
+    levy_keys = _extract_levy_keys(own.get("levy_pool"))
     own_religion = own.get("state_religion")
     own_armies = _extract_mobile_armies(
         own,
@@ -2970,8 +2976,6 @@ def build_briefing(
             our_entry[dip_key] = dip_val
     if isinstance(force_management, dict):
         our_entry["force_management"] = force_management
-    if levy_keys or (isinstance(levy_pool, (list, dict)) and bool(levy_pool)):
-        our_entry["levy_pool"] = levy_pool
 
     # Detect full-slot zero-recruit / surplus-gold deadlocks (e.g. settled faction sitting on >= 6,000 gold
     # with 0 recruit_options across armies, 0 empty/military build_options, and 0 working military buildings).

@@ -259,6 +259,53 @@ def discover_all(agents: tuple[str, ...] = AGENTS, timeout: float = 30.0) -> dic
                                                   for a in agents}}
 
 
+# Mid-size model families per provider, best match first. The CLIs do not report a model's size, so
+# this is the one hand-kept list here; version numbers are not part of it. Later names are used only
+# when an account does not offer the earlier ones. Checked December 2026:
+# codex Luna < Terra < Sol < Astra, agy Hydrogen < Neon < Carbon, claude Haiku < Sonnet < Opus.
+MEDIUM_FAMILIES: dict[str, tuple[str, ...]] = {
+    "agy": ("neon", "hydrogen", "flash"),
+    "codex": ("terra", "sol", "luna"),
+    "claude": ("sonnet", "opus", "haiku"),
+}
+
+
+def _version(name: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in re.findall(r"\d+", name))
+
+
+def _parameter_count(model: dict[str, Any]) -> float:
+    found = re.search(r"(\d+(?:\.\d+)?)\s*([bm])\b", f"{model.get('label') or ''} {model['model']}".lower())
+    return float(found.group(1)) * (0.001 if found.group(2) == "m" else 1.0) if found else 0.0
+
+
+def newest_medium(catalog: dict[str, Any], agent: str) -> tuple[str | None, str | None]:
+    """Return (model, thinking): the newest mid-size model this account offers, on medium thinking.
+
+    Unknown families fall back to the provider's own default model (None = let the CLI choose).
+    Ollama gets the middle one of the installed models without thinking: on qwen3.5:9b even low
+    thinking took 111 s for a turn that took 10 s without it.
+    """
+    models = models_for(catalog, agent)
+    if agent == "ollama":
+        ranked = sorted(models, key=_parameter_count)
+        return (ranked[(len(ranked) - 1) // 2]["model"] if ranked else None), "none"
+    if agent == "player2":
+        return None, None
+    for family in MEDIUM_FAMILIES.get(agent, ()):
+        members = [
+            m for m in models
+            if family in (words := re.split(r"[-_. ]", m["model"].lower())) and "orchestrator" not in words
+        ]
+        if members:
+            newest = max(_version(m["model"]) for m in members)
+            latest = [m for m in members if _version(m["model"]) == newest]
+            best = next((m for m in latest if "medium" in m["efforts"]), latest[0])
+            return best["model"], "medium" if "medium" in best["efforts"] else None
+    default = next((m for m in models if m.get("is_default")), None)
+    return (default["model"] if default else None), "medium" if not default or "medium" in default["efforts"] else None
+
+
 def merge_catalog(old: dict[str, Any] | None, new: dict[str, Any]) -> dict[str, Any]:
     """Keep the last good model list for providers that failed this time (e.g. offline)."""
     merged = {"updated": new.get("updated"), "providers": {}}

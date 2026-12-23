@@ -1058,7 +1058,9 @@ def _order_receipt_summary(
         target = fact.get("target") or fact.get("target_region") or fact.get("target_cqi") or "target"
         if fact.get("captured"):
             summaries.append(f"Ownership confirmed at {target}.")
-        if fact.get("battle_result") not in (None, "unconfirmed"):
+        if fact.get("battle_result") == "target_retreated":
+            summaries.append(f"{target} retreated without a battle.")
+        elif fact.get("battle_result") not in (None, "unconfirmed"):
             summaries.append(f"Battle at {target} recorded as {fact['battle_result']}.")
     return " ".join(summaries)
 
@@ -1252,6 +1254,32 @@ def _auto_peace_fallback_orders(
     return orders
 
 
+def _followup_buildables(
+    prepared_briefing: dict[str, Any] | None,
+    executed_dismantles: list[tuple[str, int]] | None = None,
+) -> dict[str, Any]:
+    """Return the turn-start engine build lists that still hold for a same-turn follow-up step.
+
+    Started, refused and busy slots are filtered separately through ``busy_slots``. A region with a
+    dismantled slot is dropped: its probed list describes the old building, not the emptied slot.
+    """
+    if not isinstance(prepared_briefing, dict):
+        return {}
+    dismantled_regions = {str(region_key) for region_key, _ in (executed_dismantles or ())}
+    kept: dict[str, Any] = {}
+    for field in ("buildable_by_slot", "unbuilt_locked_slots"):
+        raw = prepared_briefing.get(field)
+        if not isinstance(raw, dict):
+            continue
+        entries = {
+            str(slot): value for slot, value in raw.items()
+            if str(slot).rsplit(":", 1)[0] not in dismantled_regions
+        }
+        if entries:
+            kept[field] = entries
+    return kept
+
+
 def _prepare_offline_retry_briefing(
     state: dict[str, Any],
     faction_key: str,
@@ -1264,6 +1292,7 @@ def _prepare_offline_retry_briefing(
     executed_repairs: list[tuple[str, int]],
     executed_dismantles: list[tuple[str, int]] | None = None,
     buildable_meta: dict[str, Any] | None = None,
+    engine_buildables: dict[str, Any] | None = None,
     treasury_delta: int = 0,
     include_leader_profile: bool = True,
 ) -> dict[str, Any]:
@@ -1291,12 +1320,21 @@ def _prepare_offline_retry_briefing(
             else:
                 new_regs.append(reg)
         eff_state = {**state, "regions": new_regs}
+    engine_buildables = engine_buildables or {}
+    buildable_by_slot = {
+        slot: [str(key) for key in keys if key] if isinstance(keys, list) else []
+        for slot, keys in (engine_buildables.get("buildable_by_slot") or {}).items()
+        if isinstance(keys, (list, dict))
+    }
+    unbuilt_locked = {slot for slot, locked in (engine_buildables.get("unbuilt_locked_slots") or {}).items() if locked}
     retry_briefing = build_briefing(
         eff_state,
         faction_key,
         player_faction_key=player_faction_key,
         locked_slots=locked_slots,
         busy_slots=busy_slots,
+        unbuilt_locked_slots=unbuilt_locked or None,
+        buildable_by_slot=buildable_by_slot or None,
         buildable_meta=buildable_meta,
         include_leader_profile=include_leader_profile,
     )
@@ -3748,6 +3786,9 @@ def run_faction_turn(
                 and not any(o["status"] == "entered_settlement" for o in movement_outcomes)
             ):
                 needs_live_refresh = False
+            # Without the engine lists the briefing guesses build options, offering illegal
+            # buildings and making the validator refuse legal ones from Step 1.
+            engine_buildables = _followup_buildables(prepared_briefing, executed_dismantles_all)
             next_state = None
             if refresh_state and acks_have_actions and needs_live_refresh and (probe_ok or dispatched_attacks):
                 next_state, next_briefing, _ = _load_and_probe_briefing(
@@ -3759,6 +3800,7 @@ def run_faction_turn(
                     incoming_offers=None,
                     refresh_state=True,
                     imperial_mode_override=imperial_mode,
+                    prepared_briefing=engine_buildables or None,
                     extra_buildable_meta=(prepared_briefing or {}).get("buildable_meta"),
                     include_leader_profile=include_faction_lore,
                     timing=timing,
@@ -3785,6 +3827,7 @@ def run_faction_turn(
                     executed_repairs=executed_repairs_all,
                     executed_dismantles=executed_dismantles_all,
                     buildable_meta=(prepared_briefing or {}).get("buildable_meta"),
+                    engine_buildables=engine_buildables,
                     treasury_delta=treasury_delta_offline,
                     include_leader_profile=include_faction_lore,
                 )
@@ -3836,9 +3879,15 @@ def run_faction_turn(
                             elif rm["outcome"] == "declined":
                                 d["rejected_by_target"] = True
 
+            retreated_from = {
+                fact["army_cqi"] for fact in combat_updates if fact.get("battle_result") == "target_retreated"
+            }
             for o in step_valid:
                 ocqi = o.get("cqi")
                 ot = o.get("type")
+                if ocqi in retreated_from:
+                    committed_cqis.pop(ocqi, None)  # no battle took place: it may attack again this turn
+                    continue
                 if isinstance(ocqi, int) and ot in ("attack_settlement", "attack_army") and ocqi in dispatched_attacks:
                     committed_cqis[ocqi] = {
                         "cqi": ocqi,

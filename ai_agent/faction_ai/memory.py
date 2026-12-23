@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from . import config
+from .combat import SAME_TURN_FIELDS
 
 MAX_CHECKPOINTS = 10
 _MILESTONE_TURN_RE = re.compile(r"^T(\d+)(?:\s*\([^)]*\))?:")
@@ -157,7 +158,7 @@ def _is_unconfirmed_transit(fact: Any) -> bool:
     if not isinstance(fact, dict):
         return False
     return (
-        fact.get("battle_result") == "unconfirmed"
+        fact.get("battle_result") in ("unconfirmed", "target_retreated")
         and not fact.get("captured")
         and not fact.get("besieging")
         and not fact.get("army_no_longer_listed")
@@ -177,18 +178,20 @@ def _merge_combat_history(
     for raw in updates:
         if not isinstance(raw, dict):
             continue
-        new_entry = dict(raw)
+        new_entry = {key: value for key, value in raw.items() if key not in SAME_TURN_FIELDS}
         sig = (new_entry.get("army_cqi"), new_entry.get("target_region"), new_entry.get("target_cqi"))
         prev_stalled = 0
+        # A field army can slip away, so its attempts are counted even when our army marched.
+        counter = "stalled_attempts" if new_entry.get("target_region") else "attempts_without_battle"
         if sig[0] is not None and (sig[1] is not None or sig[2] is not None):
             kept: list[dict[str, Any]] = []
             for prev in merged:
-                if (
-                    _is_unconfirmed_transit(prev)
-                    and (prev.get("army_cqi"), prev.get("target_region"), prev.get("target_cqi")) == sig
-                ):
-                    prev_stalled = max(prev_stalled, int(prev.get("stalled_attempts") or 1))
+                same_attack = (prev.get("army_cqi"), prev.get("target_region"), prev.get("target_cqi")) == sig
+                if same_attack and _is_unconfirmed_transit(prev):
+                    prev_stalled = max(prev_stalled, int(prev.get(counter) or 1))
                 else:
+                    if same_attack and not sig[1]:
+                        prev_stalled = 0  # a battle was fought, so the chase starts over
                     kept.append(prev)
             merged = kept
         if prev_stalled > 0 and _is_unconfirmed_transit(new_entry):
@@ -201,7 +204,7 @@ def _merge_combat_history(
                 and float(dist_ba[1]) < float(dist_ba[0]) - 1.5
             )
             if not advanced and not new_entry.get("moved_closer") and not new_entry.get("transit_unobserved"):
-                new_entry["stalled_attempts"] = prev_stalled + 1
+                new_entry[counter] = prev_stalled + 1
         merged.append(new_entry)
     return merged[-max(1, int(max_entries)):]
 

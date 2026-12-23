@@ -44,7 +44,7 @@ Open Steam and sign in before clicking Play. Wait until your library is availabl
 
 ### Launching Vanilla or a different mod gives a `used_mods.txt` warning
 - For **Vanilla / DLC** with no mods: enable **Allow launch with no mods** in **Settings / Advanced…** (it is a safety check that otherwise stops *Play* when Attila's mod list is empty).
-- For **any other mod** (Dawnless Days, Ancient Empires, etc.): launch Attila through Steam/mod manager first, then use **Scan Running Game → Attach to Running Game**.
+- For **any other mod** (Dawnless Days, Ancient Empires, etc.): launch Attila through Steam/mod manager first, then click **Start** in Simple mode, or use **Scan Running Game → Attach to Running Game** in Advanced.
 
 ### Where are technical / developer docs?
 Architecture, modding internals, and testing docs live in the project repository under `docs/agents/`.

@@ -666,7 +666,10 @@ class SessionWorker:
                     active_mods=list(env.get("used_mods", {}).get("mods") or []),
                 )
 
-    def _start(self, name: str, profile: profiles.Profile) -> None:
+    def _start(
+        self, name: str, profile: profiles.Profile,
+        *, raw_profile: dict[str, Any] | None = None, rivals: dict[str, Any] | None = None,
+    ) -> None:
         self.lease = contextlib.ExitStack()
         self.lease.enter_context(bridge_lock(self.data_dir))
         self._check_cancel()
@@ -701,6 +704,12 @@ class SessionWorker:
         else:
             self.process = GameProcess(profile.game_root)
         state = self._attach_snapshot(require_writer=True)
+        if rivals is not None:
+            profile = profiles.resolve_profile(profiles.automatic_roster(raw_profile or {}, state, rivals))
+            self.emit(
+                "rivals_chosen", factions=[faction.key for faction in profile.factions],
+                campaign=state.get("campaign_name"), player=state.get("player_faction"),
+            )
         if profile.preset == "mk1212" and profile.player is None:
             # Option 1 leaves the detected human court under player control.
             factions = tuple(faction for faction in profile.factions if faction.key != state.get("player_faction"))
@@ -1030,7 +1039,10 @@ class SessionWorker:
         else:
             profile = profiles.resolve_profile(command.get("profile"))
             if name in ("start", "attach"):
-                self._start(name, profile)
+                rivals = command.get("rivals")
+                self._start(
+                    name, profile, raw_profile=command["profile"], rivals=rivals if isinstance(rivals, dict) else None,
+                )
             else:
                 self._setup_action(name, profile)
                 self._phase("idle")

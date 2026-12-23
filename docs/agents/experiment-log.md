@@ -1222,3 +1222,104 @@ All from `stress30_v2/checkpoints/turn_026.save`; protected files restored and S
 - Independent review of the Player2 work (subagent, no edits). Fixed: retry wait bounded by the deadline (`PLAYER2_RETRY_MIN_ATTEMPT_S` 120 s must remain after the wait, long Retry-After no longer overshoots); a stream without `[DONE]`/`finish_reason` is an error; `stop_heartbeat()` called by the launcher worker when the LLM session ends; JSON-repair asks pass the caller's timeout for ollama/player2; docs/launcher no longer call Player2 "free" (measured costs, busy fallback, 35 s diplomacy limit); README lists the in-game tests. Kept on purpose: `TIMEOUT_S` 300 s for every provider (user request). Full suite 561 tests OK.
 - Live check `player2_stream_check` (Visigoths only, Player2 `deepseek-flash` with thinking off in the app, streaming client): 3/3 End Turns (81.9, 109.9, 238.3 s), 0 errors, 15 valid orders, 0 rejected. Readback: Scupi captured T1, Serdica T2, Viminacium T3 (battles won); 1 construction T2, 2 constructions + 2 repairs started T3. Model calls 56.9, 77.8, 178.4 (+19.6, 6.6 follow-ups) s. No 504 in the Player2 log during the run (the last one was 20:17Z, before streaming). Both `propose_deal` orders were refused by Attila (writer failure). Joules 38 -> 11 (27 for 5 calls). Teardown `sha256_ok=True`, disposable save removed.
 
+## 2026-12-22: follow-up steps keep the engine's build lists (offline only)
+
+- **Problem:** after Step 1 the briefing was rebuilt without `buildable_by_slot`, so `build_options` fell back to guesses. The model was sent illegal buildings, and `validate_orders` refused legal ones it remembered from Step 1. In Gondor vs Mordor T1-T135, all 70 "not in build_options" rejections fell in turns that ran three steps, and Attila later accepted the same building in the same slot in 33 of them.
+- **Changed:** `run_turn.py` passes `buildable_by_slot` and `unbuilt_locked_slots` to both follow-up rebuilds (live refresh and offline retry) through `_followup_buildables`. Regions with a slot dismantled this turn are left out, so they still use the old fallback. A region captured this turn has no engine list and also still uses it.
+- **Offline (Linux, Python 3.13):** new `test_followup_steps_keep_engine_verified_buildings` covers both paths and fails on the old code. The suite ran 405 tests with the same 23 failures as before the change, all from missing `tkinter`, `battle_bridge`, the built DLL, the agy CLI or Windows paths. `test_opt_in_turn_planning` and `test_native_construction` passed (36) with `tkinter` stubbed.
+- **Not tested:** the full suite on Windows, and a live turn in the game.
+
+## 2026-12-22: field attacks tell a retreat from a target not reached (offline only)
+
+- **Problem:** in Gondor vs Mordor T1-T135, 21 of 34 `attack_army` orders ended as `battle_result: unconfirmed` with nothing else, so the model could not tell a retreat from an attack that fell short. `memory.py` could also count a successful march as `stalled_attempts`. No target was attacked twice in one turn in any of the 34 cases.
+- **Game rule used:** an attacked field army can retreat once per turn, without a battle or losses. The next attack on it in the same turn forces a battle. The Rohan Sonnet run shows it at T50: Alfsdan slipped away from Garulf in Step 1, then Theodred attacked him in Step 2 and won.
+- **Changed:** `combat.py` reports `battle_result: "target_retreated"` with `target_position`. If the target did not retreat, it reports `attacker_moved` and `distance_to_target`. `memory.py` counts `attempts_without_battle` per attacker and target and restarts it after a battle. After a retreat it adds `own_armies_nearby` (distance, movement left, `in_support_range` at the new position) and the target's fresh `assault_odds`, for the current turn only. In the older audited runs the first attacker had movement left in only 3 of 60 cases with data, so a second attack usually needs another army. `planner.py` states these facts and leaves the decision to the model.
+- **Support for field attacks:** same mechanism as for cities: named supporters must stand within 6 tiles of the target (some maps use 7.62 for cities). The validator accepts the same supporter again after a retreat, for a second attacker or for its own attack. Only 4 of 34 field attacks in this run named supporters. The 6-tile join range has been measured on cities, not on a battle between field armies.
+- **Offline (Linux):** three new tests fail on the old code and pass now. The 21 attacks were replayed with the next turn's snapshot as the "after" state. That snapshot also contains the enemy's own turn, so the replay checks the fields, not how often targets really retreated.
+- **Not tested:** the full suite on Windows, a live turn, and whether the model now makes the second attack, and whether the supporters join it.
+
+## 2026-12-22: attacks wait for a stance reset to take effect (offline only)
+
+- **Problem:** `set_stance DEFAULT` and the attack went out in one command, but Attila applies a stance 1-2 ticks later. The receipts show the attacker still in its old stance when the attack ran, and the writer still returned `ok: true`. Across Gondor vs Mordor and the four audited runs this happened 9 times (6 from MUSTER, 2 from MARCH, 1 from SET_CAMP) with no battle. Eight armies did not move. Turgon (MARCH, T90) marched 19.5 tiles but did not attack.
+- **Changed:** `executor.py` sends those attacks as a separate command after the reset. It inspects the stance every 0.15 s, at most 4 times, and attacks as soon as DEFAULT shows. Attacks without a stance reset are not delayed.
+- **MUSTER:** it can still show after the reset although the army is free. In the audited runs 11 of 12 plain moves from that state worked. The attack is therefore sent after the pause even without confirmation. If the army stays where it was, `combat_updates` adds `attacker_stance` and the follow-up prompt says that the attack did not start.
+- **Offline (Linux):** new tests cover the order of commands, the bounded pause, undelayed ordinary attacks and the new field.
+- **Not tested:** the full suite on Windows and a live attack from MUSTER, MARCH or SET_CAMP. MUSTER is the least certain: WRE T17 repeated the reset and attack in Step 2, again in one command, and the army still did not move.
+
+## 2026-12-22: unorderable levies and zero upkeep left out of the prompt (offline only)
+
+- **Problem:** `levy_pool` from the Script Extender was copied into every prompt. In Dawnless Days it always held six mercenary ships, about 1,700 characters. The validator accepts only units from an army's `recruit_options`, and those ships were never there in the four audited runs, so the model could not order them. The list also switched on the rule about instant levies. In the audited Vanilla and MK1212 runs the pool was empty.
+- **Changed:** `briefing.py` keeps the pool only for marking matching `recruit_options` as `instant`. The rule now appears only when an army has such an option. Build options list `upkeep_cost` only when it is not 0, and the prompt says that an omitted value means 0. `from_building` stays.
+- **Offline (Linux):** prompts rebuilt from 45 snapshots per faction are 1,974 characters shorter for Gondor and 1,855 for Mordor on average, with the same set of `building_key` values.
+- **Open question for a live check:** the audited runs never offered a mercenary to any army, and all 78 fleet-in-port turns had an empty recruitment list. It is not known whether the game offered none or the bridge misses them.
+- **Not tested:** the full suite on Windows and a live turn.
+
+## 2026-12-22: quiet cities in Hybrid mode (offline only)
+
+- **Problem:** Hybrid sent full details for every city that borders any other faction, even an ally, and gave no location at all for the interior cities it hid.
+- **Changed:** `imperial.py` folds a city when it has no unrest (public order above -20), damage, siege, rebels or poor sanitation, no war enemy, rebels, unfriendly or unknown neighbour, and no `exposure_1t` or `neutral_threat_1t`. Folded cities appear in `interior_summary.quiet_cities` with key, name and coordinates only. Their best upgrades still compete for `top_interior_upgrades`, and native AI keeps building there. Interior cities with `exposure_1t` now get full detail. Cities over the detail cap go to `other_border_cities`. Council and Full mode are unchanged.
+- **Offline (Linux):** prompts rebuilt from all 135 Gondor vs Mordor snapshots are 5.1% shorter for Gondor on average and 16.0% in T120-T135. Mordor saves 2.9% on average and nothing from T120. Of 69 cities lost between consecutive snapshots, one was quiet the turn before (Cair Andros, Gondor T6 to T7), and the old code hid that city too.
+- **Native building:** in the same run, 98 completed buildings in cities hidden from the model had no matching LLM order.
+- **Not tested:** the full suite on Windows, a live turn, and MK1212 or Vanilla prompts with this change.
+
+## 2026-12-22: independent review of the changes above (offline only)
+
+- A fresh Opus agent reviewed all of the 2026-12-22 changes against the original code. It found no critical bug. Five smaller findings were reproduced here and fixed, each with a test that fails without the fix:
+  1. A quiet city could hide `neutral_threat_1t` (a large army of a faction we are not at war with).
+  2. After a retreat, the first attacker could be refused in Step 3 as "already committed", although the prompt says it may attack again.
+  3. `own_armies_nearby` listed land armies for a target at sea and left out fleets.
+  4. It showed armies in MUSTER or MARCH as unable to move without saying that `set_stance DEFAULT` can free them.
+  5. `target_position` was saved to memory, where it is stale the next turn.
+- **Also changed:** the retreat explanation appears only after a retreat, the quiet-city text says "enemy land army", and the over-the-cap list has an accurate name and a test.
+- **Not changed:** target losses without a readable battle result. The reviewer showed it only on made-up data.
+
+## 2026-12-22: launcher Simple mode and Refresh (offline only)
+
+- **Why:** the Play tab asked new players for a profile, a save, a scan, a faction list and the choice between Play and Attach before anything happened.
+- **Changed:** the web launcher starts in Simple mode, and the choice of mode is remembered. `simple_mode.py` offers the AI app, 1, 3 or 5 rivals (or a hand-picked list), a behaviour, and one button that shows the next needed step: find Attila, set up the bridge, start or attach. It uses an ordinary profile called `simple`. Advanced keeps its screen and gains Refresh and the mode switch.
+- **Rivals:** `start` and `attach` can carry `rivals`. The worker then chooses them from the loaded campaign (`profiles.automatic_roster`): living hand-picked factions, else the rivals this campaign had before, else the nearest ones. It reports them as `rivals_chosen`, stored per campaign and player in `simple_mode.json`.
+- **Refresh:** re-reads saves, active mods, the running game, bridge checks and AI apps. In Simple mode it also scans an open campaign. In Advanced it does not, because a scan removes dead factions from the roster.
+- **Offline (Linux):** the page was clicked through in Chrome with a fake worker through every state (no game, no AI app, setup needed, closed, open, campaign read, running, stopped, mode switches). Seven new tests cover the logic. Launcher tests ran with a stubbed `tkinter`.
+- **Not tested:** the real window (WebView2), the real worker with Attila, launching a save and joining an open campaign in Simple mode. The classic Tk launcher (`app.py`) has no Simple mode.
+
+## 2026-12-22: launcher Simple mode, newest mid-size model and exact factions (offline only)
+
+- `model_catalog.newest_medium()` picks the AI for Simple mode: newest version of the provider's mid-size family that the account lists, on `medium` thinking. With the current `model_cache.json`: agy `gemini-4-neon-medium`, codex `gpt-6.1-terra`, claude `sonnet`. The CLIs report no size, so the family order (`MEDIUM_FAMILIES`) is kept by hand and was checked against vendor and press pages in December 2026; version numbers are read from the names.
+- Ollama: middle installed model by parameter count, thinking `none` (earlier measurement: `qwen3.5:9b` step 1 took 110.9 s on `low`, a turn call 9.5 s on `none`).
+- "I choose…" now reads the open campaign by itself when needed. With Attila closed it lists the last campaign that was read and says so; picks missing from the save are skipped.
+- Checked offline: unit tests with a simulated catalog and worker, and a Chrome click-through. Not checked: Windows/WebView2, a live campaign, turn times with `gemini-4-neon-medium`.
+
+## 2026-12-22: independent review of the launcher changes (offline only)
+
+- A fresh Opus agent reviewed all 2026-12-22 changes, with the focus on the launcher. It found nothing new in the AI code and seven launcher findings, none of high severity. All seven were confirmed in the code and fixed:
+  1. Simple mode kept the first automatically chosen save forever. It now uses the newest save unless the player picks one, and re-reads saves when Attila closes.
+  2. Hand-picked factions were remembered for the campaign and came back when the player chose 1, 3 or 5 nearest rivals.
+  3. A scan started in Simple mode could remove factions from an Advanced profile if the player switched modes meanwhile, and the faction list could open in Advanced.
+  4. The folder chosen with "Find Attila" was not saved until the next choice or Start.
+  5. The campaign scan at launcher start was skipped when the first check was already running.
+  6. "I choose…" asked to load the campaign while a check or scan was still running. It now waits and then opens.
+  7. The profile of Simple mode is now called `simple-mode`, so it cannot overwrite a player's own profile called `simple`.
+- **Offline (Linux):** four new tests fail on the code before these fixes and pass now. Findings 3 and 6 were also clicked through in Chrome with a fake worker.
+- **Not tested:** the real window, the real worker and a live campaign.
+
+## 2026-12-23: Windows integration & offline verification of 2026-12-22 handoff on main (offline only)
+
+- **Merged:** 27 files from `ATTILA_LLM_AI_2026-12-22.zip` onto `main` (`f8ba44d`, backup branch `backup/main-before-2026-12-22`). 21 files matched `HANDOFF/original/` (modulo CRLF/LF), 1 new file (`campaign_data/launcher/simple_mode.py`), 4 files cleanly 3-way merged via `git merge-file` (`.gitignore`, `ai_agent/faction_ai/memory.py`, `ai_agent/faction_ai/planner.py`, `tests/test_faction_ai.py`) without pulling in battle-branch changes, and `docs/agents/experiment-log.md` appended with only the 2026-12-22 handoff entries.
+- **Windows offline suite (`python -m unittest discover -s tests -v`):**
+  - Baseline on `main` before merge: 536 tests (534 OK, 1 pre-existing failure `test_system_prompt_is_byte_identical_across_changing_turns`, 1 pre-existing error `test_real_game_root_dry_run_if_installed` due to battle-branch `state_writer.dll` in game root).
+  - After merge: 563 tests (561 OK, exact same 1 pre-existing failure and 1 pre-existing error; all 27 new tests pass, 0 regressions).
+- **Windows launcher & dry-run checks (no game launch, no AI calls):**
+  - `node --check campaign_data/launcher/web/app.js` passed (exit 0).
+  - `model_catalog.newest_medium()` against real `campaign_data/launcher/model_cache.json`: `agy -> ('gemini-4-neon-medium', 'medium')`, `codex -> ('gpt-6.1-terra', 'medium')`, `claude -> ('sonnet', 'medium')`, `ollama -> (None, 'none')`.
+  - Real `WorkerClient` subprocess (`worker.py`) + `WebLauncherController(ui_mode='simple')`: completed `check`, returned preflight checks, populated Simple rows/primary action, and switched Simple <-> Advanced cleanly while preserving the Advanced profile (`vanilla-agy`).
+  - `run_live_test.py --dry-run` passed for `--world mk1212`, `--world vanilla`, and `--world lotr`.
+- **Independent review:** caught one leaked battle-branch entry (`gold-only diplomacy deals fixed`) in `docs/agents/experiment-log.md`, which was removed; zero real code bugs found.
+- **Pulled `origin/main` (Player2 PR #1, `faef149`) and wired Player2 into Simple mode & build:**
+  - `model_catalog.newest_medium()` returns `(None, None)` for `player2` (uses the model picked in the Player2 app, no thinking parameter).
+  - `simple_mode.py` adds `player2` to `AI_NAMES`, `CHECK_HELP`, `NO_AI_HELP`, not-ready hint, and `ai_note`; `build_release.py` adds `campaign_data.launcher.simple_mode` to `HIDDEN_IMPORTS` (`.venv_build` verified with PyInstaller 6.22.3 + `pywebview`).
+  - Integrated offline suite: **585 tests, 584 OK, 0 failures** (only the same 1 environment error `test_real_game_root_dry_run_if_installed` from battle-branch DLL in game root).
+- **Live check `verify_20261223_haiku`** (`run_live_test.py --world vanilla --fresh --turns 2 --factions att_fact_eastern_roman_empire --agent claude --model haiku --thinking low --imperial-mode hybrid`):
+  - 2/2 End Turns completed (`41.36 s`, `52.68 s`; total wall `96.24 s`, avg held `22.5 s`), **18 valid orders, 0 rejected, 0 errors** (recruitment, construction, repair, movement).
+  - Verified in `turn-audit.jsonl`: `quiet_cities` active on both T1 and T2 (Alexandria, Berenice, Oxyrhynchus, ... folded to `{key, name, x, y}`), `levy_pool` omitted, `upkeep_cost: 0` omitted.
+  - Teardown: `auto_save.save`, `Quick Save.save`, `used_mods.txt` restored with `sha256_ok=True`, disposable save removed.
+- **Not tested live:** interactive WebView2 GUI click-through at 960x720, Step-2/3 follow-up buildables (both turns finished in 1 step), `target_retreated` field-army chase, `stance_reset_before_attack_wait`, and a full `build_release.py` exe build run.

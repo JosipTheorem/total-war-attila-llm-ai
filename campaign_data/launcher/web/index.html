@@ -23,6 +23,14 @@
             <button id="hdr-stop" class="btn btn-danger" type="button">Stop AI</button>
             <button id="hdr-recover" class="btn btn-warning hidden" type="button">Recover Controls</button>
           </div>
+          <button id="btn-refresh-all" class="btn btn-secondary" type="button"
+            title="Check again: Attila, mods, saves, the connection to the game and your AI apps">
+            <span class="btn-glyph">↻</span> <span id="refresh-all-label">Refresh</span>
+          </button>
+          <div class="mode-switch" role="group" aria-label="Launcher mode">
+            <button id="mode-simple" class="mode-btn" type="button">Simple</button>
+            <button id="mode-advanced" class="mode-btn" type="button">Advanced</button>
+          </div>
           <button id="btn-open-settings" class="btn btn-secondary" type="button">
             <span class="btn-glyph">⚙</span> Settings / Advanced…
           </button>
@@ -49,6 +57,57 @@
     <main class="tab-panels">
       <!-- ==================== TAB 1: PLAY ==================== -->
       <section id="tab-play" class="tab-panel active">
+        <!-- Simple mode: checks, three choices, one button -->
+        <div id="simple-play" class="simple-layout">
+          <div class="card simple-card">
+            <div id="simple-setup">
+              <h2 class="simple-title">Play against real AI rivals</h2>
+              <ul id="simple-rows" class="simple-rows"></ul>
+
+              <div class="simple-choice">
+                <h3 class="simple-question">Which AI should play?</h3>
+                <div id="simple-ai" class="choice-row"></div>
+                <p id="simple-ai-note" class="card-hint"></p>
+              </div>
+
+              <div class="simple-choice">
+                <h3 class="simple-question">Who should the AI play?</h3>
+                <div id="simple-count" class="choice-row"></div>
+                <p id="simple-count-hint" class="card-hint"></p>
+              </div>
+
+              <div class="simple-choice">
+                <h3 class="simple-question">How should they behave?</h3>
+                <div id="simple-style" class="choice-row"></div>
+              </div>
+
+              <div id="simple-save-box" class="simple-choice">
+                <label class="simple-question" for="simple-save">Which save?</label>
+                <select id="simple-save" class="input select-input"></select>
+              </div>
+
+              <div id="simple-warning" class="warn-banner hidden"></div>
+              <button id="simple-primary" class="btn btn-launch simple-primary" type="button">Start</button>
+              <p id="simple-hint" class="simple-hint"></p>
+            </div>
+
+            <div id="simple-running" class="hidden">
+              <h2 id="simple-running-title" class="simple-title">The AI is playing</h2>
+              <p id="simple-running-text" class="simple-running-text"></p>
+              <div id="simple-rivals" class="court-pills"></div>
+              <div class="simple-running-actions">
+                <button id="simple-go-chat" class="btn btn-primary btn-lg" type="button">Write to a ruler</button>
+                <button id="simple-go-feed" class="btn btn-secondary btn-lg" type="button">See what they did</button>
+              </div>
+              <div class="session-controls simple-running-actions">
+                <button id="simple-pause" class="btn btn-secondary" type="button">Pause AI</button>
+                <button id="simple-stop" class="btn btn-danger" type="button">Stop AI</button>
+                <button id="simple-recover" class="btn btn-warning hidden" type="button">Recover Controls</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
         <div class="play-layout">
           <!-- Step 1 Card -->
           <div class="card">
@@ -304,6 +363,27 @@
         </div>
       </section>
     </main>
+  </div>
+
+  <!-- ==================== MODAL: CHOOSE RIVALS (SIMPLE) ==================== -->
+  <div id="modal-rivals" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal modal-sm">
+      <div class="modal-header">
+        <div>
+          <h2 class="panel-heading">Which factions should the AI play?</h2>
+          <p id="rivals-subtitle" class="card-hint"></p>
+        </div>
+        <button class="modal-close" data-close-modal="modal-rivals" type="button" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body">
+        <input id="rivals-filter" class="input" type="text" placeholder="Search faction…" autocomplete="off">
+        <div id="rivals-list" class="rivals-list"></div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary" data-close-modal="modal-rivals" type="button">Cancel</button>
+        <button id="rivals-apply" class="btn btn-primary" type="button">Use these factions</button>
+      </div>
+    </div>
   </div>
 
   <!-- ==================== MODAL: SETTINGS / ADVANCED ==================== -->

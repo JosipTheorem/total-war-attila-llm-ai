@@ -6,6 +6,7 @@ Quick tour of the launcher, in-game **`F9` Diplomacy Overlay**, and key settings
 
 ## The 4 Tabs
 
+- **Simple / Advanced** (top right): Simple has three choices and one button. The rest of this guide describes Advanced.
 - **Play:** Pick a save (or **Scan Running Game**), add **1–5 rival factions**, customize their AI/personality, and hit **Play** or **Attach**.
 - **Prompts:** Edit how any faction behaves, or write your own custom personalities.
 - **Campaign Feed:** Live log of what AI rulers decided each turn (armies, buildings, war, diplomacy).
