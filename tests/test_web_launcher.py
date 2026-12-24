@@ -285,6 +285,7 @@ class WebLauncherControllerTests(unittest.TestCase):
         self.assertFalse(prot["ok"])
 
     def test_memory_viewer_and_limits(self) -> None:
+        self.ctrl.set_auto_rivals(0)
         # Seed memory file for WRE
         mem_file = self.memory_dir / web_app.DEFAULT_PROFILE / "att_fact_western_roman_empire.json"
         mem_file.parent.mkdir(parents=True, exist_ok=True)
@@ -384,6 +385,7 @@ class WebLauncherControllerTests(unittest.TestCase):
         self.assertFalse(self.ctrl.get_state()["can_send_chat"])
 
     def test_live_scan_prunes_dead_and_flags_invalid(self) -> None:
+        self.ctrl.set_auto_rivals(0)
         self.ctrl.add_faction("Huns")
         self.ctrl.handle_event({
             "event": "factions",
@@ -503,7 +505,27 @@ class WebLauncherControllerTests(unittest.TestCase):
         roster = profiles.automatic_roster({}, self._CAMPAIGN, {"count": 2, "style": "conqueror", "remembered": remembered})
         self.assertEqual(roster["watched"], ["att_fact_franci", "att_fact_huns"])
 
-    def test_automatic_roster_uses_living_picks_then_nearest(self) -> None:
+    def test_automatic_rivals_are_the_default_and_never_change_the_own_list(self) -> None:
+        ctrl = self.ctrl
+        own = list(ctrl.raw["watched"])
+        self.assertEqual(ctrl.get_state()["auto_rivals"], profiles.AUTO_RIVALS)
+        self.assertEqual(ctrl.get_state()["courts"], [])  # they are not known before the campaign is read
+        self.assertFalse(ctrl.set_auto_rivals(True)["ok"])
+        self.assertEqual(ctrl.set_auto_rivals(2)["state"]["auto_rivals"], 2)
+        ctrl.phase = "starting"
+        ctrl.handle_event({"event": "rivals_chosen", "factions": ["att_fact_franci"], "campaign": "c", "player": "p"})
+        ctrl.handle_event({"event": "session", "phase": "watching", "faction_keys": ["att_fact_franci"]})
+        self.assertFalse(ctrl.set_auto_rivals(0)["ok"])
+        self.assertEqual([item["key"] for item in ctrl.get_memory_overview()["items"]], ["att_fact_franci"])
+        ctrl.handle_event({"event": "rivals_changed", "turn": 9, "factions": ["att_fact_huns"],
+                           "lost": ["att_fact_franci"], "joined": ["att_fact_huns"]})
+        ctrl.handle_event({"event": "session", "phase": "watching", "restarted": True, "faction_keys": ["att_fact_huns"]})
+        state = ctrl.get_state()
+        self.assertEqual([c["key"] for c in state["courts"]], ["att_fact_huns"])
+        self.assertIn("The AI now plays", state["feed_events"][-2]["body"])
+        self.assertEqual(ctrl.raw["watched"], own)
+
+    def test_automatic_roster_uses_living_picks_then_biggest_nearby(self) -> None:
         build = lambda **rivals: profiles.automatic_roster({"name": "simple"}, self._CAMPAIGN, rivals)
         self.assertEqual(build(count=2)["watched"], ["att_fact_huns", "att_fact_western_roman_empire"])
         self.assertEqual(build(count=1, picked=["att_fact_franci", "gone"])["watched"], ["att_fact_franci"])
@@ -545,7 +567,7 @@ class WebLauncherControllerTests(unittest.TestCase):
         self.assertEqual(ctrl.vars["save_name"], "middle.save")
         self.assertEqual(self._simple("claude").vars["save_name"], "later.save")
 
-    def test_hand_picked_rivals_do_not_come_back_as_nearest(self) -> None:
+    def test_hand_picked_rivals_do_not_come_back_as_automatic(self) -> None:
         ctrl = self._simple("claude")
         ctrl.set_simple_options({"picked": ["att_fact_franci"]})
         chosen = {"event": "rivals_chosen", "campaign": "main_attila", "player": "att_fact_eastern_roman_empire"}
@@ -558,6 +580,7 @@ class WebLauncherControllerTests(unittest.TestCase):
     def test_a_scan_started_in_simple_mode_never_changes_an_advanced_profile(self) -> None:
         ctrl = self._simple("claude")
         ctrl.set_ui_mode("advanced")
+        ctrl.set_auto_rivals(0)
         ctrl.raw["watched"] = ["att_fact_franci", "mk_fact_venice"]
         ctrl._advanced_profile = ctrl.profile_name
         scanned = {

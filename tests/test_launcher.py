@@ -98,7 +98,7 @@ class ProfileTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "already in the watched list"):
             profiles.resolve_profile({**raw, "watched": ["mk_fact_england", "mk_fact_england"]})
         with self.assertRaisesRegex(ValueError, "pins it as the human player"):
-            profiles.resolve_profile({**raw, "player": "mk_fact_england", "watched": ["mk_fact_england"]})
+            profiles.resolve_profile({**raw, "auto_rivals": 0, "player": "mk_fact_england", "watched": ["mk_fact_england"]})
 
     def test_invalid_inputs_are_rejected(self) -> None:
         for overrides in (
@@ -106,7 +106,7 @@ class ProfileTests(unittest.TestCase):
             {"name": "../escape"},
             {"save_name": "../lost.save"},
             {"watched": ["ai", "ai"]},
-            {"watched": ["human"], "player": "human"},
+            {"watched": ["human"], "player": "human", "auto_rivals": 0},
             {"prompt": "../config.py"},
             {"ai": {"agent": "unknown"}},
             {"lock_native_diplomacy": "false"},
@@ -1203,6 +1203,138 @@ class LauncherPresentationTests(unittest.TestCase):
             watch_mock.assert_called_once()
             self.assertEqual([f.key for f in w.profile.factions], ["mk_fact_scotland"])
             self.assertTrue(any(e["event"] == "pruned_dead_factions" and e["factions"] == ["mk_fact_wales"] for e in emitted))
+
+    @staticmethod
+    def _rival_state(*living: str, turn: int = 5) -> dict:
+        """A chain of regions r0..r11: the player owns r0, goths sit next door, huns are a regionless horde."""
+        owners = {"att_fact_player": ["r0"], "att_fact_goths": ["r1"], "att_fact_franci": ["r2", "r3"],
+                  "att_fact_rome": ["r4", "r5", "r6"], "att_fact_huns": []}
+        army = [{"units": [{}] * 15, "is_garrison": False}]
+        return {
+            "campaign_name": "main_attila", "player_faction": "att_fact_player", "turn": turn,
+            "regions": [
+                {"key": r, "x": int(r[1:]) * 10, "y": 0, "owner": key, "adjacent": [f"r{int(r[1:]) + 1}"]}
+                for key, regions in owners.items() for r in regions
+            ],
+            "factions": [
+                {"key": key, "is_human": key == "att_fact_player", "regions": regions,
+                 "forces": army if key == "att_fact_huns" else [],
+                 "characters": [{"x": 5, "y": 5}] if key == "att_fact_huns" else []}
+                for key, regions in owners.items() if key == "att_fact_player" or key in living
+            ],
+        }
+
+    def test_biggest_nearby_ranks_by_size_and_counts_hordes(self) -> None:
+        state = self._rival_state("att_fact_goths", "att_fact_franci", "att_fact_rome", "att_fact_huns")
+        self.assertEqual(profiles.select_ai_factions(state, 4, "biggest_nearby"),
+                         ["att_fact_rome", "att_fact_franci", "att_fact_huns", "att_fact_goths"])
+        with mock.patch.object(profiles, "NEARBY_POOL", 1):  # the horde is nearest, goths share a border
+            self.assertEqual(profiles.select_ai_factions(state, 1, "biggest_nearby"), ["att_fact_huns"])
+
+    def test_destroyed_automatic_rival_is_replaced_by_the_next_biggest(self) -> None:
+        emitted: list[dict] = []
+        with tempfile.TemporaryDirectory() as tmp:
+            w = worker.SessionWorker(lambda event, **fields: emitted.append({"event": event, **fields}), data_dir=Path(tmp))
+            raw = {**profiles.builtin_profile("custom"), "auto_rivals": 2}
+            before = self._rival_state("att_fact_goths", "att_fact_franci", "att_fact_rome")
+            after = self._rival_state("att_fact_goths", "att_fact_rome", turn=6)
+            rosters: list[list[str]] = []
+
+            def watch_turns(**kwargs):
+                rosters.append([kwargs["faction_key"], *kwargs["additional_factions"]])
+                changed = kwargs["on_player_turn_fn"](6)
+                self.assertFalse(kwargs["on_player_turn_fn"](6))  # one check per turn
+                return {"status": "roster_changed" if changed else "paused", "release_status": "released"}
+
+            slot = lambda *_a: worker.campaign_slots._write_json(  # noqa: E731
+                w_folder / "campaign_slots.json", {"active": "a", "campaigns": {"a": {}}})
+            w_folder = profiles.resolve_profile(raw).folder(Path(tmp))
+            with (
+                mock.patch.object(worker, "preflight", return_value=({"attila_running": True}, [])),
+                mock.patch.object(worker, "bridge_lock", side_effect=lambda _folder: worker.contextlib.nullcontext()),
+                mock.patch.object(worker, "GameProcess", return_value=mock.Mock(identity="1:1")),
+                mock.patch.object(w, "_attach_snapshot", return_value=before),
+                mock.patch.object(w, "_bind_campaign_memory", side_effect=slot),
+                mock.patch.object(worker.launch, "read_campaign_state", return_value=after),
+                mock.patch.object(worker.watcher, "watch_turns", side_effect=watch_turns),
+            ):
+                w._perform({"cmd": "attach", "profile": raw})
+            self.assertEqual(rosters, [["att_fact_rome", "att_fact_franci"], ["att_fact_rome", "att_fact_goths"]])
+            change, = [e for e in emitted if e["event"] == "rivals_changed"]
+            self.assertEqual((change["lost"], change["joined"]), (["att_fact_franci"], ["att_fact_goths"]))
+            self.assertEqual(worker.campaign_slots.load_rivals(w_folder), ["att_fact_rome", "att_fact_goths"])
+            self.assertEqual(w.phase, "paused")
+            worker.writer.enable_serialized_writes(False)
+
+    def test_loading_another_campaign_stops_the_ai_without_touching_its_rivals(self) -> None:
+        emitted: list[dict] = []
+        with tempfile.TemporaryDirectory() as tmp:
+            w = worker.SessionWorker(lambda event, **fields: emitted.append({"event": event, **fields}), data_dir=Path(tmp))
+            raw = {**profiles.builtin_profile("custom"), "watched": ["att_fact_goths"]}
+            w.rivals, w.profile, w.player, w.campaign = {"count": 1}, profiles.resolve_profile(raw), "att_fact_rome", "main_attila"
+            state = self._rival_state("att_fact_franci", "att_fact_rome", turn=6)  # here the human is att_fact_player
+            with (
+                mock.patch.object(worker.launch, "read_campaign_state", return_value=state),
+                mock.patch.object(worker.campaign_slots, "save_rivals") as save,
+            ):
+                self.assertFalse(w._rivals_need_change(6))
+            save.assert_not_called()
+            self.assertTrue(w.stop.is_set())
+            self.assertNotIn("rivals_changed", [e["event"] for e in emitted])
+
+    def test_resume_in_another_playthrough_uses_its_own_rivals(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            w = worker.SessionWorker(lambda *_a, **_f: None, data_dir=Path(tmp))
+            raw = {**profiles.builtin_profile("custom"), "auto_rivals": 1}
+            w.rivals, w.rivals_raw, w.player, w.campaign = {"count": 1}, raw, "att_fact_player", "main_attila"
+            w.profile = profiles.resolve_profile({**raw, "watched": ["att_fact_rome"]})
+            state = self._rival_state("att_fact_goths", "att_fact_rome")
+            with (
+                mock.patch.object(w, "_attach_snapshot", return_value=state),
+                mock.patch.object(w, "_bind_campaign_memory", return_value="saved_id"),
+                mock.patch.object(worker.campaign_slots, "load_rivals", return_value=["att_fact_goths"]),
+                mock.patch.object(w, "_watch"),
+            ):
+                w._perform({"cmd": "resume"})
+            self.assertEqual([f.key for f in w.profile.factions], ["att_fact_goths"])
+
+    def test_a_new_playthrough_does_not_inherit_older_rivals(self) -> None:
+        state = self._rival_state("att_fact_goths", "att_fact_rome")
+        for how, expected in (("new", "att_fact_rome"), ("saved_id", "att_fact_goths")):
+            chosen: list[str] = []
+            with tempfile.TemporaryDirectory() as tmp, self.subTest(how=how):
+                w = worker.SessionWorker(
+                    lambda event, **f: chosen.extend(f["factions"]) if event == "rivals_chosen" else None, data_dir=Path(tmp))
+                rivals = {"count": 1, "remembered": {profiles.campaign_key("main_attila", "att_fact_player"): ["att_fact_goths"]}}
+                with (
+                    mock.patch.object(worker, "preflight", return_value=({"attila_running": True}, [])),
+                    mock.patch.object(worker, "bridge_lock", side_effect=lambda _folder: worker.contextlib.nullcontext()),
+                    mock.patch.object(worker, "GameProcess", return_value=mock.Mock(identity="1:1")),
+                    mock.patch.object(w, "_attach_snapshot", return_value=state),
+                    mock.patch.object(w, "_bind_campaign_memory", return_value=how),
+                    mock.patch.object(w, "_watch"),
+                ):
+                    w._perform({"cmd": "attach", "profile": profiles.builtin_profile("custom"), "rivals": rivals})
+                worker.writer.enable_serialized_writes(False)
+                self.assertEqual(chosen, [expected])
+
+    def test_automatic_rivals_ignore_what_only_the_hidden_list_uses(self) -> None:
+        raw = {**profiles.builtin_profile("custom"), "auto_rivals": 1, "player": "att_fact_goths", "watched": ["att_fact_goths"],
+               "factions": {"att_fact_rome": {"agent": "codex", "model": "gpt-6-luna", "thinking": "low"}}}
+        profiles.resolve_profile(raw)  # the unused list does not clash with the pinned player
+        with self.assertRaises(ValueError):
+            profiles.resolve_profile({**raw, "auto_rivals": 0})
+        roster = profiles.automatic_roster(raw, self._rival_state("att_fact_rome"), {"count": 1})
+        self.assertNotIn("agent", roster["factions"]["att_fact_rome"])
+
+    def test_old_profiles_keep_their_own_list(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            raw = {**profiles.builtin_profile("custom"), "name": "old"}
+            profiles.save_profile(raw, Path(tmp))
+            path = profiles.profile_path("old", Path(tmp))
+            path.write_text(json.dumps({k: v for k, v in raw.items() if k != "auto_rivals"}), encoding="utf-8")
+            self.assertEqual(profiles.load_profile("old", Path(tmp))["auto_rivals"], 0)
+        self.assertEqual(profiles.builtin_profile("custom")["auto_rivals"], 3)
 
     def test_worker_chooses_rivals_from_the_loaded_campaign(self) -> None:
         emitted: list[dict] = []

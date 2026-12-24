@@ -32,20 +32,20 @@ Give rival factions in **Total War: ATTILA** real AI brains — and talk directl
 2. Click the big button. If Attila is closed it opens your newest save. If your campaign is already open it joins it, on any mod.
 3. Play. Press **F9** in the game to write to your rivals.
 
-Your nearest neighbours become the AI rivals, and they stay the same when you continue that campaign. **I choose…** lets you pick the exact factions yourself. The AI app always uses its newest mid-size model on medium thinking; change that in Advanced. **Refresh** checks everything again: the game, mods, saves, the connection and your AI apps.
+The AI plays the biggest factions near you (3 unless you change it). It keeps each one until it is destroyed, then the next biggest nearby takes its place at the start of your turn. They stay the same when you continue that campaign. **I choose…** lets you pick the exact factions yourself; those are not replaced. The AI app always uses its newest mid-size model on medium thinking; change that in Advanced. **Refresh** checks everything again: the game, mods, saves, the connection and your AI apps.
 
 ### Advanced mode
 Click **Advanced** at the top right for profiles, a model and personality per faction, prompts and all settings.
 
 #### Option A — Launch from the App
 1. Pick your **Save** at the top.
-2. Pick **1–5 rival factions** you want the AI to control.
+2. Leave **Play the biggest factions near me** on, or turn it off and build your own list of **1–5 rival factions**.
 3. Click **Play (Launch Attila)**.
 
 #### Option B — Attach to Any Open Campaign *(Any Mod)*
 1. Start Attila normally (MK 1212 AD, Dawnless Days, Vanilla, etc.) and load your campaign.
-2. In the launcher, click **Scan Running Game**.
-3. Pick **1–5 rival factions**, then click **Attach to Running Game**.
+2. In the launcher, click **Attach to Running Game**. The AI plays the biggest factions near you.
+3. Want your own list? Turn off **Play the biggest factions near me**, click **Scan Running Game** and add factions before you attach.
 
 > [!TIP]
 > **Best experience:** Start with **1–5 neighboring rivals** rather than the whole map so turns stay fast.

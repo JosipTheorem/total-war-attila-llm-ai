@@ -19,7 +19,8 @@ Works with Codex (`codex`), Claude Code (`claude`) and Antigravity (`agy`) using
 - **AI that plays the campaign:** each AI faction reads the live map, remembers past turns, follows a personality and gives real orders: armies, sieges, buildings, recruitment, diplomacy.
 - **In-game diplomacy (`F9`):** write to an AI ruler while you play and get an in-character reply.
 - **Your choice of AI per faction:** cloud models through the official apps you already use, or free local models via Ollama.
-- **Ready-made starter profiles:** vanilla ATTILA with one AI faction (the Western Roman Empire), one profile per AI app: agy, Codex, Claude and Ollama. Save your own profiles with any factions and models.
+- **Always strong rivals:** by default the AI plays the 3 biggest factions near you. When one is destroyed, the next biggest takes its place. You can also pick the factions yourself.
+- **Ready-made starter profiles:** vanilla ATTILA, one profile per AI app: agy, Codex, Claude, Ollama and Player2. Save your own profiles with any factions and models.
 - **Mods and vanilla:** works with vanilla ATTILA, MK 1212 AD, DLCs, Dawnless Days and other mods (try **Attach to Running Game** for custom campaigns, compatibility varies).
 - **Before installing**, back up your campaign and any existing TWASE configuration. The bridge adds loose files and enables mod auto-loading. Keep the launcher in its own folder. See the [removal guide](docs/humans/USER_GUIDE.md#uninstall).
 

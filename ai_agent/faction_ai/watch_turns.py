@@ -1738,6 +1738,7 @@ def watch_turns(
     on_turn_fn: Callable[[dict[str, Any]], None] | None = None,
     on_event_fn: Callable[[dict[str, Any]], None] | None = None,
     on_audit_fn: Callable[[dict[str, Any]], None] | None = None,
+    on_player_turn_fn: Callable[[int], bool] | None = None,
     verification_telemetry: bool = False,
     stop_event: threading.Event | None = None,
     pause_event: threading.Event | None = None,
@@ -1751,6 +1752,8 @@ def watch_turns(
 
     `native_ai_fallback`: when an AI app is unavailable, leave its factions to Attila's own AI (no hold, so
     their armies move) until it works again, instead of stopping or freezing them every turn.
+    `on_player_turn_fn`: called with the turn number while the player is in control. Returning True releases
+    everything and ends the watch with status "roster_changed", so the caller can start it with other factions.
     """
     if turn_planning not in config.TURN_PLANNING_MODES:
         raise ValueError(f"Unknown turn planning mode: {turn_planning!r}")
@@ -2423,6 +2426,8 @@ def watch_turns(
             raise InterruptedError(f"lua_vm_reset_turn_{vm_reset_turn}")
         if snap_mid.get("is_player_turn") is True:
             _note_player_turn(mid_turn_num, idle_step)
+            if on_player_turn_fn is not None and isinstance(mid_turn_num, int) and on_player_turn_fn(mid_turn_num):
+                raise _WatchInterrupted("roster_changed")
         elif snap_mid.get("is_player_turn") is False:
             _note_player_turn_over()
         if not (auto_diplomacy or auto_battle or interactive):

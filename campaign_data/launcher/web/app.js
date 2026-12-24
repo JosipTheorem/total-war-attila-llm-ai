@@ -380,6 +380,20 @@
 
     // 3. Roster Table
     renderRoster(state);
+    const auto = state.auto_rivals;
+    document.body.classList.toggle("auto-rivals", auto > 0);
+    $("chk-auto-rivals").checked = auto > 0;
+    $("chk-auto-rivals").disabled = $("sel-auto-rivals").disabled = state.show_controls;
+    $("sel-auto-rivals").classList.toggle("hidden", !auto);
+    if (auto) {
+      const counts = [...new Set([...state.auto_rival_counts, auto])].sort((a, b) => a - b);
+      setSelectOptions($("sel-auto-rivals"), counts.map((n) => ({ value: String(n), label: String(n) })), String(auto));
+    }
+    $("auto-rivals-hint").textContent = auto
+      ? (state.show_controls && state.courts.length
+        ? `Now playing: ${state.courts.filter((c) => !c.dead).map((c) => c.name).join(", ")}. When one is destroyed, the next biggest takes its place.`
+        : "They are chosen when your campaign opens. When one is destroyed, the next biggest takes its place.")
+      : "The AI plays only the factions in this list. Double-click one to change its personality or AI model.";
     $("chk-include-lore").checked = Boolean(state.settings.include_faction_lore);
     $("choice-status").textContent = state.choice_status || "";
 
@@ -527,7 +541,7 @@
       ...s.counts.map((n) =>
         choiceButton({
           name: String(n),
-          detail: n === 1 ? "nearest rival" : "nearest rivals",
+          detail: "biggest nearby",
           selected: s.count === n,
           onClick: () => chooseSimple({ count: n }),
         })
@@ -541,7 +555,7 @@
     );
     $("simple-count-hint").textContent = s.picked.length
       ? `The AI plays: ${s.picked.join(", ")}`
-      : "More rivals make turns longer.";
+      : "When one is destroyed, the next biggest takes its place. More rivals make turns longer.";
     $("simple-ai-note").textContent = s.ai_note;
     $("simple-style").replaceChildren(
       ...s.styles.map((st) =>
@@ -1596,6 +1610,13 @@
         }
       }
     });
+
+    async function setAutoRivals(count) {
+      const res = await api().set_auto_rivals(count);
+      if (res.ok && res.state) applyState(res.state);
+    }
+    $("chk-auto-rivals").addEventListener("change", (e) => setAutoRivals(e.target.checked ? S.auto_rivals_default : 0));
+    $("sel-auto-rivals").addEventListener("change", (e) => setAutoRivals(Number(e.target.value)));
 
     $("btn-add-faction").addEventListener("click", async () => {
       $("faction-dropdown").classList.add("hidden");

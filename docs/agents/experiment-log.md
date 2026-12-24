@@ -1431,3 +1431,22 @@ All from `stress30_v2/checkpoints/turn_026.save`; protected files restored and S
 - **Memory:** turn notes from all steps of a turn are kept; before, the last step's note replaced the earlier ones.
 - **Tried and dropped:** a shorter reply format for steps 2 and 3. 10 replays per model of saved step-2 prompts: Opus low 11.4 -> 11.5 s, Sonnet medium 14.7 -> 13.5 s. No clear gain, so the old text stays.
 - **Open:** a live campaign run with these changes. `test_either_court_can_negotiate_past_planning_limit_before_orders` fails about half the time on the old code too: letters sent at almost the same moment can sort in the wrong order (`diplomatic_chat.py`).
+
+## 2026-12-24: the biggest factions nearby are the AI rivals, and destroyed ones are replaced (live)
+
+- **Changed:** profiles have `auto_rivals` (default 3, 0 = own list). Simple and Advanced both use it by default. The size is 10 points per region plus one per field unit, among bordering factions and the 8 nearest. A destroyed rival is replaced on the player's next turn. Rivals are stored per campaign. Design: `architecture.md`, "Automatic rivals".
+- **How it was tested:** `campaign_data/live_test/auto_rivals_harness.py` drove the real web launcher controller and `SessionWorker` in Attila with Claude `haiku`, thinking `low`, on disposable saves. The WebView window itself was not opened; the page was rendered in headless Edge.
+- **Simple, 3 rivals, all destroyed** (MK 1212, Sicily, turn 20): the test started with three besieged one-region factions (HRE, Saxony, Lesser Poland) instead of the automatic pick, to get real destructions quickly. Attila destroyed all three during turn 20. On turn 21 the Hafsids, Epirus and Serbia took over, and each played a turn. Pause and Resume kept them.
+- **Simple, 2 of 3 destroyed** (same save): the Hafsids stayed, Epirus and Serbia replaced HRE and Saxony, all three played turn 21. Stop and start again kept the same three.
+- **Advanced, 2 rivals, automatic pick** (vanilla, Aksum, turn 1): Eastern Roman Empire (38 regions) and Sassanids (10 regions) were chosen and played. Stop and start again kept them.
+- All 14 AI faction turns ended with status `ok`. Some single orders failed (`raise_army` in a besieged city, `propose_deal`).
+- `auto_save.save`, `Quick Save.save` and `used_mods.txt` were restored with matching SHA-256 after every run.
+- **Not tested:** long campaigns, other AI apps, the classic Tk window. The installed `state_writer.dll` on the test PC is a newer local build that the launcher reports as outdated, so the harness skipped that one version check.
+- **Independent review** by a fresh agent: six findings, all confirmed in the code and fixed, each except the AI Memory window in the Tk app covered by a test or an offline repro:
+  1. Loading another campaign while the AI was running replaced the first campaign's stored rivals. The AI now stops with a message and stores nothing.
+  2. "AI Memory…" listed the hidden own list. It now lists the factions the AI plays, or played last. "Assign to Faction" is hidden while the rivals are automatic.
+  3. Resume after loading another playthrough of the same faction kept the wrong rivals.
+  4. A pinned player faction clashed with the hidden own list and blocked the start.
+  5. An AI app set for one faction in the hidden list was used without being checked. Automatic rivals now all use the profile's main AI.
+  6. A new playthrough first attached after turn 1 got the rivals of an older one.
+- **Live again after the fixes** (Sicily, turns 20 and 21, `haiku`): `auto_rivals_after_review` made the normal automatic pick (Hafsids, Serbia, Epirus) with nobody destroyed; `auto_rivals_after_review2` repeated the 2-of-3 replacement. Results are in each run's `events.jsonl`. The fixes for loading another campaign or playthrough were tested offline only.

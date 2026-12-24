@@ -913,7 +913,7 @@ class WebLauncherController(simple_mode.SimpleModeMixin):
         return ("✓ In open game", "ok")
 
     def _invalid_roster_keys_unlocked(self) -> list[str]:
-        if not self.choices_live_scanned:
+        if not self.choices_live_scanned or self.raw.get("auto_rivals"):  # automatic rivals: the list is not used
             return []
         choice_map = {item["key"]: item["is_human"] for item in self.choices}
         return [key for key in self.raw.get("watched", []) if choice_map.get(key) is not False]
@@ -948,6 +948,20 @@ class WebLauncherController(simple_mode.SimpleModeMixin):
             self.selected_faction = key if key in (self.raw.get("watched") or []) else None
         self._notify_change()
         return {"ok": True}
+
+    def set_auto_rivals(self, count: Any) -> dict[str, Any]:
+        """Let the AI play the `count` biggest factions near the player (0 = the profile's own list)."""
+        if type(count) is not int or not 0 <= count <= profiles.MAX_FACTIONS:
+            return {"ok": False, "error": "Choose how many factions the AI should play."}
+        with self._lock:
+            if self.phase not in ("idle", "checking"):
+                return {"ok": False, "error": "Stop the AI before changing who it plays."}
+            self.raw["auto_rivals"] = count
+            self._ensure_valid_court_unlocked()
+            self._request_check_unlocked()
+            state = self._build_state_unlocked()
+        self._notify_change()
+        return {"ok": True, "state": state}
 
     def add_faction(self, raw_input: str) -> dict[str, Any]:
         value = str(raw_input or "").strip()
@@ -1446,13 +1460,17 @@ class WebLauncherController(simple_mode.SimpleModeMixin):
         with self._lock:
             profile_id = self.profile_name.strip()
             profile_display = self.profile_display
-            watched = list(self.raw.get("watched") or [])
-            selected = self.selected_faction or (watched[0] if watched else "")
+            watched = profiles.memory_factions(self.raw, profile_id, self.active_courts) if profile_id else []
+            selected = self.selected_faction if self.selected_faction in watched else (watched[0] if watched else "")
             can_reset = self.phase == "idle"
             if not profile_id or not watched:
-                self._set_status_unlocked("Add at least one watched faction first.")
+                reason = (
+                    "No AI memory yet. The AI factions are chosen when your campaign opens."
+                    if self.raw.get("auto_rivals") else "Add at least one watched faction first."
+                )
+                self._set_status_unlocked(reason)
                 self._notify_change()
-                return {"ok": False, "error": "Add at least one watched faction first."}
+                return {"ok": False, "error": reason}
             items = []
             for k in watched:
                 mem = profiles.read_faction_memory(profile_id, k)
@@ -1744,8 +1762,9 @@ class WebLauncherController(simple_mode.SimpleModeMixin):
         return {"ok": ok, "message": msg}
 
     def _court_keys_unlocked(self) -> list[str]:
-        """Before a Simple session starts, its rivals are not known yet."""
-        return self.active_courts or ([] if self._simple() else list(self.raw.get("watched") or []))
+        """Before a session with automatic rivals starts, they are not known yet."""
+        automatic = self._simple() or self.raw.get("auto_rivals")
+        return self.active_courts or ([] if automatic else list(self.raw.get("watched") or []))
 
     def _ensure_valid_court_unlocked(self) -> None:
         keys = self._court_keys_unlocked()
@@ -1886,6 +1905,13 @@ class WebLauncherController(simple_mode.SimpleModeMixin):
         why = "has reached its usage limit" if record.get("limit") else "is not answering"
         return f"{app_name} {why}. Attila's own AI plays {names} until {when}. Then the AI takes over again by itself."
 
+    def _rivals_changed_text_unlocked(self, record: dict[str, Any]) -> str:
+        lost, joined = (", ".join(self._faction_name(k) for k in record.get(name) or []) for name in ("lost", "joined"))
+        return " ".join((
+            *((f"Destroyed: {lost}.",) if lost else ()),
+            *((f"The AI now plays: {joined}.",) if joined else ()),
+        ))
+
     def _feed_copy_unlocked(self, record: dict[str, Any]) -> tuple[str, str]:
         event = record["event"]
         turn, key = record.get("turn"), record.get("faction_key")
@@ -1952,6 +1978,8 @@ class WebLauncherController(simple_mode.SimpleModeMixin):
                 return "Session ended", "LLM AI stopped after a problem."
             if phase == "idle" and record.get("release_status"):
                 return "Session ended", "LLM AI detached from the campaign."
+            if record.get("restarted"):  # only the rivals changed, which has its own entry
+                return "", ""
             return {
                 "watching": ("LLM AI connected", "Your watched courts are ready."),
                 "paused": ("LLM AI paused", "Resume when you want LLM AI to take turns again."),
@@ -1963,6 +1991,8 @@ class WebLauncherController(simple_mode.SimpleModeMixin):
             return "Turn skipped", self._turn_skipped_text_unlocked(record)
         if event == "ai_available":
             return "AI is back", ", ".join(self._faction_name(k) for k in record.get("factions") or [])
+        if event == "rivals_changed":
+            return title or "New AI rival", self._rivals_changed_text_unlocked(record)
         if event == "error":
             err_text = str(record.get("error") or "Unknown error").strip()
             return title or "LLM AI needs attention", err_text[:500]
@@ -2008,6 +2038,8 @@ class WebLauncherController(simple_mode.SimpleModeMixin):
         if "faction_keys" in record:
             self.active_courts = list(record["faction_keys"])
             self.dead_courts.clear()
+            self._ai_pauses.clear()  # a (re)started watcher tries every AI again
+            self.ai_pause = ""
             if previous == "starting" and not self.session_error:
                 self._set_status_unlocked("")
         elif self.phase == "idle" and previous not in ("idle", "checking"):
@@ -2144,7 +2176,12 @@ class WebLauncherController(simple_mode.SimpleModeMixin):
                     self._refresh_env_indicators_unlocked(attila_running=bool(record["attila_running"]))
                 self._recompute_readiness_unlocked()
             elif event == "rivals_chosen":
-                self._rivals_chosen_unlocked(record)
+                if self._simple():
+                    self._rivals_chosen_unlocked(record)
+            elif event == "rivals_changed":
+                if self._simple():
+                    self._rivals_chosen_unlocked(record)
+                self._set_status_unlocked(self._rivals_changed_text_unlocked(record))
             elif event == "pruned_dead_factions":
                 dead = [k for k in record.get("factions") or [] if isinstance(k, str)]
                 if dead:
@@ -2524,6 +2561,9 @@ class WebLauncherController(simple_mode.SimpleModeMixin):
             "saves": list(self.saves),
             "settings": {**self.vars, "quick_pick": quick_pick},
             "roster": roster_rows,
+            "auto_rivals": self.raw.get("auto_rivals") or 0,
+            "auto_rival_counts": list(profiles.AUTO_RIVAL_COUNTS),
+            "auto_rivals_default": profiles.AUTO_RIVALS,
             "selected_faction": self.selected_faction,
             "invalid_roster_count": len(self._invalid_roster_keys_unlocked()),
             "faction_choices": [
@@ -2701,6 +2741,9 @@ class _WebJsApi:
 
     def set_selected_faction(self, key: str | None) -> dict[str, Any]:
         return self._c.set_selected_faction(key)
+
+    def set_auto_rivals(self, count: int) -> dict[str, Any]:
+        return self._c.set_auto_rivals(count)
 
     def add_faction(self, raw_input: str) -> dict[str, Any]:
         return self._c.add_faction(raw_input)

@@ -116,7 +116,7 @@
               <div>
                 <h2 class="card-title">Choose profile &amp; connection source</h2>
                 <p class="card-hint">
-                  To launch Attila from here, pick a save (your current mod list is used). Attila already open on any mod? Skip the save: Scan Running Game, then Attach.
+                  To launch Attila from here, pick a save (your current mod list is used). Attila already open on any mod? Skip the save and click Attach.
                 </p>
               </div>
             </div>
@@ -159,13 +159,19 @@
               <span class="step-num">2</span>
               <div>
                 <h2 class="card-title">Factions controlled by the LLM</h2>
-                <p class="card-hint">
-                  Add the factions the LLM should play. Double-click one to change its personality or AI model.
-                </p>
               </div>
             </div>
 
-            <div class="table-wrap roster-wrap">
+            <div class="auto-rivals-row">
+              <label class="checkbox-label">
+                <input id="chk-auto-rivals" type="checkbox">
+                <span>Play the biggest factions near me</span>
+              </label>
+              <select id="sel-auto-rivals" class="input select-input" aria-label="How many factions"></select>
+            </div>
+            <p id="auto-rivals-hint" class="card-hint"></p>
+
+            <div class="table-wrap roster-wrap own-list">
               <table class="data-table" id="roster-table">
                 <thead>
                   <tr>
@@ -179,7 +185,7 @@
               </table>
             </div>
 
-            <div class="roster-add-row">
+            <div class="roster-add-row own-list">
               <label class="field-label inline-label" for="input-add-faction">Search faction</label>
               <div class="autocomplete-wrap">
                 <input id="input-add-faction" class="input" type="text" placeholder="Type faction name or key…" autocomplete="off">
@@ -191,7 +197,7 @@
             </div>
 
             <div class="roster-actions-row">
-              <div class="btn-group">
+              <div class="btn-group own-list">
                 <button id="btn-edit-faction" class="btn btn-secondary btn-sm" type="button">Edit Faction</button>
                 <button id="btn-remove-faction" class="btn btn-secondary btn-sm" type="button">Remove</button>
                 <button id="btn-move-up" class="btn btn-secondary btn-sm btn-icon" title="Move Up" type="button">↑</button>
@@ -210,7 +216,7 @@
               </div>
             </div>
 
-            <div id="choice-status" class="subtle-hint"></div>
+            <div id="choice-status" class="subtle-hint own-list"></div>
           </div>
 
           <!-- Step 3 Card -->
@@ -288,7 +294,7 @@
                 <button id="btn-prompt-save" class="btn btn-primary" type="button">Save Prompt (Ctrl+S)</button>
                 <button id="btn-prompt-revert" class="btn btn-secondary" type="button">Revert</button>
               </div>
-              <button id="btn-prompt-assign" class="btn btn-secondary" type="button">Assign to Faction</button>
+              <button id="btn-prompt-assign" class="btn btn-secondary own-list" type="button">Assign to Faction</button>
             </div>
           </div>
         </div>

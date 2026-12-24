@@ -119,6 +119,9 @@ def describe_event(record: dict[str, Any]) -> str:
         message = "Freed GPU memory · unloaded " + ", ".join(str(m) for m in record.get("models") or [])
     elif event in ("pruned_dead_factions", "courts_eliminated"):
         message = "Eliminated faction(s) · " + ", ".join(str(k) for k in record.get("factions") or [])
+    elif event == "rivals_changed":
+        message = (f"AI rivals changed · destroyed: {', '.join(record.get('lost') or []) or 'none'}"
+                   f" · new: {', '.join(record.get('joined') or []) or 'none'}")
     elif event == "ai_unavailable":
         message = f"{record.get('agent')} unavailable · Attila plays {len(record.get('factions') or [])} faction(s) until {record.get('until')} · {record.get('reason')}"
     elif event == "turn_skipped":
@@ -360,24 +363,24 @@ class WorkerClient:
             self.commands.put_nowait(None)
 
 
-# Built-in starter profiles: vanilla ATTILA, one LLM faction (Western Roman Empire), one per AI app.
+# Built-in starter profiles: vanilla ATTILA with automatic rivals, one per AI app.
 # name -> (label, hint, (agent, model, thinking)). Users can save their own profiles next to these.
 BUILTIN_PROFILES: dict[str, tuple[str, str, tuple[str, str | None, str | None]]] = {
     "vanilla-agy": ("Vanilla · agy (Gemini)",
-                    "Vanilla ATTILA · Western Roman Empire on agy / gemini-4-hydrogen-low (low thinking).",
+                    "Vanilla ATTILA · agy / gemini-4-hydrogen-low (low thinking).",
                     ("agy", "gemini-4-hydrogen-low", "low")),
     "vanilla-codex": ("Vanilla · Codex",
-                      "Vanilla ATTILA · Western Roman Empire on codex / gpt-6.1-terra (medium thinking).",
+                      "Vanilla ATTILA · codex / gpt-6.1-terra (medium thinking).",
                       ("codex", "gpt-6.1-terra", "medium")),
     "vanilla-claude": ("Vanilla · Claude",
-                       "Vanilla ATTILA · Western Roman Empire on claude / sonnet (medium thinking).",
+                       "Vanilla ATTILA · claude / sonnet (medium thinking).",
                        ("claude", "sonnet", "medium")),
     "vanilla-ollama": ("Vanilla · Ollama (local)",
-                       "Vanilla ATTILA · Western Roman Empire on a free local model via Ollama (no thinking). "
+                       "Vanilla ATTILA · a free local model via Ollama (no thinking). "
                        "Pick one of your installed models in Settings if this one is missing.",
                        ("ollama", "qwen3.5:9b", "none")),
     "vanilla-player2": ("Vanilla · Player2 (free account)",
-                        "Vanilla ATTILA · Western Roman Empire on your free Player2 account "
+                        "Vanilla ATTILA · your free Player2 account "
                         "(the Player2 app must be running and signed in).",
                         ("player2", None, None)),
 }
@@ -957,6 +960,12 @@ class Launcher:
         self.roster.bind("<Return>", lambda _: self._edit_faction())
         self.roster.bind("<<TreeviewSelect>>", lambda _: self._update_assign_prompt_label())
 
+        self.auto_rivals_var = tk.BooleanVar()
+        self.auto_rivals_box = ttk.Checkbutton(
+            roster_add, variable=self.auto_rivals_var, command=self._on_auto_rivals_toggle,
+        )
+        self.auto_rivals_box.grid(row=1, column=0, columnspan=5, sticky="w", pady=(6, 0))
+
         # Row 1: Search & add / Discover / Auto-pick factions
         roster_add.columnconfigure(1, weight=1)
         ttk.Label(roster_add, text="Search faction", style="Card.TLabel").grid(row=0, column=0, sticky="w", padx=(0, 6))
@@ -1404,9 +1413,9 @@ class Launcher:
         profile_id = self.profile_name.get().strip()
         if not profile_id:
             return
-        watched = list(self.raw.get("watched") or [])
+        watched = profiles.memory_factions(self.raw, profile_id, self.active_courts)
         if not watched:
-            self.status.set("Add at least one watched faction first.")
+            self.status.set("No AI memory yet: no AI factions are chosen.")
             return
         dialog, frame = self._dialog(f"AI Memory · {self.profile_display.get()}", 700)
         ttk.Label(frame, text=f"Saved AI Memory · {self.profile_display.get()}", style="Heading.TLabel").pack(anchor="w")
@@ -1418,7 +1427,9 @@ class Launcher:
 
         pick_row = ttk.Frame(frame)
         pick_row.pack(fill="x", pady=(0, 6))
-        sel_key = self._selected_faction() or watched[0]
+        sel_key = self._selected_faction()
+        if sel_key not in watched:
+            sel_key = watched[0]
         label_map: dict[str, str] = {}
         key_to_label: dict[str, str] = {}
 
@@ -1868,6 +1879,7 @@ class Launcher:
 
     def _fill_profile(self, raw: dict[str, Any]) -> None:
         self.raw = {**profiles.builtin_profile(raw.get("preset", "custom")), **raw}
+        self._show_auto_rivals()
         name = self.raw["name"]
         self.profile_name.set(name)
         self.profile_display.set(self.profile_labels.get(name, name))
@@ -2063,6 +2075,20 @@ class Launcher:
         self.vars["allow_vanilla"].set(True)
         self._mark_profile_dirty()
         self._request_check(force=True)
+
+    def _show_auto_rivals(self) -> None:
+        count = self.raw.get("auto_rivals") or 0
+        self.auto_rivals_var.set(bool(count))
+        self.auto_rivals_box.configure(text=(
+            f"Play the {count or profiles.AUTO_RIVALS} biggest factions near me instead of this list "
+            "(the next biggest replaces a destroyed one)"
+        ))
+
+    def _on_auto_rivals_toggle(self) -> None:
+        self.raw["auto_rivals"] = profiles.AUTO_RIVALS if self.auto_rivals_var.get() else 0
+        self._show_auto_rivals()
+        self._mark_profile_dirty()
+        self._request_check()
 
     def _on_lore_toggle(self) -> None:
         self._mark_profile_dirty()

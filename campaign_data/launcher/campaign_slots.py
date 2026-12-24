@@ -130,6 +130,21 @@ def load_index(folder: Path) -> dict[str, Any]:
     return index
 
 
+def load_rivals(folder: Path) -> list[str]:
+    """Automatic rivals the ACTIVE campaign had last time."""
+    index = load_index(folder)
+    keys = (index["campaigns"].get(index.get("active")) or {}).get("rivals")
+    return [key for key in keys if isinstance(key, str)] if isinstance(keys, list) else []
+
+
+def save_rivals(folder: Path, keys: list[str]) -> None:
+    index = load_index(folder)
+    meta = index["campaigns"].get(index.get("active"))
+    if meta is not None and meta.get("rivals") != keys:
+        meta["rivals"] = keys
+        _write_json(folder / INDEX_FILE, index)
+
+
 def record_fingerprint(folder: Path, state: dict[str, Any]) -> None:
     """Store this turn's fingerprint for the ACTIVE campaign (keeps the last MAX_FINGERPRINT_TURNS)."""
     turn = state.get("turn")

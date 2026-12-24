@@ -16,6 +16,7 @@ from typing import Any
 
 import app_paths
 from ai_agent.faction_ai import config
+from . import campaign_slots
 from .overlay import OVERLAY_HOTKEYS
 from game_controler.start_game_continue.launch_continue import (
     DEFAULT_GAME_ROOT,
@@ -50,6 +51,11 @@ AGENTS = config.AGENTS
 EFFORTS = ("low", "medium", "high", "xhigh")
 _EFFORT_NAME = re.compile(r"^[a-z][a-z0-9_-]{0,30}$")
 MAX_FACTIONS = 100
+# "Biggest rivals nearby": the AI always plays this many of the biggest factions around the player, and
+# the next biggest takes over when one is destroyed. 0 = play the profile's own list instead.
+AUTO_RIVALS = 3
+AUTO_RIVAL_COUNTS = (1, 2, 3, 5)
+NEARBY_POOL = 8  # factions without a shared border that still count as "around the player"
 MAX_SAVE_BACKUPS = 5
 RANDOM_PROMPT_POOL = (
     "archetype_legend_of_total_war.txt",
@@ -162,6 +168,7 @@ class Profile:
     memory_limits: dict[str, int] = field(default_factory=default_memory_limits)
     ollama_num_ctx: int = config.OLLAMA_NUM_CTX
     construction: str = config.CONSTRUCTION_MODE
+    auto_rivals: int = 0
 
     def folder(self, base: Path = DATA_DIR) -> Path:
         return base / "sessions" / self.name
@@ -229,6 +236,7 @@ def builtin_profile(preset: str = "mk1212") -> dict[str, Any]:
         "allow_vanilla": False,
         "player": None,
         "watched": list(OPTION1_FACTIONS) if mk else [config.FACTION_KEY],
+        "auto_rivals": 0 if mk else AUTO_RIVALS,
         "ai": asdict(config.AISettings(config.AGENT, config.MODEL, config.THINKING)),
         "factions": {key: asdict(ai) for key, ai in (OPTION1_AI if mk else config.FACTION_AI).items()},
         "imperial_mode": "auto" if mk else config.IMPERIAL_MODE,
@@ -263,13 +271,18 @@ def resolve_profile(raw: dict[str, Any]) -> Profile:
     values = {**builtin, **raw}
     player = _key(values["player"], "human faction") if values["player"] is not None else None
     watched = values["watched"]
+    auto_rivals = values["auto_rivals"]
+    if type(auto_rivals) is not int or not 0 <= auto_rivals <= MAX_FACTIONS:
+        raise ValueError(f"The number of automatic rivals must be between 0 (off) and {MAX_FACTIONS}.")
+    if auto_rivals and not watched:
+        watched = ["automatic_rivals"]  # placeholder: the real ones are chosen from the loaded campaign
     if not isinstance(watched, list) or not 1 <= len(watched) <= MAX_FACTIONS:
         raise ValueError(f"Choose between 1 and {MAX_FACTIONS} watched factions.")
     keys = [_key(key, "watched faction") for key in watched]
     if len(set(keys)) != len(keys):
         dup = next(k for i, k in enumerate(keys) if k in keys[:i])
         raise ValueError(f"Faction '{dup}' is already in the watched list.")
-    if player in keys:
+    if player in keys and not auto_rivals:  # automatic rivals never include the human player
         raise ValueError(
             f"Cannot watch '{player}' because this profile pins it as the human player "
             "(leave Player blank in Settings / Advanced to auto-detect)."
@@ -345,6 +358,7 @@ def resolve_profile(raw: dict[str, Any]) -> Profile:
         _ollama_num_ctx(values.get("ollama_num_ctx", config.OLLAMA_NUM_CTX)),
         construction=_choice(values.get("construction", config.CONSTRUCTION_MODE), "Construction",
                              config.CONSTRUCTION_MODES),
+        auto_rivals=auto_rivals,
     )
 
 
@@ -379,6 +393,7 @@ def load_profile(name: str, base: Path = DATA_DIR) -> dict[str, Any]:
     raw = _object(json.loads(path.read_text(encoding="utf-8")), "Profile")
     if resolve_profile(raw).name != name:
         raise ValueError(f"Profile name does not match {path.name}.")
+    raw.setdefault("auto_rivals", 0)  # saved before automatic rivals existed: keep the player's own list
     return raw
 
 
@@ -432,6 +447,24 @@ def _faction_points(faction: dict[str, Any], region_coords: dict[str, tuple[floa
     return pts
 
 
+def _faction_size(faction: dict[str, Any]) -> int:
+    """Regions count most. Field units rank hordes and factions with equally many regions."""
+    units = sum(
+        len(force.get("units") or [])
+        for force in faction.get("forces") or [] if isinstance(force, dict) and not force.get("is_garrison")
+    )
+    return 10 * len(faction.get("regions") or []) + units
+
+
+def _bordering_factions(state: dict[str, Any], faction: dict[str, Any] | None) -> set[str]:
+    """Owners of the regions next to this faction's regions."""
+    regions = {r["key"]: r for r in state.get("regions") or [] if isinstance(r, dict) and isinstance(r.get("key"), str)}
+    return {
+        str((regions.get(near) or {}).get("owner"))
+        for own in (faction or {}).get("regions") or [] for near in (regions.get(str(own)) or {}).get("adjacent") or []
+    }
+
+
 def select_ai_factions(
     state: dict[str, Any],
     count: int,
@@ -440,8 +473,12 @@ def select_ai_factions(
     exclude: set[str] | None = None,
     rng: random.Random | None = None,
 ) -> list[str]:
-    """Select `count` AI factions from campaign `state` ('nearest', 'random_nearby', or 'random_world')."""
-    if mode not in ("nearest", "random_nearby", "random_world"):
+    """Select `count` AI factions from campaign `state`.
+
+    Modes: 'nearest', 'biggest_nearby' (biggest of those that border the player or are nearest),
+    'random_nearby' or 'random_world'.
+    """
+    if mode not in ("nearest", "biggest_nearby", "random_nearby", "random_world"):
         raise ValueError(f"Unsupported faction selection mode: {mode!r}")
     if count < 1:
         raise ValueError("Choose at least 1 faction.")
@@ -481,6 +518,14 @@ def select_ai_factions(
     if mode == "nearest":
         candidates.sort(key=lambda item: (item[0], item[1]))
         return [key for _, key in candidates[:want]]
+    if mode == "biggest_nearby":
+        candidates.sort(key=lambda item: (item[0], item[1]))
+        bordering = _bordering_factions(state, player_fac)
+        size = {fac["key"]: _faction_size(fac) for fac in factions_list}
+        pool_size = max(NEARBY_POOL, want)
+        around = [item for i, item in enumerate(candidates) if i < pool_size or item[1] in bordering]
+        around.sort(key=lambda item: (-size[item[1]], item[0], item[1]))
+        return [key for _, key in around[:want]]
     if mode == "random_nearby":
         candidates.sort(key=lambda item: (item[0], item[1]))
         pool_size = min(len(candidates), max(want * 2, want + 6))
@@ -536,31 +581,35 @@ def campaign_key(campaign: Any, player: Any) -> str:
 
 
 def automatic_roster(raw: dict[str, Any], state: dict[str, Any], rivals: dict[str, Any]) -> dict[str, Any]:
-    """Return `raw` with AI rivals chosen from the loaded campaign (Simple mode).
+    """Return `raw` with AI rivals chosen from the loaded campaign.
 
-    Hand-picked factions win. Otherwise the rivals this campaign already had stay, and the nearest
-    living factions fill the free places. A faction always gets the same personality.
+    Hand-picked factions win. Otherwise the rivals this campaign already had (`current`) stay until they
+    are destroyed, and the biggest factions around the player fill the free places. A faction always gets
+    the same personality. Without a `style`, the profile's own prompts are kept. All use the profile's global AI.
     """
     living = {item["key"] for item in faction_choices(state) if item["is_human"] is False}
     watched = [key for key in rivals.get("picked") or [] if key in living]
     if not watched:
         count = max(1, min(MAX_FACTIONS, int(rivals.get("count") or 1)))
-        campaign = campaign_key(state.get("campaign_name"), state.get("player_faction"))
-        keep = (rivals.get("remembered") or {}).get(campaign) or []
+        keep = rivals.get("current") or []
+        if not keep and state.get("turn") != 1:  # a new campaign starts with fresh rivals
+            campaign = campaign_key(state.get("campaign_name"), state.get("player_faction"))
+            keep = (rivals.get("remembered") or {}).get(campaign) or []
         watched = [key for key in keep if key in living][:count]
         if len(watched) < count:
-            watched += select_ai_factions(state, count - len(watched), "nearest", exclude=set(watched))
+            watched += select_ai_factions(state, count - len(watched), "biggest_nearby", exclude=set(watched))
     if not watched:
         raise ValueError("No AI factions were found in this campaign.")
-    pool = RIVAL_STYLES.get(str(rivals.get("style")), RANDOM_PROMPT_POOL)
-    return {
-        **raw,
-        "watched": watched,
-        "factions": {
-            key: {"inherit_global": True, "prompt": pool[zlib.crc32(key.encode("utf-8")) % len(pool)]}
-            for key in watched
-        },
-    }
+    style = rivals.get("style")
+    pool = RIVAL_STYLES.get(str(style), RANDOM_PROMPT_POOL)
+    factions = {}
+    for key in watched:
+        saved = (raw.get("factions") or {}).get(key) or {}
+        entry = {"inherit_global": True, **({"prompt": saved["prompt"]} if saved.get("prompt") else {})}
+        if style or not (entry.get("prompt") or raw.get("prompt")):
+            entry["prompt"] = pool[zlib.crc32(key.encode("utf-8")) % len(pool)]
+        factions[key] = entry
+    return {**raw, "watched": watched, "factions": factions}
 
 
 def cached_factions(state_file: Path = STATE_FILE) -> list[dict[str, Any]]:
@@ -594,11 +643,16 @@ def cached_faction_names(state_file: Path = STATE_FILE) -> dict[str, str]:
     }
 
 
+def confirmed_player(state: dict[str, Any]) -> str:
+    player = state.get("player_faction")
+    if not isinstance(player, str) or {"key": player, "is_human": True} not in faction_choices(state):
+        raise ValueError("A fresh snapshot did not confirm a human player faction.")
+    return player
+
+
 def validate_roster(profile: Profile, state: dict[str, Any]) -> str:
     choices = {item["key"]: item["is_human"] for item in faction_choices(state)}
-    player = state.get("player_faction")
-    if not isinstance(player, str) or choices.get(player) is not True:
-        raise ValueError("A fresh snapshot did not confirm a human player faction.")
+    player = confirmed_player(state)
     if profile.player is not None and profile.player != player:
         raise ValueError(f"Loaded human faction is {player}; the profile selects {profile.player}.")
     invalid = [faction.key for faction in profile.factions if choices.get(faction.key) is not False]
@@ -891,6 +945,13 @@ def save_mod_mismatch_warning(save_name: str | None, mod_family: str, profile_na
 
 def memory_dir(profile_name: str, base: Path = DATA_DIR) -> Path:
     return base / "sessions" / _profile_id(profile_name) / "memory"
+
+
+def memory_factions(raw: dict[str, Any], profile_name: str, active: list[str], base: Path = DATA_DIR) -> list[str]:
+    """Factions whose memory the player can view: the ones the AI plays, or played last in this campaign."""
+    if not raw.get("auto_rivals"):
+        return list(raw.get("watched") or [])
+    return list(active) or campaign_slots.load_rivals(memory_dir(profile_name, base).parent)
 
 
 def read_faction_memory(profile_name: str, faction_key: str, base: Path = DATA_DIR) -> dict[str, Any] | None:
