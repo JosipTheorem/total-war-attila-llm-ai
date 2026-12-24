@@ -80,6 +80,7 @@ from .directed_movement import (
     GOAL_ORDERS, current_goals, next_goal_leg, outer_staging_retry, resolve_orders, support_staged, validated_goals,
 )
 
+from ..proc_utils import take_call_info
 from ..usage_limits import is_usage_limit
 
 import app_paths
@@ -2499,6 +2500,17 @@ def _assess_step_and_build_delta(
     return triggers, delta
 
 
+def merge_step_memory(earlier: dict[str, Any] | None, later: dict[str, Any]) -> dict[str, Any]:
+    """Add a later step's memory fields to the earlier ones; its turn note is added, not swapped in."""
+    earlier = earlier or {}
+    merged = {**earlier, **{key: value for key, value in later.items() if value}}
+    first, second = earlier.get("turn_note"), later.get("turn_note")
+    if isinstance(first, str) and isinstance(second, str) and first.strip() and second.strip():
+        first, second = first.strip(), second.strip()
+        merged["turn_note"] = first if second in first else f"{first} Later: {second}"
+    return merged
+
+
 def _court_reply(
     recipient: str,
     sender: str,
@@ -2514,7 +2526,7 @@ def _court_reply(
     court_session: TurnSession | None = None,
     court_lock: threading.Lock | None = None,
     include_leader_profile: bool = True,
-) -> tuple[str | None, float]:
+) -> tuple[str | None, float, dict[str, Any]]:
     t0 = time.monotonic()
     prompt_file, memory_file = profile
     briefing = cached_briefing
@@ -2543,6 +2555,7 @@ def _court_reply(
     )
     conv = [message for message in history if {message["sender"], message["recipient"]} == pair]
     with (court_lock if court_lock is not None else contextlib.nullcontext()):
+        take_call_info()
         reply = plan_court_reply(
             **asdict(ai_settings),
             personality_prompt=pers,
@@ -2553,7 +2566,7 @@ def _court_reply(
             timeout=timeout,
             session=court_session,
         )
-    return reply, round(time.monotonic() - t0, 4)
+    return reply, round(time.monotonic() - t0, 4), take_call_info()
 
 
 def _read_and_recover_moves(
@@ -2870,7 +2883,7 @@ def run_faction_turn(
                 thinking_override=config.STRATEGIC_THINKING,
             )
             try:
-                with timing.measure("strategist_call"):
+                with timing.measure("strategist_call") as strat_span:
                     strat_out = plan_strategic_review(
                         agent=strat_ai.agent,
                         personality_prompt=personality,
@@ -2883,6 +2896,7 @@ def run_faction_turn(
                         state=state,
                         terrain_map=terrain_map,
                     )
+                strat_span.update(strat_out.get("call_info") or {})
                 proposal = bind_strategic_plan(strat_out["plan"], memory, briefing)
                 accept_strategic_plan(
                     memory,
@@ -3010,6 +3024,7 @@ def run_faction_turn(
     combat_history: list[dict[str, Any]] = []
     remaining_triggers: list[str] = []
     session_kind = "fallback"
+    session = None
     planning: list[dict[str, Any]] = []
     court_briefing_cache: dict[str, dict[str, Any]] = {}
     mailbox_messages: list[tuple[str, str]] = []
@@ -3429,7 +3444,7 @@ def run_faction_turn(
                         c_sess = court_sessions.get(recipient) if court_sessions is not None else None
                         c_lock = court_locks.get(recipient) if court_locks is not None else None
                         try:
-                            reply, c_sec = _court_reply(
+                            reply, c_sec, *c_info = _court_reply(
                                 recipient, faction_key, court_profiles[recipient], current_state, court_history,
                                 player_faction_key=player_faction_key, ai_settings=court_settings[recipient],
                                 timeout=timeout,
@@ -3447,6 +3462,7 @@ def run_faction_turn(
                                 "role": "court_reply",
                                 "recipient": recipient,
                                 "initial_map_bytes": None,
+                                **(c_info[0] if c_info else {}),
                             })
                             if reply:
                                 note = diplomatic_chat.send(chat_dir, recipient, faction_key, reply, turn=turn_num, live=True)
@@ -3485,7 +3501,7 @@ def run_faction_turn(
                             for recipient, notes, fut in futs:
                                 result = {"court": recipient, "outgoing": notes}
                                 try:
-                                    reply, c_sec = fut.result()
+                                    reply, c_sec, *c_info = fut.result()
                                 except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
                                     result["status"] = "reply_unavailable"
                                 else:
@@ -3494,6 +3510,7 @@ def run_faction_turn(
                                         "role": "court_reply",
                                         "recipient": recipient,
                                         "initial_map_bytes": None,
+                                        **(c_info[0] if c_info else {}),
                                     })
                                     if reply:
                                         note = diplomatic_chat.send(chat_dir, recipient, faction_key, reply, turn=turn_num, live=True)
@@ -3519,10 +3536,7 @@ def run_faction_turn(
                 first_thought_summary = plan.get("thought_summary")
                 final_memory_update = plan.get("memory_update")
             elif isinstance(plan.get("memory_update"), dict):
-                final_memory_update = {
-                    **(final_memory_update or {}),
-                    **{key: value for key, value in plan["memory_update"].items() if value},
-                }
+                final_memory_update = merge_step_memory(final_memory_update, plan["memory_update"])
             if isinstance(plan.get("diplomacy_policy"), dict):
                 latest_diplomacy_policy = plan["diplomacy_policy"]
 
@@ -4174,6 +4188,7 @@ def run_faction_turn(
         "followup_triggers_at_limit": remaining_triggers,
         "combat_updates": combat_history,
         "session_kind": session_kind,
+        "ai_build": getattr(session, "app_build", None),
         "followup_triggers": followup_triggers,
         "model_error": model_error,
         "state_writer_batches": batches,

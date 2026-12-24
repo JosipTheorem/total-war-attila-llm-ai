@@ -1934,7 +1934,7 @@ class TestMidTurnAndWatchTurns(unittest.TestCase):
             receipt = "Construction results — 1 started, 1 rejected by Attila (affected slots: att_reg_eildon:1)."
             self.assertEqual(out["thought_summary"], f"{receipt} Model plan — Queued industry in slot 1")
             saved_mem = mem.load_memory(mem_path, "mk_fact_scotland")
-            self.assertTrue(saved_mem["recent_history"][-1].endswith(f"{receipt} Unverified planner note — Queued both projects"))
+            self.assertTrue(saved_mem["recent_history"][-1].endswith(f"{receipt} Unverified planner note — Queued industry Later: Queued both projects"))
             self.assertEqual(saved_mem["locked_slots"].get("att_reg_eildon:1"), "mk_bld_weskingdoms_castle_1")
 
     def _run_two_step_build_turn(self, *, live_refresh: bool) -> tuple[dict, list[str]]:

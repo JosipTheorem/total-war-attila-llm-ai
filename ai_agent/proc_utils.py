@@ -10,6 +10,18 @@ from typing import Any, Callable, TypeVar
 
 _T = TypeVar("_T")
 _TRUE_SUBPROCESS_RUN = subprocess.run
+_call_info = threading.local()
+
+
+def note_call(usage: dict[str, int] | None, build: str | None = None) -> None:
+    """Remember what the AI app reported about the call this thread just made."""
+    _call_info.last = {k: v for k, v in (("usage", usage), ("ai_build", build)) if v}
+
+
+def take_call_info() -> dict[str, Any]:
+    """`usage` / `ai_build` of this thread's latest call (empty when not reported), then forget it."""
+    info, _call_info.last = getattr(_call_info, "last", None) or {}, None
+    return info
 
 
 def positive_cache(maxsize: int = 8) -> Callable[[Callable[..., _T]], Callable[..., _T]]:

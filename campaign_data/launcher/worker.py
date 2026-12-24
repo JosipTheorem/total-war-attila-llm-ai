@@ -847,7 +847,7 @@ class SessionWorker:
                 key: report[key] for key in (
                     "turn", "faction_key", "status", "agent", "model", "thinking", "held_seconds",
                     "steps_executed", "speculative_hit", "release_status", "trigger", "timing",
-                    "hold_command_id", "speculative",
+                    "hold_command_id", "speculative", "ai_build", "usage",
                 ) if key in report
             }
             row["recorded_at_unix"] = time.time()
@@ -856,7 +856,7 @@ class SessionWorker:
             if report.get("planning"):
                 row["model_calls"] = [
                     {key: item[key] for key in (
-                        "role", "seconds", "speculative_hit", "speculative_saved_seconds",
+                        "role", "seconds", "speculative_hit", "speculative_saved_seconds", "ai_build", "usage",
                     ) if key in item}
                     for item in report["planning"] if isinstance(item, dict)
                 ]

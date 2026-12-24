@@ -56,7 +56,7 @@ _USAGE_KEYS = ("input_tokens", "cache_read_tokens", "thinking_tokens", "output_t
 last_usage: dict[str, int] | None = None
 
 
-from ai_agent.proc_utils import kill_process_tree, positive_cache, run_with_tree_timeout
+from ai_agent.proc_utils import kill_process_tree, note_call, positive_cache, run_with_tree_timeout
 
 _ORIG_SUBPROCESS_RUN = subprocess.run
 
@@ -132,6 +132,12 @@ def find_agy() -> str:
 def cli_help(executable: str) -> str:
     """Return `agy --help` text (cached on success), or "" when it cannot be read."""
     return _read_cli_output([executable, "--help"]) or ""
+
+
+@positive_cache(maxsize=2)
+def cli_version(executable: str) -> str:
+    """Installed agy version, or "" when it cannot be read."""
+    return (_read_cli_output([executable, "--version"]) or "").strip()[:40]
 
 
 def _supports(help_text: str, flag: str) -> bool:
@@ -262,6 +268,7 @@ def _extract_result_text(payload: dict[str, Any]) -> str:
     if payload.get("is_error") or payload.get("status") not in (None, "SUCCESS", "success", "ok"):
         raise RuntimeError(f"agy error: {payload}")
     last_usage = result_usage(payload)
+    note_call(last_usage)
     structured = payload.get("structured_output")
     if isinstance(structured, (dict, list)) and structured:
         return json.dumps(structured, ensure_ascii=False)
@@ -340,6 +347,7 @@ class AgySession:
         self._closed: bool = False
         self.last_usage: dict[str, int] | None = None
         self.usage_log: list[dict[str, int]] = []
+        self.app_build: str | None = None  # agy reports no exact model, only its own version
 
     @property
     def supports_custom_system_prompt(self) -> bool:
@@ -426,6 +434,9 @@ class AgySession:
                 if hasattr(proc_ref.stdout, "close"):
                     proc_ref.stdout.close()
 
+        def _read_version() -> None:
+            self.app_build = cli_version(executable) or None
+
         def _read_stderr() -> None:
             assert proc_ref.stderr is not None
             try:
@@ -439,6 +450,8 @@ class AgySession:
         self._stderr_thread = threading.Thread(target=_read_stderr, daemon=True)
         self._reader_thread.start()
         self._stderr_thread.start()
+        if self.app_build is None:  # own thread: neither the turn nor the stderr reader waits for it
+            threading.Thread(target=_read_version, daemon=True).start()
 
     def _ask_once(self, prompt: str) -> str:
         self._start()

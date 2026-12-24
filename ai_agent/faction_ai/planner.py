@@ -20,6 +20,7 @@ from ai_agent.ollama_agent import client as ollama_client
 from ai_agent.ollama_agent.client import OllamaSession, send_message as send_ollama_message
 from ai_agent.player2_agent import client as player2_client
 from ai_agent.player2_agent.client import Player2Session, send_message as send_player2_message
+from ai_agent.proc_utils import take_call_info
 
 from . import config
 from .briefing import attitude_tier, format_attitude_tag
@@ -1476,6 +1477,12 @@ class TurnSession:
         """Token usage of the latest native-session reply, when the client reports it."""
         usage = getattr(self._native, "last_usage", None) if self._native is not None else None
         return dict(usage) if isinstance(usage, dict) and usage else None
+
+    @property
+    def app_build(self) -> str | None:
+        """Exact model and app version behind this session, when the client reports them."""
+        build = getattr(self._native, "app_build", None)
+        return build if isinstance(build, str) and build else None
 
     @property
     def is_alive(self) -> bool:
@@ -3145,6 +3152,7 @@ def plan_strategic_review(
         state=state,
         terrain_map=terrain_map,
     )
+    take_call_info()  # drop anything an earlier call in this thread left behind
     if _supports_standalone_system_prompt(agent, sys_prompt):
         faction_key = str((briefing.get("our_faction") or {}).get("key") or "default")
         raw_reply = _invoke_agent_text(
@@ -3174,8 +3182,10 @@ def plan_strategic_review(
             thinking=thinking,
             timeout=timeout,
         )
+    call_info = take_call_info()
     plan = extract_strategic_plan(raw_reply)
     return {
+        "call_info": call_info,
         "prompt": prompt,
         "raw_reply": raw_reply,
         "plan": plan,

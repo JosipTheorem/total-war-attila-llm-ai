@@ -123,7 +123,7 @@ def _fits_exec_instructions_arg(text: str, *, executable: str | None = None) -> 
     return len(subprocess.list2cmdline(["-c", encoded])) <= MAX_WIN_EXEC_CMDLINE_CHARS - 3072
 
 
-from ai_agent.proc_utils import kill_process_tree, positive_cache, run_with_tree_timeout
+from ai_agent.proc_utils import kill_process_tree, note_call, positive_cache, run_with_tree_timeout
 
 
 def _no_window_kwargs() -> dict[str, object]:
@@ -404,6 +404,7 @@ class CodexAppServerSession:
         self._workdir: str | None = None
         self._closed: bool = False
         self.last_usage: dict[str, int] | None = None
+        self.app_build: str | None = None  # "<exact model> <CLI version>"
         self.usage_log: list[dict[str, int]] = []
 
     @property
@@ -571,6 +572,8 @@ class CodexAppServerSession:
             if not isinstance(tid, str) or not tid:
                 raise RuntimeError(f"codex app-server thread/start did not return thread id: {res}")
             self._thread_id = tid
+            version = thread_obj.get("cliVersion") if isinstance(thread_obj, dict) else None
+            self.app_build = f"{res.get('model') or ''} {version or ''}".strip() or None
 
     def ask(self, prompt: str) -> str:
         if not isinstance(prompt, str) or not prompt.strip():
@@ -643,6 +646,7 @@ class CodexAppServerSession:
                 text = agent_texts[-1] if agent_texts else "".join(delta_chunks).strip()
                 if not text:
                     raise RuntimeError("codex app-server returned an empty agentMessage")
+                note_call(self.last_usage, self.app_build)
                 if self.last_usage:
                     last_usage = dict(self.last_usage)
                     self.usage_log.append(dict(self.last_usage))
@@ -712,6 +716,7 @@ class CodexSession:
         self._workdir: str | None = None
         self._catalog: list[str] = []
         self.last_usage: dict[str, int] | None = None
+        self.app_build: str | None = None  # "<exact model> <CLI version>"
         self._use_app_server = (
             subprocess.run is _ORIG_SUBPROCESS_RUN
             and subprocess.Popen is _ORIG_SUBPROCESS_POPEN
@@ -764,6 +769,7 @@ class CodexSession:
                     self._step += 1
                     self.thread_id = self._app.thread_id
                     self.last_usage = dict(self._app.last_usage) if self._app.last_usage else None
+                    self.app_build = self._app.app_build
                     return reply
             except (OSError, RuntimeError, ValueError, TimeoutError):
                 if self._app is not None:
@@ -858,6 +864,7 @@ def send_message(
         raise ValueError("timeout must be positive")
 
     executable = find_codex()
+    note_call(None)  # `codex exec` reports no usage; do not leave an earlier call's numbers behind
     if dry_run:
         return {
             "executable": executable,

@@ -2336,6 +2336,23 @@ def watch_turns(
         emit("ai_available", factions=due, still_paused=list(ai_paused))
         return True
 
+    # Player's turn as last seen by the poll below, and when it was first seen over.
+    player_turn: dict[str, Any] = {"turn": None, "last_seen": None, "over_at": None}
+
+    def _note_player_turn_over() -> None:
+        if player_turn["last_seen"] is not None and player_turn["over_at"] is None:
+            player_turn["over_at"] = time.monotonic()
+
+    def _note_player_turn(turn: Any, poll_step: float) -> None:
+        """Log how long the End Turn took once the player is back in control."""
+        now = time.monotonic()
+        last_seen, over_at = player_turn["last_seen"], player_turn["over_at"]
+        if over_at is not None and isinstance(turn, int) and turn == (player_turn["turn"] or 0) + 1:
+            # Counted from the last poll that still saw the player's turn, so up to margin_s too long.
+            emit_audit("end_turn_finished", turn=player_turn["turn"], seconds=round(now - last_seen, 1),
+                       margin_s=round(over_at - last_seen + poll_step, 1))
+        player_turn.update(turn=turn, last_seen=now, over_at=None)
+
     def _poll_until_hold() -> None:
         nonlocal last_popup_poll, hold_popup, reloaded_turn, vm_reset_detected, vm_reset_turn, vm_reset_live_pending, known_lua_session_id
         nonlocal ai_resume
@@ -2404,6 +2421,10 @@ def watch_turns(
             vm_reset_turn = mid_turn_num if isinstance(mid_turn_num, int) else None
             vm_reset_live_pending = live_pending
             raise InterruptedError(f"lua_vm_reset_turn_{vm_reset_turn}")
+        if snap_mid.get("is_player_turn") is True:
+            _note_player_turn(mid_turn_num, idle_step)
+        elif snap_mid.get("is_player_turn") is False:
+            _note_player_turn_over()
         if not (auto_diplomacy or auto_battle or interactive):
             return
         if snap_mid.get("is_player_turn") is False:
@@ -2804,6 +2825,7 @@ def watch_turns(
                     held_turn_num = after_hold["turn_number"]
                 cleanup_held_faction = faction_key
                 cleanup_held_turn = held_turn_num
+                _note_player_turn_over()
                 emit("turn_held", faction_key=faction_key, turn=held_turn_num, command_id=active_hold_id)
                 audit_turn("turn_held", personality=prompt_file.name, **asdict(ai_settings[faction_key]))
                 check_cancel()
@@ -3788,6 +3810,7 @@ def watch_turns(
                         "followup_triggers_at_limit": turn_res.get("followup_triggers_at_limit") or [],
                         "combat_updates": turn_res.get("combat_updates") or [],
                         "session_kind": turn_res.get("session_kind"),
+                        **({"ai_build": turn_res["ai_build"]} if turn_res.get("ai_build") else {}),
                         "followup_triggers": turn_res.get("followup_triggers") or [],
                         "model_error": turn_res.get("model_error"),
                         "native_cai_treasury": cai_treasury_info,
@@ -3881,6 +3904,7 @@ def watch_turns(
                                 ) -> None:
                                     review_timing = TurnTiming()
                                     review_status = "failed"
+                                    call_info: dict[str, Any] = {}
                                     try:
                                         with review_timing.measure("background_strategist_call"):
                                             sout = plan_strategic_review(
@@ -3895,6 +3919,7 @@ def watch_turns(
                                                 state=state_ctx,
                                                 terrain_map=tmap_ctx,
                                             )
+                                        call_info = sout.get("call_info") or {}
                                         proposal = bind_strategic_plan(sout["plan"], memory, briefing)
                                         review_status = "completed"
                                     except Exception as exc:  # noqa: BLE001
@@ -3903,7 +3928,7 @@ def watch_turns(
                                     finally:
                                         emit(
                                             "background_strategy_timing", faction_key=faction, turn=review_turn,
-                                            status=review_status, trigger=trigger, timing=review_timing.spans, **asdict(ai),
+                                            status=review_status, trigger=trigger, timing=review_timing.spans, **asdict(ai), **call_info,
                                         )
                                     with strat_lock:
                                         if reload_epoch["val"] == epoch:

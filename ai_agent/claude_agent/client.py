@@ -54,10 +54,12 @@ _API_KEY_VARS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
 _QUIET_ENV = {
     "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",  # no autoupdater, telemetry, error reports
     "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
+    # A faction turn re-reads its prompt within ~99 s; the 1 h subscription default costs 2x input to write, 5m 1.25x.
+    "CLAUDE_CODE_PROMPT_CACHE_TTL": "5m",  # needs CLI 2.1.242+
 }
 
 
-from ai_agent.proc_utils import kill_process_tree, positive_cache, run_with_tree_timeout
+from ai_agent.proc_utils import kill_process_tree, note_call, positive_cache, run_with_tree_timeout
 
 _ORIG_SUBPROCESS_RUN = subprocess.run
 
@@ -155,6 +157,10 @@ def result_usage(payload: dict[str, Any]) -> dict[str, int] | None:
         out["cache_read_tokens"] = int(cache_read)
     if isinstance(cache_create, (int, float)):
         out["cache_creation_tokens"] = int(cache_create)
+    by_lifetime = usage.get("cache_creation")
+    five_min = by_lifetime.get("ephemeral_5m_input_tokens") if isinstance(by_lifetime, dict) else None
+    if isinstance(five_min, (int, float)) and five_min:
+        out["cache_5m_tokens"] = int(five_min)  # part of cache_creation_tokens; the rest was written for 1 h
     if isinstance(think_tok, (int, float)):
         out["thinking_tokens"] = int(think_tok)
     if isinstance(out_tok, (int, float)):
@@ -167,6 +173,14 @@ def result_usage(payload: dict[str, Any]) -> dict[str, int] | None:
             + out.get("output_tokens", 0)
         )
     return out or None
+
+
+def result_model(payload: dict[str, Any]) -> str | None:
+    """Exact model ID that wrote the reply (`sonnet` changes meaning between CLI versions)."""
+    models = payload.get("modelUsage")
+    if not isinstance(models, dict) or not models:
+        return None
+    return str(max(models, key=lambda m: (models[m] or {}).get("outputTokens") or 0 if isinstance(models[m], dict) else 0))
 
 
 def build_command(
@@ -229,6 +243,7 @@ def _extract_result_text(payload: dict[str, Any]) -> str:
         detail = payload.get("result") or payload.get("subtype") or payload
         raise RuntimeError(f"claude error: {detail}")
     last_usage = result_usage(payload)
+    note_call(last_usage, result_model(payload))
     val = payload.get("result")
     if isinstance(val, str) and val.strip():
         return val.strip()
@@ -299,6 +314,8 @@ class ClaudeSession:
         self._closed = False
         self.last_usage: dict[str, int] | None = None
         self.usage_log: list[dict[str, int]] = []
+        self.app_build: str | None = None  # "<exact model> <CLI version>"
+        self._cli_version = ""
 
     @property
     def supports_custom_system_prompt(self) -> bool:
@@ -426,8 +443,11 @@ class ClaudeSession:
                 continue
             if isinstance(evt.get("session_id"), str) and evt["session_id"]:
                 self.session_id = evt["session_id"]
+            if isinstance(evt.get("claude_code_version"), str):
+                self._cli_version = evt["claude_code_version"]
             if evt.get("type") == "result":
                 text = _extract_result_text(evt)
+                self.app_build = f"{result_model(evt) or ''} {self._cli_version}".strip() or None
                 self.last_usage = result_usage(evt)
                 if self.last_usage:
                     self.usage_log.append(self.last_usage)

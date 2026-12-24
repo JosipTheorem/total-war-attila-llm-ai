@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import array
 from dataclasses import dataclass
+from functools import lru_cache
 import hashlib
 import heapq
 import math
@@ -107,6 +108,7 @@ class TerrainMap:
     source_path: str = ""
     _tundra_min_y_cached: int | None = None
     _tundra_scanned: bool = False
+    _landmass_labels_cached: array.array | None = None
 
     def tundra_min_y(self) -> int | None:
         """Return lowest map Y coordinate containing CGT_TUNDRA tiles, or None if absent."""
@@ -1331,6 +1333,60 @@ def check_cross_sea_embark(
     return True, best_water
 
 
+@lru_cache(maxsize=2)
+def _landmass_labels(width: int, height: int, tile_bytes: bytes) -> array.array:
+    """Number every connected piece of walkable land (0 = not walkable).
+
+    Takes about half a second on a full map. Keyed by map content, because the map file is
+    loaded again every turn.
+    """
+    tiles = array.array("H")
+    tiles.frombytes(tile_bytes)
+    kinds = sorted(set(tiles))
+    one_of_each = TerrainMap(width=len(kinds), height=1, tiles=array.array("H", kinds))
+    walkable_kinds = {raw for i, raw in enumerate(kinds) if _is_walkable_land(one_of_each, i, 0, frozenset())}
+    walkable = bytearray(raw in walkable_kinds for raw in tiles)
+    size = width * height
+    labels = array.array("I", bytes(array.array("I").itemsize * size))
+    count = 0
+    for first in range(size):
+        if not walkable[first]:
+            continue
+        count += 1
+        walkable[first] = 0  # cleared once labelled
+        labels[first] = count
+        stack = [first]
+        while stack:
+            i = stack.pop()
+            x = i % width
+            # Four neighbours are enough: A* only steps diagonally when both side tiles are walkable.
+            for j in (i - 1 if x else -1, i + 1 if x < width - 1 else -1, i - width, i + width):
+                if 0 <= j < size and walkable[j]:
+                    walkable[j] = 0
+                    labels[j] = count
+                    stack.append(j)
+    return labels
+
+
+def _on_separate_landmasses(tmap: TerrainMap, start: tuple[int, int], goal: tuple[int, int]) -> bool:
+    """True only when no land path can exist between two points, whatever stands in the way."""
+    if max(abs(start[0] - goal[0]), abs(start[1] - goal[1])) <= 2:
+        return False
+    labels = tmap._landmass_labels_cached
+    if labels is None:
+        labels = tmap._landmass_labels_cached = _landmass_labels(
+            tmap.width, tmap.height, array.array("H", tmap.tiles).tobytes()
+        )
+
+    def nearby(point: tuple[int, int]) -> set[int]:
+        # A* may start or end on a tile that is not walkable itself (port, coast), so look around it.
+        x, y = point
+        cells = ((x, y), (x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1))
+        return {labels[b * tmap.width + a] for a, b in cells if 0 <= a < tmap.width and 0 <= b < tmap.height} - {0}
+
+    return not nearby(start) & nearby(goal)
+
+
 def find_land_path(
     tmap: TerrainMap,
     start: tuple[int, int],
@@ -1355,6 +1411,8 @@ def find_land_path(
     allowed = {s_pt, g_pt}
     if _segment_clear(tmap, s_pt, g_pt, blocked, zoc, allowed):
         return [s_pt, g_pt]
+    if _on_separate_landmasses(tmap, s_pt, g_pt):
+        return None
 
     path, hit_limit = _run_land_astar(
         tmap,
