@@ -6,7 +6,7 @@ import math
 from typing import Any
 
 from .executor import sw_write
-from .terrain_map import TerrainMap, nearby_land_move
+from .terrain_map import TerrainMap, nearby_land_move, route_move_waypoints
 
 
 MOVEMENT_ACTIONS = ("move_to", "join_garrison")
@@ -138,22 +138,22 @@ def recovery_order(
         return None
     goal = observed["requested_xy"]
     sent = observed["dispatched_xy"]
-    missed_city = bool(order.get("target_region_key") and observed["status"] == "settlement_not_entered")
-    if missed_city and (not order.get("join_settlement") or start != goal):
-        retry = {**order, "x": goal[0], "y": goal[1]}
-        retry.pop("waypoints", None)
-        retry.pop("requested_xy", None)
-        if order.get("join_settlement"):
-            retry.pop("join_settlement")
-            return retry, "settlement_coordinates"
-        return {**retry, "join_settlement": True}, "join_garrison"
-    if terrain is None or (not missed_city and observed["status"] not in ("blocked", "writer_rejected")):
+    own_key = str((briefing.get("our_faction") or {}).get("key") or "")
+    if order.get("join_settlement") and start != goal:
+        if start != observed["from_xy"]:
+            return None  # on its way: the order is repeated next turn
+        # The game ignored the order: walk towards the city by coordinates instead.
+        path = (route_move_waypoints(terrain, briefing, own_key, start, goal) if terrain else None) or [goal]
+        retry = {**order, "x": path[0][0], "y": path[0][1], "requested_xy": list(goal), "waypoints": [list(p) for p in path]}
+        retry.pop("join_settlement")
+        return retry, "settlement_coordinates"
+    if terrain is None or observed["status"] not in ("blocked", "writer_rejected", "settlement_not_entered"):
         return None
     aim = sent[-1] if sent else goal
     if terrain.is_open_sea(*goal) or terrain.is_open_sea(*aim):
         return None
     alternate = nearby_land_move(
-        terrain, briefing, str((briefing.get("our_faction") or {}).get("key") or ""), start, aim,
+        terrain, briefing, own_key, start, aim,
         avoid=avoid | set(sent),
     )
     if alternate is None:

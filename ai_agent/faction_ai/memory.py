@@ -35,7 +35,6 @@ _CHECKPOINT_KEYS = (
     "_prev_snapshot",
     "_last_strategic_plan_turn",
     "_last_strategic_shock_turn",
-    "_retired_strategy",
     "_retired_turn_plan",
     "_movement_goals",
 )
@@ -67,6 +66,28 @@ def anonymize_order_receipt(message: Any) -> Any:
     return message
 
 
+_ROUTINE_SUCCEEDED_PREFIXES = (
+    "recruit_unit:",
+    "construct_building:",
+    "repair_building:",
+    "instantly_dismantle_building:",
+)
+_HEX_PTR_RE = re.compile(r"\s+\b(?:project|item)=0x[0-9a-fA-F]+\b")
+
+
+def _clean_prompt_succeeded(entries: list[Any]) -> list[str]:
+    """Keep diplomatic/combat confirmations for the prompt; drop routine build/recruit echo lines."""
+    out: list[str] = []
+    for raw in entries:
+        if not isinstance(raw, str):
+            continue
+        cleaned = _HEX_PTR_RE.sub("", anonymize_order_receipt(raw)).strip()
+        if not cleaned or cleaned.startswith(_ROUTINE_SUCCEEDED_PREFIXES):
+            continue
+        out.append(cleaned)
+    return out
+
+
 def _compact_order_results(order_results: list[dict[str, Any]], *, for_prompt: bool = False) -> list[dict[str, Any]]:
     """Compact raw order/ack batches to counts + failures (+ optional internal roster CQIs)."""
     out: list[dict[str, Any]] = []
@@ -78,7 +99,11 @@ def _compact_order_results(order_results: list[dict[str, Any]], *, for_prompt: b
             if for_prompt:
                 item.pop("_roster_cqis", None)
                 if isinstance(item.get("succeeded"), list):
-                    item["succeeded"] = [anonymize_order_receipt(msg) for msg in item["succeeded"]]
+                    cleaned = _clean_prompt_succeeded(item["succeeded"])
+                    if cleaned:
+                        item["succeeded"] = cleaned
+                    else:
+                        item.pop("succeeded", None)
                 if isinstance(item.get("failures"), list):
                     item["failures"] = [
                         {**receipt, "message": anonymize_order_receipt(receipt["message"])}
@@ -122,7 +147,10 @@ def _compact_order_results(order_results: list[dict[str, Any]], *, for_prompt: b
                     succeeded.append(f"{itype}: {msg[:80]}" if msg else itype)
         entry: dict[str, Any] = {"order_counts": counts}
         if succeeded:
-            entry["succeeded"] = succeeded[:12]
+            if for_prompt:
+                succeeded = _clean_prompt_succeeded(succeeded)
+            if succeeded:
+                entry["succeeded"] = succeeded[:12]
         if dispatched:
             entry["dispatched"] = dispatched[:12]
         if failures:
@@ -209,11 +237,38 @@ def _merge_combat_history(
     return merged[-max(1, int(max_entries)):]
 
 
+_OLD_HISTORY_BOILERPLATE_RE = re.compile(
+    r"(?:Recruitment|Construction|Repairs) results — [^.]+\."
+    r"|Validation blocked [^.]+\."
+    r"|Writer reported failure for [^.]+\."
+    r"|Dispatch acknowledgments for [^.]+\.\s*Check game state for outcomes\."
+)
+
+
+def _trim_older_history(entries: list[Any]) -> list[Any]:
+    """Keep the latest turn's history verbatim; strip routine receipt boilerplate from older turns."""
+    if len(entries) <= 1:
+        return list(entries)
+    out: list[Any] = []
+    for item in entries[:-1]:
+        if not isinstance(item, str):
+            out.append(item)
+            continue
+        m = re.match(r"^(Turn \d+:\s*)(.*)$", item)
+        if not m:
+            out.append(item)
+            continue
+        body = " ".join(_OLD_HISTORY_BOILERPLATE_RE.sub(" ", m.group(2)).split())
+        out.append(f"{m.group(1)}{body}" if body else item)
+    out.append(entries[-1])
+    return out
+
+
 def memory_for_prompt(memory: dict[str, Any]) -> dict[str, Any]:
     """Return a clean prompt-facing copy of memory without internal snapshot keys."""
     out: dict[str, Any] = {}
     for k, v in memory.items():
-        if str(k).startswith("_"):
+        if str(k).startswith("_") or k == "locked_slots":
             continue
         if not v and k in (
             "pending_human_deals",
@@ -226,15 +281,14 @@ def memory_for_prompt(memory: dict[str, Any]) -> dict[str, Any]:
             continue
         if k == "last_order_results" and isinstance(v, list):
             out[k] = _compact_order_results(v, for_prompt=True)
+        elif k == "recent_history" and isinstance(v, list):
+            out[k] = _trim_older_history(v)
         elif k == "strategic_plan" and isinstance(v, dict):
             out[k] = {key: value for key, value in v.items() if not key.startswith("_")}
         elif k == "pending_human_deals":
             out["pending_deals"] = v
         else:
             out[k] = v
-    retired = memory.get("_retired_strategy")
-    if not out.get("strategic_plan") and isinstance(retired, dict):
-        out["strategy_review_needed"] = retired.get("reason")
     return out
 
 
@@ -288,6 +342,17 @@ def load_memory(path: Path, faction_key: str) -> dict[str, Any]:
     return mem
 
 
+def note_unplayed_turns(memory: dict[str, Any], turn: int) -> None:
+    """Tell the model about turns since its last one that it did not play (e.g. a used-up AI plan)."""
+    last = _safe_int(memory.get("last_turn"), 0)
+    if last <= 0 or turn - last < 2:
+        return
+    missed = f"turn {turn - 1}" if turn - last == 2 else f"turns {last + 1}-{turn - 1}"
+    history = [*(memory.get("recent_history") or []),
+               f"Turn {turn - 1}: You gave no orders on {missed}. Attila's own AI ran the faction."]
+    memory["recent_history"] = history[-config.MAX_HISTORY:]
+
+
 def sync_memory_for_turn(memory: dict[str, Any], current_turn: int) -> bool:
     """Roll back/trim future-turn AI memory when an earlier save or branch is loaded (#26)."""
     last_turn = _safe_int(memory.get("last_turn"), 0)
@@ -312,7 +377,6 @@ def sync_memory_for_turn(memory: dict[str, Any], current_turn: int) -> bool:
         memory.pop("strategic_plan", None)
         memory.pop("_last_strategic_plan_turn", None)
         memory.pop("_last_strategic_shock_turn", None)
-        memory.pop("_retired_strategy", None)
         memory.pop("_retired_turn_plan", None)
         memory.pop("_movement_goals", None)
         return True
@@ -341,7 +405,7 @@ def sync_memory_for_turn(memory: dict[str, Any], current_turn: int) -> bool:
                 for key in _CHECKPOINT_KEYS:
                     if key in restored:
                         memory[key] = restored[key]
-                    elif key in ("strategic_plan", "current_goal", "plan_notes", "_retired_strategy", "_retired_turn_plan"):
+                    elif key in ("strategic_plan", "current_goal", "plan_notes", "_retired_turn_plan"):
                         memory.pop(key, None)
         else:
             # No prior checkpoint exists before current_turn: clear transient per-turn artifacts from abandoned timeline.
@@ -409,10 +473,9 @@ def sync_memory_for_turn(memory: dict[str, Any], current_turn: int) -> bool:
         memory["_last_strategic_plan_turn"] = 0
     if int(memory.get("_last_strategic_shock_turn") or 0) >= current_turn:
         memory["_last_strategic_shock_turn"] = 0
-    for key in ("_retired_strategy", "_retired_turn_plan"):
-        retired = memory.get(key)
-        if isinstance(retired, dict) and int(retired.get("turn") or 0) >= current_turn:
-            memory.pop(key, None)
+    retired = memory.get("_retired_turn_plan")
+    if isinstance(retired, dict) and int(retired.get("turn") or 0) >= current_turn:
+        memory.pop("_retired_turn_plan", None)
 
     busy = memory.get("_busy_slots")
     if isinstance(busy, dict):
@@ -729,12 +792,60 @@ def reconcile_pending_human_deals(
     return resolved
 
 
+def _last_battle_text(state: dict[str, Any], cqi: Any, since_turn: int) -> str:
+    """How the last battle of an army ended and against whom, from the game's own battle events."""
+    window = state.get("audit_event_window")
+    events = (window.get("events") if isinstance(window, dict) else None) or []
+    for event in reversed(events):
+        battle = event.get("battle")
+        if not isinstance(battle, dict) or int(event.get("turn") or 0) < since_turn:
+            continue
+        for ours, theirs in (("attacker", "defender"), ("defender", "attacker")):
+            if battle.get(f"{ours}_cqi") != cqi:
+                continue
+            enemy = battle.get(f"{theirs}_cqi")
+            factions = state.get("factions") or []
+            against = next((
+                f"{' '.join(filter(None, (c.get('forename'), c.get('surname'))))} ({f.get('name') or f.get('key')})"
+                for f in factions for c in f.get("characters") or [] if c.get("cqi") == enemy
+            ), None)
+            if against is None:  # a dead or garrison commander: the event still names the faction
+                key = next((e["char_faction"] for e in events if e.get("char_cqi") == enemy and e.get("char_faction")), None)
+                against = next((f.get("name") or key for f in factions if key and f.get("key") == key), key or "an unknown army")
+            result = str(battle.get(f"{ours}_battle_result") or "battle").replace("_", " ")
+            return f"; last battle: {result} against {against}"
+    return ""
+
+
+def _lost_army_text(turn: int, army: dict[str, Any], state: dict[str, Any] | None, since_turn: int) -> str:
+    return (
+        f"T{turn}: Lost {army.get('name')}'s {int(army.get('unit_count') or 0)}-unit army near {army.get('region')}"
+        + _last_battle_text(state or {}, army.get("cqi"), since_turn)
+    )
+
+
+def note_armies_lost_since(memory: dict[str, Any], state: dict[str, Any], faction_key: str) -> None:
+    """For a court that answers a letter outside its own turn: armies gone since its last recorded turn."""
+    own = next((f for f in state.get("factions") or [] if f.get("key") == faction_key), None)
+    prev = memory.get("_prev_snapshot")
+    if own is None or not isinstance(prev, dict):
+        return
+    alive = {str(force.get("force_cqi")) for force in own.get("forces") or []}
+    planned = _transfer_or_disband_cqis(memory)
+    memory["milestones"] = list(memory.get("milestones") or []) + [
+        _lost_army_text(int(state.get("turn") or 0), army, state, int(prev.get("turn") or 0))
+        for force_cqi, army in (prev.get("armies") or {}).items()
+        if force_cqi not in alive and army.get("cqi") not in planned and int(army.get("unit_count") or 0) >= 2
+    ]
+
+
 def record_turn_observations(
     memory: dict[str, Any],
     briefing: dict[str, Any],
     *,
     turn: int,
     max_milestones: int | None = None,
+    state: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Compare previous saved snapshot against current briefing to update milestones."""
     max_milestones = config.MAX_MILESTONES if max_milestones is None else max_milestones
@@ -744,7 +855,7 @@ def record_turn_observations(
     updated["pending_human_deals"] = list(updated.get("pending_human_deals") or [])
 
     sync_memory_for_turn(updated, turn)
-    revalidate_strategic_memory(updated, briefing, turn=turn)
+    update_strategic_plan_changes(updated, briefing)
     reconcile_pending_human_deals(updated, briefing, max_milestones=max_milestones)
     reconcile_accepted_offers(updated, briefing)
     our_hr = (briefing.get("our_faction") or {}).get("home_region")
@@ -818,7 +929,7 @@ def record_turn_observations(
             if p_units >= 2:
                 _append_milestone(
                     milestones,
-                    f"T{turn}: Lost {pa.get('name')}'s {p_units}-unit army near {pa.get('region')}",
+                    _lost_army_text(turn, pa, state, prev_turn),
                     max_milestones=max_milestones,
                 )
             continue
@@ -1110,9 +1221,6 @@ def should_run_strategic_review(
         return False, None
     if not execute or eff_interval <= 0 or turn <= 0:
         return False, None
-    if not memory.get("strategic_plan") and memory.get("_retired_strategy"):
-        return True, "plan_invalidated"
-
     last_plan = int(memory.get("_last_strategic_plan_turn") or 0)
     last_shock = int(memory.get("_last_strategic_shock_turn") or 0)
     offset = max(0, int(stagger_offset)) % eff_interval
@@ -1177,60 +1285,62 @@ def bind_strategic_plan(
             if cqis:
                 objective["required_cqis"] = cqis
     bound["objective"] = objective
-    owner = _known_region_owners(briefing).get(objective.get("region_key"))
-    if owner:
-        bound["_expected_owner"] = owner
+    named = [objective.get("region_key"), *(
+        d.get("target_region_key") for d in (plan.get("army_directives") or []) if isinstance(d, dict)
+    )]
+    owners = _known_region_owners(briefing)
+    if region_owners := {region: owners[region] for region in named if region in owners}:
+        bound["_region_owners"] = region_owners
+    bound["_army_forces"] = {
+        str(a["cqi"]): a["force_cqi"] for a in (briefing.get("our_faction") or {}).get("armies") or []
+        if a.get("cqi") is not None and a.get("force_cqi") is not None
+    }
     bound["source_turn"] = int(briefing.get("turn") or 0)
     if isinstance(plan.get("retire_turn_plan"), str) and plan["retire_turn_plan"].strip():
         bound["_reviewed_turn_plan"] = _turn_plan_version(memory)
     return bound
 
 
-def _strategic_plan_problem(plan: dict[str, Any], briefing: dict[str, Any]) -> str | None:
+def _strategic_plan_changes(plan: dict[str, Any], briefing: dict[str, Any]) -> list[str]:
+    """Facts that differ from when the plan was made. The model decides what they mean for the plan."""
     our = briefing.get("our_faction") or {}
     objective = plan.get("objective") if isinstance(plan.get("objective"), dict) else {}
-    region = objective.get("region_key")
-    expected_owner = plan.get("_expected_owner")
-    current_owner = _known_region_owners(briefing).get(region) if region else None
-    if expected_owner and current_owner and expected_owner != current_owner:
-        return f"Ownership of {region} changed from {expected_owner} to {current_owner}."
+    directives = [d for d in (plan.get("army_directives") or []) if isinstance(d, dict)]
+    changes: list[str] = []
+
+    owners = _known_region_owners(briefing)
     own_regions = our.get("regions")
-    if expected_owner and expected_owner == our.get("key") and isinstance(own_regions, list):
-        full_region_list = len(own_regions) == our.get("region_count", len(own_regions)) and not our.get("interior_summary")
-        if full_region_list and region not in {r.get("key") for r in own_regions}:
-            return f"We no longer hold {region}."
+    full_region_list = isinstance(own_regions, list) and not our.get("interior_summary") and (
+        len(own_regions) == our.get("region_count", len(own_regions))
+    )
+    for region, before in (plan.get("_region_owners") or {}).items():
+        now = owners.get(region)
+        if now and now != before:
+            changes.append(f"Ownership of {region} changed from {before} to {now}.")
+        elif not now and before == our.get("key") and full_region_list:
+            changes.append(f"We no longer hold {region}.")
     if "regions" in our:
         wars = set(our.get("at_war_with") or [])
         war_target = objective.get("requires_war_with")
         peace_target = objective.get("requires_peace_with")
         if war_target and war_target not in wars:
-            return f"The plan required war with {war_target}."
+            changes.append(f"We are not at war with {war_target}.")
         if peace_target and peace_target in wars:
-            return f"The plan required peace with {peace_target}."
-
-    armies = our.get("armies")
-    if isinstance(armies, list):
-        live = {a.get("cqi") for a in armies}
-        absent = set(objective.get("required_cqis") or []) - live
-        if absent:
-            ids = ", ".join(str(cqi) for cqi in sorted(absent))
-            return f"Required army commanders are unavailable ({ids})."
-        directives = [d for d in (plan.get("army_directives") or []) if isinstance(d, dict)]
-        if not objective and directives and not any(
-            d.get("cqi") in live and set(d.get("link_with_cqis") or []) <= live for d in directives
-        ):
-            return "The armies needed for the previous assignments are unavailable."
-    targets = {
-        d["target_region_key"] for d in (plan.get("army_directives") or [])
-        if isinstance(d, dict) and d.get("role") in ("attack", "siege", "raid") and d.get("target_region_key")
-    }
-    owned = {r.get("key") for r in (own_regions or [])}
-    if region in targets and region in owned:
-        return f"We already hold {region}."
-    if not objective:
-        if targets and targets <= owned:
-            return "All of the previous offensive targets are already ours."
-    return None
+            changes.append(f"We are at war with {peace_target}.")
+    if isinstance(our.get("armies"), list):
+        planned = {*(objective.get("required_cqis") or []), *(d.get("cqi") for d in directives)} - {None}
+        leaders = {a.get("force_cqi"): a.get("cqi") for a in our["armies"]}
+        forces = plan.get("_army_forces") or {}
+        gone = []
+        for cqi in sorted(planned - set(leaders.values())):
+            force = forces.get(str(cqi))
+            if force is not None and leaders.get(force) is not None:  # an army gets a new cqi with a new general
+                changes.append(f"The army of cqi {cqi} is now led by cqi {leaders[force]}.")
+            elif None not in leaders:  # the short briefing for letters has no force_cqi, so it cannot tell
+                gone.append(cqi)
+        if gone:
+            changes.append(f"Armies that no longer exist: {', '.join(map(str, gone))}.")
+    return changes
 
 
 def _retire_turn_plan(memory: dict[str, Any], turn: int, reason: str) -> None:
@@ -1239,45 +1349,38 @@ def _retire_turn_plan(memory: dict[str, Any], turn: int, reason: str) -> None:
         memory["_retired_turn_plan"] = {"turn": turn, "reason": reason, **previous}
 
 
-def revalidate_strategic_memory(
-    memory: dict[str, Any], briefing: dict[str, Any], *, turn: int,
-) -> str | None:
-    """Retire a contradicted active objective and its previous operational notes."""
+def update_strategic_plan_changes(memory: dict[str, Any], briefing: dict[str, Any]) -> list[str]:
+    """Keep the plan and list next to it what has changed since. Returns the facts that are new since the last call."""
     plan = memory.get("strategic_plan")
     if not isinstance(plan, dict):
-        return None
-    reason = _strategic_plan_problem(plan, briefing)
-    if reason:
-        memory["_retired_strategy"] = {"turn": turn, "reason": reason, "plan": memory.pop("strategic_plan")}
-        _retire_turn_plan(memory, turn, reason)
-    return reason
+        return []
+    known = plan.get("changed_since_plan") or []
+    changes = _strategic_plan_changes(plan, briefing)
+    memory["strategic_plan"] = {k: v for k, v in plan.items() if k != "changed_since_plan"}
+    if changes:
+        memory["strategic_plan"]["changed_since_plan"] = changes
+    return [change for change in changes if change not in known]
 
 
 def accept_strategic_plan(
     memory: dict[str, Any], plan: dict[str, Any], briefing: dict[str, Any], *, turn: int, trigger_reason: str,
-) -> str | None:
-    """Check a proposal against the current briefing before storing it or retiring notes."""
-    reason = _strategic_plan_problem(plan, briefing)
-    if reason:
-        if not memory.get("strategic_plan"):
-            memory["_retired_strategy"] = {"turn": turn, "reason": reason, "plan": plan}
-        return reason
+) -> None:
+    """Store a finished review, with anything that changed while it was being written."""
     record_strategic_plan(memory, plan, turn=turn, trigger_reason=trigger_reason)
+    update_strategic_plan_changes(memory, briefing)
     if plan.get("_reviewed_turn_plan") == _turn_plan_version(memory):
         _retire_turn_plan(memory, turn, _clip_clean(plan.get("retire_turn_plan"), 220))
-    return None
 
 
 def apply_ready_strategic_plan(
     memory: dict[str, Any], proposal: tuple[int, str, dict[str, Any]] | None, briefing: dict[str, Any],
-) -> str | None:
+) -> None:
     if proposal is None:
-        return None
+        return
     ready_turn, trigger, plan = proposal
     turn = int(briefing.get("turn") or 0)
     if turn >= max(ready_turn, int(plan.get("source_turn") or 0), int(memory.get("last_turn") or 0)):
-        return accept_strategic_plan(memory, plan, briefing, turn=turn, trigger_reason=trigger)
-    return None
+        accept_strategic_plan(memory, plan, briefing, turn=turn, trigger_reason=trigger)
 
 
 def record_strategic_plan(
@@ -1296,7 +1399,7 @@ def record_strategic_plan(
         "next_review_turn": int(turn) + max(1, eff_interval or config.STRATEGIC_PLAN_INTERVAL),
         "focus": _clip_clean(plan.get("focus"), 500),
     }
-    for key in ("objective", "_expected_owner", "source_turn"):
+    for key in ("objective", "_region_owners", "_army_forces", "source_turn"):
         if plan.get(key):
             stored[key] = plan[key]
     priorities = [_clip_clean(x, 320) for x in (plan.get("priorities") or []) if str(x).strip()][:5]

@@ -792,16 +792,19 @@ local function dump_state(req_id, opts)
     local active_ifaces = {}
     local inactive_factions = full and arr({}) or nil
 
+    local seen_faction_keys = {}
     local flist = world:faction_list()
     for i = 0, flist:num_items() - 1 do
         local f = flist:item_at(i)
         if not_null(f) then
+            local fname = f:name()
+            seen_faction_keys[fname] = true
             local rlist = f:region_list()
             local mlist = f:military_force_list()
             if rlist:num_items() > 0 or mlist:num_items() > 0 then
                 active_ifaces[#active_ifaces + 1] = f
             elseif full then
-                inactive_factions[#inactive_factions + 1] = f:name()
+                inactive_factions[#inactive_factions + 1] = fname
             end
         end
     end
@@ -870,18 +873,18 @@ local function dump_state(req_id, opts)
             key = key,
             name = loc("factions_screen_name_" .. key),
             cqi = try_m(f, "command_queue_index"),
-            is_human = f:is_human(),
+            is_human = try_m(f, "is_human") or false,
             culture = is_focus and try_m(f, "culture") or nil,
             subculture = is_focus and try_m(f, "subculture") or nil,
             is_horde = is_focus and try_m(f, "is_horde") or nil,
             home_region = home_reg,
             leader_cqi = leader_cqi,
             state_religion = try_m(f, "state_religion"),
-            treasury = f:treasury(),
+            treasury = try_m(f, "treasury") or 0,
             trade_value = try_m(f, "trade_value"),
             tax_level = try_m(f, "tax_level"),
             imperium_level = try_m(f, "imperium_level"),
-            at_war = f:at_war(),
+            at_war = try_m(f, "at_war") or false,
             losing_money = try_m(f, "losing_money"),
             has_food_shortage = try_m(f, "has_food_shortage"),
             trade_route_limit_reached = try_m(f, "trade_route_limit_reached"),
@@ -915,6 +918,54 @@ local function dump_state(req_id, opts)
             fac_rec.cai_stances_nonzero = cai_stances
         end
         factions[#factions + 1] = fac_rec
+    end
+
+    -- Export the special "rebels" pseudo-faction safely (it is omitted from world:faction_list()
+    -- and crashes Attila if queried for diplomacy/attitudes/CAI metadata, so only read its
+    -- regions, characters, and military forces).
+    if not seen_faction_keys["rebels"] then
+        local reb = nil
+        local rm = try_m(world, "region_manager")
+        local all_regs = not_null(rm) and try_m(rm, "region_list") or nil
+        if not_null(all_regs) then
+            for i = 0, all_regs:num_items() - 1 do
+                local r = all_regs:item_at(i)
+                if not_null(r) then
+                    local ow = try_m(r, "owning_faction")
+                    if not_null(ow) and try_m(ow, "name") == "rebels" then
+                        reb = ow
+                        break
+                    end
+                end
+            end
+        end
+        if not_null(reb) then
+            local reb_regs = arr({})
+            local rlist = try_m(reb, "region_list")
+            if not_null(rlist) then
+                for j = 0, rlist:num_items() - 1 do
+                    local rr = rlist:item_at(j)
+                    if not_null(rr) then reb_regs[#reb_regs + 1] = rr:name() end
+                end
+            end
+            local reb_chars = collect_characters(reb, false, false)
+            local reb_forces = collect_forces(reb, seen_units, seen_buildings, false)
+            if #reb_regs > 0 or #reb_forces > 0 or #reb_chars > 0 then
+                factions[#factions + 1] = {
+                    key = "rebels",
+                    name = loc("factions_screen_name_rebels") or "Rebels",
+                    cqi = try_m(reb, "command_queue_index"),
+                    is_human = false,
+                    treasury = 0,
+                    at_war = true,
+                    at_war_with = arr({}),
+                    allied_with = arr({}),
+                    regions = reb_regs,
+                    characters = reb_chars,
+                    forces = reb_forces,
+                }
+            end
+        end
     end
 
     local regions = collect_regions(world, seen_buildings, full)

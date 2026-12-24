@@ -34,6 +34,9 @@ The native helper runs in ATTILA and checks the engine version before enabling h
 - Keep **Auto-answer simple offers** and **Plan strategy during my turn** **ON** in Settings.
 - **Pre-plan while others play** shortens waits but usually costs extra tokens (the draft rarely matches the final turn), so it is off by default.
 
+### What happens when my AI plan reaches its usage limit?
+Attila's own AI plays those factions until the limit resets. The launcher shows until when, and the LLM then takes over again by itself. In the one turn where the limit is reached, the faction may stand still.
+
 ### The `F9` overlay won't appear on top of Attila
 Exclusive fullscreen hides desktop overlays:
 1. Click **Borderless Attila** in the **Diplomacy Chat** tab (**Borderless Attila (for overlay)** in Settings is on by default).

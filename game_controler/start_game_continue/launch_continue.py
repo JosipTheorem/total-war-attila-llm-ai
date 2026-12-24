@@ -449,7 +449,6 @@ def read_campaign_state(
                 st = state_path.stat()
                 sig = (st.st_mtime_ns, st.st_size)
                 if sig != last_sig:
-                    last_sig = sig
                     with state_path.open("rb") as fh:
                         head = fh.read(512).decode("utf-8", errors="ignore")
                     matched = any(m in head for m in markers)
@@ -461,6 +460,7 @@ def read_campaign_state(
                         if raw is None:
                             raw = state_path.read_text(encoding="utf-8")
                         return json.loads(raw)
+                    last_sig = sig  # only after a successful read: Windows can lock the file for a moment
             except (OSError, json.JSONDecodeError):
                 pass
         time.sleep(poll_interval_s)

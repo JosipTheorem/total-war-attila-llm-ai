@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 import json
 import os
 from pathlib import Path
@@ -616,6 +617,31 @@ class WebLauncherControllerTests(unittest.TestCase):
             for thread in [t for t in web_app.threading.enumerate() if t.name == "simple-scan"]:
                 thread.join(2)
             action.assert_called_once_with("scan")
+
+    def test_a_used_up_ai_plan_is_explained_until_the_ai_is_back(self) -> None:
+        ctrl = self.ctrl
+        ctrl.phase = "watching"
+        until = datetime.now().replace(hour=23, minute=59)
+        ctrl.handle_event({"event": "ai_unavailable", "agent": "claude", "limit": True, "factions": ["f1"],
+                           "until": until.isoformat(timespec="minutes"), "reason": "limit"})
+        state = ctrl.get_state()
+        self.assertIn("Claude has reached its usage limit. Attila's own AI plays", state["ai_pause"])
+        self.assertIn("until 23:59", state["ai_pause"])
+        self.assertFalse(ctrl.session_error)
+        ctrl.handle_event({"event": "ai_available", "factions": ["f1"], "still_paused": []})
+        self.assertEqual(ctrl.get_state()["ai_pause"], "")
+
+        # Two AI apps paused at once: when one returns, the banner keeps only the one still paused.
+        ctrl.handle_event({"event": "ai_unavailable", "agent": "claude", "limit": True, "factions": ["f1"],
+                           "until": until.isoformat(timespec="minutes"), "reason": "limit"})
+        ctrl.handle_event({"event": "ai_unavailable", "agent": "codex", "limit": True, "factions": ["f2"],
+                           "until": until.replace(hour=22, minute=30).isoformat(timespec="minutes"), "reason": "limit"})
+        ctrl.handle_event({"event": "ai_available", "factions": ["f2"], "still_paused": ["f1"]})
+        remaining = ctrl.get_state()["ai_pause"]
+        self.assertIn("Claude", remaining)
+        self.assertNotIn("ChatGPT", remaining)
+        ctrl.handle_event({"event": "ai_available", "factions": ["f1"], "still_paused": []})
+        self.assertEqual(ctrl.get_state()["ai_pause"], "")
 
     def test_close_guard_dirty_and_clean(self) -> None:
         self.assertEqual(self.ctrl.close_guard()["action"], "close")

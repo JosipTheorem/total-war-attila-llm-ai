@@ -23,6 +23,7 @@ import sys
 import threading
 import time
 from dataclasses import asdict
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable
 
@@ -42,6 +43,7 @@ from . import config, diplomatic_chat  # noqa: E402
 from . import run_turn as _rt_mod  # noqa: E402
 from .briefing import build_briefing, proposer_diplomatic_standing
 from .split_turn import matches_held_turn
+from ..usage_limits import is_usage_limit, limited_model, reset_time  # noqa: E402
 from .telemetry import TurnTiming
 from .faction_lore import get_faction_description, inject_faction_lore  # noqa: E402
 from .memory import (  # noqa: E402
@@ -64,6 +66,8 @@ from .planner import (  # noqa: E402
 from .run_turn import (  # noqa: E402
     DEFAULT_PROMPT_FILE,
     DEFAULT_STATE_FILE,
+    ModelUnavailableError,
+    StateReadTimeout,
     _resolve_ai_override,
     default_memory_path,
     refresh_live_state,
@@ -1334,6 +1338,12 @@ def _wait_for_interactive_popup_clear(
     return True, cur_snap, None
 
 
+PREP_RESULT_GRACE_S = 2.0
+# How long Attila keeps a faction when its AI app failed twice, or is out of usage without saying until when.
+AI_FAILURE_PAUSE = timedelta(minutes=5)
+AI_UNKNOWN_LIMIT_PAUSE = timedelta(minutes=30)
+
+
 def wait_for_faction_about_to_end_turn(
     faction_key: str,
     *,
@@ -1456,9 +1466,20 @@ def wait_for_faction_about_to_end_turn(
         ):
             out_ready = {"status": "ready", "snapshot": snap}
             if prep_command_id:
+                # Attila answers this probe before it runs the prep command of the same turn event, so the
+                # prep result (exact build options, busy slots, incoming offers) can be a moment behind.
                 prep_res = read_command_result(prep_command_id, result_path)
+                for _ in range(round(PREP_RESULT_GRACE_S / 0.04)):
+                    if prep_res is not None:
+                        break
+                    if check_cancel is not None:
+                        check_cancel()
+                    sleep_fn(0.04)
+                    prep_res = read_command_result(prep_command_id, result_path)
                 if prep_res is not None and isinstance(prep_res.get("prepared"), dict):
                     out_ready["prepared"] = prep_res["prepared"]
+                else:
+                    _log(f"WARNING: no turn preparation from Attila for {faction_key}; build options are estimated.")
             return out_ready
 
         if snap.get("is_player_turn") is True:
@@ -1686,6 +1707,7 @@ def watch_turns(
     poll_interval_s: float = 0.25,
     post_execute_wait_s: float = 2.0,
     continue_on_error: bool = False,
+    native_ai_fallback: bool = False,
     lock_native_diplomacy: bool = True,
     auto_diplomacy: str | None = None,
     auto_battle: str | None = None,
@@ -1725,7 +1747,11 @@ def watch_turns(
     include_faction_lore: bool = config.INCLUDE_FACTION_LORE,
     game_root: Path | None = None,
 ) -> dict[str, Any]:
-    """Intercept and play AI turns. A custom hold waiter may compose the supplied tick_fn."""
+    """Intercept and play AI turns. A custom hold waiter may compose the supplied tick_fn.
+
+    `native_ai_fallback`: when an AI app is unavailable, leave its factions to Attila's own AI (no hold, so
+    their armies move) until it works again, instead of stopping or freezing them every turn.
+    """
     if turn_planning not in config.TURN_PLANNING_MODES:
         raise ValueError(f"Unknown turn planning mode: {turn_planning!r}")
     def emit(event: str, **fields: Any) -> None:
@@ -1829,6 +1855,8 @@ def watch_turns(
     next_min_turn: int | None = snap_init.get("turn_number") if isinstance(snap_init.get("turn_number"), int) else None
     min_turns = dict.fromkeys(profiles, next_min_turn)
     pending: dict[str, str] = {}
+    ai_paused: dict[str, datetime] = {}  # factions Attila plays until this local time
+    ai_resume = False
     roster = ", ".join(f"{key}={ai.agent}/{ai.model or 'default'}" for key, ai in ai_settings.items())
     _log(
         f"Connected to Attila (turn={next_min_turn}, is_player_turn={snap_init.get('is_player_turn')}, "
@@ -1895,7 +1923,7 @@ def watch_turns(
         return "main_attila"
 
     def _can_prewarm_faction(fkey: str, *, early: bool = False) -> bool:
-        if run_turn_fn is not run_faction_turn:
+        if run_turn_fn is not run_faction_turn or fkey in ai_paused:
             return False
         fai = ai_settings.get(fkey)
         if fai is None or fai.agent not in config.AGENTS:
@@ -2247,8 +2275,73 @@ def watch_turns(
                     _log(f"WARNING: failed to re-arm peer hold for {pk} after mid-turn Lua VM reset: {peer_exc}")
         return True
 
+    def _pause_ai(failed_faction: str, turn: int | None, error: str) -> None:
+        """Leave the factions of an unavailable AI app to Attila. Call while this turn is still held."""
+        now, limit = datetime.now(), is_usage_limit(error)
+        until = now + AI_FAILURE_PAUSE
+        affected = [failed_faction]
+        if limit:
+            until = max((reset_time(error, now) or now + AI_UNKNOWN_LIMIT_PAUSE) + timedelta(minutes=1), until)
+            family, failed_ai = limited_model(error), ai_settings[failed_faction]
+            affected = [
+                key for key, ai in ai_settings.items()
+                if key == failed_faction or (ai.agent == failed_ai.agent and (family is None or family in str(ai.model)))
+            ]
+        # Peers are already armed for their next turn. Without this their armies would be frozen too.
+        armed = {key: [cid for cid in (pending.get(key), prep_pending.get(key)) if cid] for key in affected}
+        stale = [cid for ids in armed.values() for cid in ids]
+        if stale and getattr(arm_fn, "__wrapped__", arm_fn) is arm_faction_hold:
+            try:
+                clear = sw_write.build_command(
+                    [{"type": "clear_pending", "target_command_id": cid} for cid in stale], turn_phase="immediate",
+                )
+                sw_write.write_command(clear, command_path)
+                cleared = sw_write.wait_for_result(clear["command_id"], result_path, timeout_s=10.0).get("status") == "executed"
+            except (OSError, RuntimeError) as exc:
+                _log(f"WARNING: could not cancel armed holds of {affected}: {exc}")
+                cleared = False
+            # A hold that is still armed, or that fired before it was cleared, must stay watched: it stops the game.
+            affected = [
+                key for key in affected
+                if (cleared or not armed[key]) and not (pending.get(key) and read_command_result(pending[key], result_path))
+            ]
+        for key in affected:
+            for ids, owned in ((pending, owned_holds), (prep_pending, None)):
+                cid = ids.pop(key, None)
+                if cid and owned is not None:
+                    owned.pop(cid, None)
+                owned_pending.discard(cid)
+            ai_paused[key] = until
+        if affected:
+            _log(f"{ai_settings[failed_faction].agent} is unavailable; Attila plays {affected} until {until:%d %b %H:%M}: {error}")
+            emit("ai_unavailable", faction_key=failed_faction, turn=turn, factions=affected, limit=limit,
+                 agent=ai_settings[failed_faction].agent, until=until.isoformat(timespec="minutes"), reason=error)
+
+    def _resume_ai() -> bool:
+        """Take back factions whose pause is over. False while their time has not come or the game is busy."""
+        due = [key for key, until in ai_paused.items() if until <= datetime.now()]
+        if not due or (probe_fn is None and sw_write.is_command_pending_on_disk(command_path)):
+            return False
+        try:
+            snap, _ = _probe(probe_fn, command_path, result_path, timeout_s=5.0)
+        except TimeoutError:
+            return False
+        if not isinstance(snap.get("turn_number"), int):
+            return False
+        for key in due:
+            del ai_paused[key]
+            # During the AI turns this one may already have moved: start with its next full turn.
+            min_turns[key] = snap["turn_number"] + (0 if snap.get("is_player_turn") is True else 1)
+        _log(f"Trying the AI again for {due}.")
+        emit("ai_available", factions=due, still_paused=list(ai_paused))
+        return True
+
     def _poll_until_hold() -> None:
         nonlocal last_popup_poll, hold_popup, reloaded_turn, vm_reset_detected, vm_reset_turn, vm_reset_live_pending, known_lua_session_id
+        nonlocal ai_resume
+        if ai_paused and _resume_ai():
+            ai_resume = True
+            raise InterruptedError("ai_available_again")
         _poll_rpc_offer()
         now = time.monotonic()
         disk_sid = _read_lua_session_file()
@@ -2549,14 +2642,15 @@ def watch_turns(
             try:
                 for key in profiles:
                     check_cancel()
-                    if key in pending:
+                    if key in pending or key in ai_paused:
                         continue
                     arm_options: dict[str, Any] = {}
                     if controlled and arm_fn is arm_faction_hold:
                         arm_options["before_write"] = lambda hold, prep: register_hold(key, hold, prep)
                     if use_bundle_pipeline:
                         peer_list = (
-                            [p for p in focus_factions_list if p != key and min_turns.get(p) == min_turns.get(key)]
+                            [p for p in focus_factions_list
+                             if p != key and p not in ai_paused and min_turns.get(p) == min_turns.get(key)]
                             if spec_pool is not None
                             else []
                         )
@@ -2597,7 +2691,15 @@ def watch_turns(
                 }
                 try:
                     waiting_hold_ids.clear()
-                    if multi:
+                    while not pending:  # Attila plays all of them for now; the tick ends this wait
+                        check_cancel()
+                        if check_running and not is_running_fn():
+                            break
+                        _poll_until_hold()
+                        sleep_fn(0.5)
+                    if not pending:
+                        hold_wait = {"status": "game_exited", "reason": "Attila.exe is no longer running"}
+                    elif multi:
                         waiting_hold_ids.update(pending.values())
                         hold_wait = wait_any_hold_fn(pending, tick_fn=_poll_until_hold, **hold_kw)
                         if hold_wait.get("faction_key") in pending:
@@ -2614,6 +2716,12 @@ def watch_turns(
                     raise
                 except InterruptedError:
                     waiting_hold_ids.clear()
+                    if ai_resume:
+                        ai_resume = False
+                        if armed_cmd_id is not None:
+                            pending[primary_faction] = armed_cmd_id
+                            armed_cmd_id = None
+                        continue
                     if vm_reset_detected:
                         if armed_cmd_id is not None and primary_faction not in pending:
                             pending[primary_faction] = armed_cmd_id
@@ -2855,6 +2963,7 @@ def watch_turns(
                         p for p in profiles
                         if p != faction_key
                         and p not in spec_futures
+                        and p not in ai_paused
                         and min_turns.get(p) == held_turn_num
                         and p in prepared_data["peers"]
                     ]
@@ -3063,6 +3172,7 @@ def watch_turns(
                                 live_state, live_briefing, live_probe_ok = _rt_mod._load_and_probe_briefing(
                                     state_file,
                                     faction_key,
+                                    courts=profiles if chat_dir is not None else (),
                                     player_faction_key=player_faction_key,
                                     incoming_offers=incoming_offers or None,
                                     refresh_state=True,
@@ -3082,7 +3192,9 @@ def watch_turns(
                                     )
                                 live_tnum = int(live_briefing.get("turn") or 0)
                                 _rt_mod.sync_memory_for_turn(live_mem, live_tnum)
-                                live_mem_obs = _rt_mod.record_turn_observations(live_mem, live_briefing, turn=live_tnum)
+                                live_mem_obs = _rt_mod.record_turn_observations(
+                                    live_mem, live_briefing, turn=live_tnum, state=live_state,
+                                )
                                 apply_ready_strategic_plan(live_mem_obs, ready_plan, live_briefing)
                                 fp_briefing, _live_inbox, live_inbox_sig = _rt_mod.attach_chat_context(
                                     live_briefing,
@@ -3393,6 +3505,10 @@ def watch_turns(
                 finally:
                     with rpc_lock:
                         current_turn_faction = None
+                if turn_res.get("model_error"):
+                    emit_audit("model_unavailable", faction_key=faction_key, turn=held_turn_num, error=turn_res["model_error"])
+                    if native_ai_fallback:
+                        _pause_ai(faction_key, held_turn_num, str(turn_res["model_error"]))
                 if isinstance(turn_res.get("diplomacy_policy"), dict):
                     with rpc_lock:
                         diplomacy_policies[faction_key] = turn_res["diplomacy_policy"]
@@ -3514,6 +3630,7 @@ def watch_turns(
                     use_bundle_pipeline
                     and not popup_after
                     and not interactive_exited
+                    and faction_key not in ai_paused
                     and isinstance(next_min_turn, int)
                     and (target_turns is None or len(handled_turns) + 1 < target_turns)
                 )
@@ -3541,7 +3658,7 @@ def watch_turns(
                             skip_before=True,
                         )
                         next_peer_list = (
-                            [p for p in focus_factions_list if p != faction_key]
+                            [p for p in focus_factions_list if p != faction_key and p not in ai_paused]
                             if spec_pool is not None
                             else []
                         )
@@ -3672,6 +3789,7 @@ def watch_turns(
                         "combat_updates": turn_res.get("combat_updates") or [],
                         "session_kind": turn_res.get("session_kind"),
                         "followup_triggers": turn_res.get("followup_triggers") or [],
+                        "model_error": turn_res.get("model_error"),
                         "native_cai_treasury": cai_treasury_info,
                         "muster_guard_audit": (prepared_data or {}).get("muster_guard_audit"),
                         "state_writer_acks": turn_res.get("state_writer_acks"),
@@ -3709,6 +3827,7 @@ def watch_turns(
                     and not (pause_event is not None and pause_event.is_set())
                     and not popup_after
                     and not interactive_exited
+                    and not turn_res.get("model_error")
                 ):
                     upd_mem = turn_res.get("updated_memory")
                     done_turn = turn_res.get("turn")
@@ -3822,12 +3941,18 @@ def watch_turns(
 
             except Exception as exc:  # noqa: BLE001
                 _log(f"Error handling {faction_key} turn {held_turn_num}: {exc}")
-                emit("error", faction_key=faction_key, turn=held_turn_num, error=str(exc))
+                skip_turn = native_ai_fallback and hold_active and isinstance(exc, (ModelUnavailableError, StateReadTimeout))
+                if not skip_turn:
+                    emit("error", faction_key=faction_key, turn=held_turn_num, error=str(exc))
+                elif isinstance(exc, StateReadTimeout):
+                    emit("turn_skipped", faction_key=faction_key, turn=held_turn_num, reason=str(exc))
                 if timing is not None:
                     audit_turn("turn_error", error=str(exc))
                 native_bridge_failed = isinstance(exc, sw_write.NativeBridgeError)
+                if skip_turn and isinstance(exc, ModelUnavailableError):
+                    _pause_ai(faction_key, held_turn_num, str(exc))
                 if (
-                    continue_on_error and not native_bridge_failed
+                    (continue_on_error or skip_turn) and not native_bridge_failed
                     and (not multi or armed_cmd_id is not None or hold_active)
                     and (not check_running or is_running_fn())
                 ):
@@ -3902,6 +4027,11 @@ def watch_turns(
                         is_running_fn=is_running_fn,
                     )
                     note_release(release_result, faction_key=faction_key, turn=held_turn_num)
+                    if _release_confirmed(release_result):
+                        cleanup_held_faction = cleanup_held_turn = None
+                        owned_holds.pop(str(active_hold_id), None)
+                    elif controlled:
+                        raise RuntimeError(f"Could not confirm release of {faction_key}: {release_result}")
                     if len(clear_ids_extra) > (1 if armed_cmd_id is not None else 0):
                         try:
                             c_extra = sw_write.build_command(
@@ -4102,6 +4232,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--poll-interval", type=float, default=0.5, help="Seconds between turn-trigger polls.")
     parser.add_argument("--post-execute-wait", type=float, default=2.0, help="Seconds to let async army/diplomacy orders settle before releasing.")
     parser.add_argument("--continue-on-error", action="store_true", help="Release turn cleanly and keep watching if an AI turn fails.")
+    parser.add_argument("--native-ai-fallback", action="store_true", help="While an AI app is unavailable (e.g. usage limit), let Attila's own AI play its factions.")
     parser.add_argument("--allow-native-diplomacy", action="store_true", help="Do not lock native CAI diplomacy via force_diplomacy.")
     parser.add_argument(
         "--auto-diplomacy",
@@ -4156,6 +4287,7 @@ def main(argv: list[str] | None = None) -> int:
             poll_interval_s=args.poll_interval,
             post_execute_wait_s=args.post_execute_wait,
             continue_on_error=args.continue_on_error,
+            native_ai_fallback=args.native_ai_fallback,
             lock_native_diplomacy=not args.allow_native_diplomacy,
             auto_diplomacy=args.auto_diplomacy,
             auto_battle=args.auto_battle,

@@ -1,12 +1,11 @@
-"""Unit tests for long-range land attack_settlement A* auto-staging in executor.py."""
+"""A land attack on a distant city is sent to the game as an attack, not as a walk to coordinates."""
 
 from __future__ import annotations
 
 import array
-import math
 import unittest
 
-from ai_agent.faction_ai import config, executor
+from ai_agent.faction_ai import executor
 from ai_agent.faction_ai import terrain_map as tm
 
 
@@ -63,50 +62,16 @@ def _make_briefing(army_xy: tuple[int, int], target_xy: tuple[int, int], *, is_b
     }
 
 
-class TestLongRangeAttackStaging(unittest.TestCase):
-    def test_long_range_land_attack_routes_as_astar_move_to_staging_ring(self) -> None:
-        tmap = _open_land_map(80, 40)
-        briefing = _make_briefing((5, 20), (65, 20))  # 60 tiles away
+class TestLongRangeAttack(unittest.TestCase):
+    def test_a_city_attack_is_the_game_order_from_any_distance(self) -> None:
         orders = [{"type": "attack_settlement", "cqi": 683, "target_region_key": "rom_reg_anorien_cair_andros"}]
-        valid, rejected = executor.validate_orders(orders, briefing, terrain_map=tmap)
-        self.assertEqual(rejected, [])
-        self.assertEqual(len(valid), 1)
-        self.assertEqual(valid[0]["type"], "move_army")
-        self.assertEqual(valid[0]["routed_from_attack_settlement"], "rom_reg_anorien_cair_andros")
-        self.assertTrue(valid[0]["waypoints"])
-        low, high = config.HOSTILE_SETTLEMENT_STAGING_RING
-        dist_to_city = math.hypot(valid[0]["x"] - 65, valid[0]["y"] - 20)
-        self.assertGreaterEqual(dist_to_city, low - 0.01)
-        self.assertLessEqual(dist_to_city, high + 0.01)
-
-    def test_short_range_land_attack_stays_attack_settlement(self) -> None:
-        tmap = _open_land_map(80, 40)
-        briefing = _make_briefing((45, 20), (65, 20))  # 20 tiles away (< 30)
-        orders = [{"type": "attack_settlement", "cqi": 683, "target_region_key": "rom_reg_anorien_cair_andros"}]
-        valid, rejected = executor.validate_orders(orders, briefing, terrain_map=tmap)
-        self.assertEqual(rejected, [])
-        self.assertEqual(len(valid), 1)
-        self.assertEqual(valid[0]["type"], "attack_settlement")
-
-    def test_missing_terrain_map_falls_back_to_raw_attack_settlement(self) -> None:
-        briefing = _make_briefing((5, 20), (65, 20))
-        orders = [{"type": "attack_settlement", "cqi": 683, "target_region_key": "rom_reg_anorien_cair_andros"}]
-        valid, rejected = executor.validate_orders(orders, briefing, terrain_map=None)
-        self.assertEqual(rejected, [])
-        self.assertEqual(len(valid), 1)
-        self.assertEqual(valid[0]["type"], "attack_settlement")
-
-    def test_blocked_land_path_falls_back_to_raw_attack_settlement(self) -> None:
-        tmap = _open_land_map(80, 40)
-        wall = tm.build_raw_tile(cgt=tm.CGT_MOUNTAIN, land_passable=False)
-        for y in range(40):
-            tmap.tiles[y * 80 + 35] = wall
-        briefing = _make_briefing((5, 20), (65, 20))
-        orders = [{"type": "attack_settlement", "cqi": 683, "target_region_key": "rom_reg_anorien_cair_andros"}]
-        valid, rejected = executor.validate_orders(orders, briefing, terrain_map=tmap)
-        self.assertEqual(rejected, [])
-        self.assertEqual(len(valid), 1)
-        self.assertEqual(valid[0]["type"], "attack_settlement")
+        for x, terrain in ((45, _open_land_map()), (5, _open_land_map()), (5, None)):
+            with self.subTest(x=x, terrain=terrain is not None):
+                valid, rejected = executor.validate_orders(orders, _make_briefing((x, 20), (65, 20)), terrain_map=terrain)
+                self.assertEqual((rejected, [o["type"] for o in valid]), ([], ["attack_settlement"]))
+                actions = executor.build_state_writer_batches(valid, "rom_fact_gondor", mid_turn=True)[0]["actions"]
+                self.assertEqual(actions[0]["type"], "attack")
+                self.assertEqual(actions[0]["target_region_key"], "rom_reg_anorien_cair_andros")
 
 
 if __name__ == "__main__":

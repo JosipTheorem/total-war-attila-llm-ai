@@ -8,6 +8,7 @@ inside a native Windows Edge WebView2 window.
 from __future__ import annotations
 
 import ctypes
+from datetime import datetime
 import json
 import os
 from pathlib import Path
@@ -288,6 +289,8 @@ class WebLauncherController(simple_mode.SimpleModeMixin):
         self.turn_faction: str | None = None
         self.thinking_faction: str | None = None
         self.popup_waiting = False
+        self.ai_pause = ""  # shown while Attila plays for an AI app that is unavailable
+        self._ai_pauses: dict[str, str] = {}
         self.session_error = False
         self.show_technical = False
         self.feed_events: list[dict[str, Any]] = []
@@ -1868,6 +1871,21 @@ class WebLauncherController(simple_mode.SimpleModeMixin):
         self.pending_message = None
         self.chat_poll_index = 0
 
+    def _turn_skipped_text_unlocked(self, record: dict[str, Any]) -> str:
+        name = self._faction_name(str(record.get("faction_key") or ""))
+        return f"Attila did not answer in time, so {name} gave no orders this turn. It plays again next turn."
+
+    def _ai_pause_text_unlocked(self, record: dict[str, Any]) -> str:
+        app_name = simple_mode.AI_NAMES.get(str(record.get("agent")), (str(record.get("agent")),))[0]
+        try:
+            until = datetime.fromisoformat(str(record.get("until")))
+        except ValueError:
+            until = datetime.now()
+        when = f"{until:%H:%M}" if until.date() == datetime.now().date() else f"{until:%d %b, %H:%M}"
+        names = ", ".join(self._faction_name(key) for key in record.get("factions") or [])
+        why = "has reached its usage limit" if record.get("limit") else "is not answering"
+        return f"{app_name} {why}. Attila's own AI plays {names} until {when}. Then the AI takes over again by itself."
+
     def _feed_copy_unlocked(self, record: dict[str, Any]) -> tuple[str, str]:
         event = record["event"]
         turn, key = record.get("turn"), record.get("faction_key")
@@ -1939,6 +1957,12 @@ class WebLauncherController(simple_mode.SimpleModeMixin):
                 "paused": ("LLM AI paused", "Resume when you want LLM AI to take turns again."),
                 "recovery": ("Controls need recovery", "Use Recover Controls to release game controls."),
             }.get(phase, ("", ""))
+        if event == "ai_unavailable":
+            return "Attila plays for now", self._ai_pause_text_unlocked(record)
+        if event == "turn_skipped":
+            return "Turn skipped", self._turn_skipped_text_unlocked(record)
+        if event == "ai_available":
+            return "AI is back", ", ".join(self._faction_name(k) for k in record.get("factions") or [])
         if event == "error":
             err_text = str(record.get("error") or "Unknown error").strip()
             return title or "LLM AI needs attention", err_text[:500]
@@ -1976,6 +2000,8 @@ class WebLauncherController(simple_mode.SimpleModeMixin):
         self.phase = record.get("phase", "idle")
         self._pending_control = None
         if self.phase != "watching":
+            self._ai_pauses.clear()
+            self.ai_pause = ""
             self.turn_faction = None
             self.thinking_faction = None
             self.popup_waiting = False
@@ -2180,6 +2206,21 @@ class WebLauncherController(simple_mode.SimpleModeMixin):
                 else:
                     self._set_status_unlocked(f"LLM AI issue: {err_msg[:140]}", tone="error")
                     self.session_error = self.phase in ("starting", "watching", "pausing", "paused", "recovery")
+            elif event == "ai_unavailable":
+                text = self._ai_pause_text_unlocked(record)
+                for fkey in record.get("factions") or [""]:
+                    self._ai_pauses[str(fkey)] = text
+                self.ai_pause = " ".join(dict.fromkeys(self._ai_pauses.values()))
+                self._set_status_unlocked(text, tone="warn")
+            elif event == "turn_skipped":
+                self._set_status_unlocked(self._turn_skipped_text_unlocked(record), tone="warn")
+            elif event == "ai_available":
+                for fkey in record.get("factions") or []:
+                    self._ai_pauses.pop(str(fkey), None)
+                if not record.get("still_paused"):
+                    self._ai_pauses.clear()
+                self.ai_pause = " ".join(dict.fromkeys(self._ai_pauses.values()))
+                self._set_status_unlocked("The AI plays again from its next turn.")
             elif event == "recovered":
                 self.session_error = False
                 self._set_status_unlocked("Game controls restored.")
@@ -2448,6 +2489,7 @@ class WebLauncherController(simple_mode.SimpleModeMixin):
             "phase_tone": phase_tone,
             "turn_display": self.turn_display,
             "session_error": self.session_error,
+            "ai_pause": self.ai_pause,
             "closing": self.closing,
             "active_tab": self.active_tab,
             "status": self.status,
