@@ -23,7 +23,7 @@ from ai_agent.player2_agent.client import Player2Session, send_message as send_p
 
 from . import config
 from .briefing import attitude_tier, format_attitude_tag
-from .memory import memory_for_prompt, revalidate_strategic_memory
+from .memory import memory_for_prompt, update_strategic_plan_changes
 from .topology import build_campaign_topology
 
 _COMPACT_JSON = {"separators": (",", ":"), "ensure_ascii": False}
@@ -358,6 +358,16 @@ def has_unstable_or_threatened_regions(briefing: dict[str, Any]) -> bool:
     )
 
 
+def has_nearby_ruins(briefing: dict[str, Any]) -> bool:
+    """Return True when any notable faction lists an empty ruined settlement (`is_ruin: true`)."""
+    return any(
+        isinstance(reg, dict) and reg.get("is_ruin")
+        for fac in (briefing.get("notable_factions") or [])
+        if isinstance(fac, dict)
+        for reg in (fac.get("nearby_regions") or [])
+    )
+
+
 def has_attrition_or_replenish_cues(briefing: dict[str, Any]) -> bool:
     """Return True when any own army has open-field winter attrition or replenishment cues."""
     return any(
@@ -638,25 +648,24 @@ RESPONSE_FORMAT_INSTRUCTIONS = _order_schema_text(debug_reasons=False)
 
 
 def _prepare_memory_for_turn_prompt(memory: dict[str, Any], briefing: dict[str, Any]) -> dict[str, Any]:
-    """Return prompt-ready memory while pruning stale `cqi` entries from `strategic_plan` if armies merged/died."""
+    """Return prompt-ready memory while dropping `strategic_plan` tasks of armies that no longer exist."""
     checked = dict(memory)
-    revalidate_strategic_memory(checked, briefing, turn=int(briefing.get("turn") or 0))
+    update_strategic_plan_changes(checked, briefing)
     mem_out = memory_for_prompt(checked)
     if briefing.get("native_construction"):
         mem_out.pop("locked_slots", None)
     sp = mem_out.get("strategic_plan")
     our_armies = (briefing.get("our_faction") or {}).get("armies")
     if isinstance(sp, dict) and isinstance(sp.get("army_directives"), list) and isinstance(our_armies, list):
-        owned_regions = {r.get("key") for r in (briefing["our_faction"].get("regions") or []) if r.get("key")}
         live_cqis = {a.get("cqi") for a in our_armies if isinstance(a, dict) and isinstance(a.get("cqi"), int)}
+        live_forces = {a.get("force_cqi") for a in our_armies if isinstance(a, dict)} - {None}
+        forces = (checked.get("strategic_plan") or {}).get("_army_forces") or {}
         pruned: list[dict[str, Any]] = []
         for item in sp["army_directives"]:
             if not isinstance(item, dict):
                 continue
             cqi = item.get("cqi")
-            if isinstance(cqi, int) and cqi not in live_cqis:
-                continue
-            if item.get("role") in ("attack", "siege", "raid") and item.get("target_region_key") in owned_regions:
+            if isinstance(cqi, int) and cqi not in live_cqis and forces.get(str(cqi)) not in live_forces:
                 continue
             cleaned = dict(item)
             if isinstance(cleaned.get("link_with_cqis"), list):
@@ -768,6 +777,11 @@ def _situational_turn_rules(
         )
     if has_unstable_or_threatened_regions(briefing):
         lines.append(_rebellion_rule_text(native_construction))
+    if has_nearby_ruins(briefing):
+        lines.append(
+            "- Ruins (`is_ruin: true` under `rebels`): empty razed settlements; `attack_settlement` resettles them "
+            "(no war declaration needed), costing treasury (less with a larger army) and halving the colonizing army's strength."
+        )
     if has_attrition_or_replenish_cues(briefing):
         lines.append(
             "- Attrition & replenishment (`winter_attrition_risk`/`needs_replenishment` <50%): winter cold zones and "
@@ -1015,15 +1029,25 @@ def build_turn_prompt(
 def build_court_followup_prompt(
     exchanges: list[dict[str, Any]],
     draft: dict[str, Any],
+    *,
+    include_draft: bool = True,
 ) -> str:
-    return "\n".join([
+    lines = [
         "=== LIVE COURT REPLIES ===",
         json.dumps(exchanges, **_COMPACT_JSON),
-        "Your draft orders are still pending. Revise them in light of the talks and return the usual turn JSON.",
-        json.dumps({"draft_orders": draft["orders"], "memory_update": draft.get("memory_update")}, **_COMPACT_JSON),
+        "Your draft orders are still pending. If your orders do not change, return `{\"keep_draft\":true}` "
+        "(you may still include `thought_summary`, `memory_update`, or `diplomatic_messages`). "
+        "Otherwise return the revised turn JSON.",
+    ]
+    if include_draft:
+        lines.append(
+            json.dumps({"draft_orders": draft["orders"], "memory_update": draft.get("memory_update")}, **_COMPACT_JSON)
+        )
+    lines.append(
         "Send another diplomatic message if you have a new question, counteroffer or position. "
-        "Omit diplomatic_messages or return an empty list when ready to act.",
-    ])
+        "Omit diplomatic_messages or return an empty list when ready to act."
+    )
+    return "\n".join(lines)
 
 
 def build_followup_prompt(
@@ -1039,10 +1063,8 @@ def build_followup_prompt(
     tags: list[str] = []
     if delta.get("committed_orders"):
         tags.append(
-            "COMMITTED ORDERS: armies listed in `committed_orders` already moved or queued an attack this turn; "
-            "keep supporting positions unless `new_visible` reveals a new threat."
-            + (" After a `target_retreated` they can also take a new attack or support order."
-               if any(fact.get("battle_result") == "target_retreated" for fact in delta.get("combat_updates") or []) else "")
+            "COMMITTED ORDERS: armies listed in `committed_orders` already moved or queued an attack this turn. "
+            "An army with movement left can still take a new order."
         )
     if "build_or_repair_retry" in triggers:
         tags.append("SAME-TURN BUILD RETRY: check `updated_build_options` / `updated_repair_options` with remaining `treasury`.")
@@ -1075,8 +1097,8 @@ def build_followup_prompt(
                 "shows it in that stance."
             )
         tags.append("OBSERVED COMBAT: use `combat_updates` for losses, battle results, and ownership. Only claim a capture if `captured` is true.")
-    if delta.get("strategy_review_needed"):
-        tags.append("STRATEGY CHANGED: the previous objective no longer fits the observed situation. Use the current state and update your orders and notes.")
+    if delta.get("changed_since_plan"):
+        tags.append("PLAN FACTS CHANGED: `changed_since_plan` lists what is different now from when the strategic plan was made.")
     if "post_combat_or_siege" in triggers or "new_visible" in triggers:
         tags.append("TACTICAL FOLLOW-UP: check updated unit strength, siege readiness, remaining MP, and `new_visible` enemies.")
     if any(fact.get("battle_result") == "target_retreated" for fact in delta.get("combat_updates") or []):
@@ -1149,6 +1171,8 @@ def _strip_json_fences(raw_text: str) -> dict[str, Any]:
 def extract_json_object(raw_text: str) -> dict[str, Any]:
     """Extract and validate the planner JSON object from model output."""
     parsed = _strip_json_fences(raw_text)
+    if parsed.get("keep_draft") is True and "orders" not in parsed:
+        parsed["orders"] = []
     if not isinstance(parsed.get("orders"), list):
         raise ValueError(f"AI JSON missing 'orders' list: {parsed}")
     if "memory_update" in parsed and parsed["memory_update"] is not None and not isinstance(parsed["memory_update"], dict):
@@ -1647,8 +1671,8 @@ def _compact_owned_regions_for_diplomacy(
     *,
     home_region: str | None = None,
     own_armies: list[Any] | None = None,
-) -> tuple[list[dict[str, Any]], int]:
-    """Keep all regions for small/medium realms (<=8); on large empires keep active/threatened/army hubs + calm count."""
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Keep all regions for small/medium realms (<=8); on large empires only names for the calm ones."""
     regs = [r for r in raw_regions if isinstance(r, dict)]
     reg_fields = ("key", "name", "under_siege", "siege_attrition_risk", "garrison_avg_strength_pct", "threatened", "rebel_army_present", "rebellion_risk")
     if len(regs) <= 8:
@@ -1661,11 +1685,11 @@ def _compact_owned_regions_for_diplomacy(
                 }
                 for r in regs
             ],
-            0,
+            [],
         )
     army_regs = {str(a.get("region_key")) for a in (own_armies or []) if isinstance(a, dict) and a.get("region_key")}
     kept: list[dict[str, Any]] = []
-    calm = 0
+    calm: list[str] = []
     for r in regs:
         rk = str(r.get("key") or "")
         if r.get("under_siege") or r.get("threatened") or r.get("rebel_army_present") or r.get("rebellion_risk") or rk == home_region or rk in army_regs:
@@ -1677,7 +1701,7 @@ def _compact_owned_regions_for_diplomacy(
                 }
             )
         else:
-            calm += 1
+            calm.append(str(r.get("name") or rk))
     return kept, calm
 
 
@@ -1780,15 +1804,15 @@ def build_diplomacy_response_prompt(
     if "region_count" not in our_summary and isinstance(our_raw.get("regions"), list):
         our_summary["region_count"] = len(our_raw["regions"])
     if isinstance(our_raw.get("regions"), list):
-        kept_regs, calm_cnt = _compact_owned_regions_for_diplomacy(
+        kept_regs, calm_names = _compact_owned_regions_for_diplomacy(
             our_raw["regions"],
             home_region=our_raw.get("home_region"),
             own_armies=our_raw.get("armies"),
         )
         if kept_regs:
             our_summary["regions"] = kept_regs
-        if calm_cnt > 0:
-            our_summary["calm_interior_regions"] = calm_cnt
+        if calm_names:
+            our_summary["calm_interior_regions"] = calm_names
     if isinstance(our_raw.get("armies"), list):
         our_summary["armies"] = [
             {
@@ -1881,15 +1905,15 @@ def build_diplomacy_response_messages(
     if "region_count" not in our_summary and isinstance(our_raw.get("regions"), list):
         our_summary["region_count"] = len(our_raw["regions"])
     if isinstance(our_raw.get("regions"), list):
-        kept_regs, calm_cnt = _compact_owned_regions_for_diplomacy(
+        kept_regs, calm_names = _compact_owned_regions_for_diplomacy(
             our_raw["regions"],
             home_region=our_raw.get("home_region"),
             own_armies=our_raw.get("armies"),
         )
         if kept_regs:
             our_summary["regions"] = kept_regs
-        if calm_cnt > 0:
-            our_summary["calm_interior_regions"] = calm_cnt
+        if calm_names:
+            our_summary["calm_interior_regions"] = calm_names
     if isinstance(our_raw.get("armies"), list):
         our_summary["armies"] = [
             {
@@ -2219,14 +2243,14 @@ def _compact_chat_briefing_for_counterpart(
     base = compact_chat_briefing(briefing)
     our = dict(base.get("our_faction") or {})
     if isinstance(our.get("regions"), list):
-        kept_regs, calm_cnt = _compact_owned_regions_for_diplomacy(
+        kept_regs, calm_names = _compact_owned_regions_for_diplomacy(
             our["regions"],
             home_region=our.get("home_region"),
             own_armies=our.get("armies"),
         )
         our["regions"] = kept_regs
-        if calm_cnt > 0:
-            our["calm_interior_regions"] = calm_cnt
+        if calm_names:
+            our["calm_interior_regions"] = calm_names
     if isinstance(our.get("armies"), list):
         our["armies"] = [
             {k: v for k, v in a.items() if k not in ("x", "y") and v is not False}

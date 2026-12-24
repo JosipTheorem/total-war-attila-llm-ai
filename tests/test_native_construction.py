@@ -104,7 +104,7 @@ class PromptTests(unittest.TestCase):
 
         _, user_llm = planner.build_turn_messages("Persona", memory, full)
         self.assertIn("build_options", user_llm)
-        self.assertIn("locked_slots", user_llm)
+        self.assertNotIn("locked_slots", user_llm)
 
     def test_split_preparation_skips_building_advice(self) -> None:
         full = _briefing()

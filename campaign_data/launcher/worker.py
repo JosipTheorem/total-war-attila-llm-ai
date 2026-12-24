@@ -941,6 +941,7 @@ class SessionWorker:
                 native_construction=profile.construction == "native",
                 parallel_fanout=profile.parallel_fanout, max_steps=profile.max_steps,
                 debug_reasons=profile.debug_order_reasons,
+                native_ai_fallback=True,
             )
         finally:
             for k, v in prev_cfg.items():

@@ -24,6 +24,7 @@ HIDDEN_IMPORTS = (
     "ai_agent",
     "ai_agent.proc_utils",
     "ai_agent.model_catalog",
+    "ai_agent.usage_limits",
     "ai_agent.agy_agent",
     "ai_agent.agy_agent.client",
     "ai_agent.codex_agent",

@@ -17,7 +17,7 @@ import uuid
 from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 from . import config, diplomatic_chat
 from .briefing import build_briefing, hand_construction_to_native_ai
@@ -48,11 +48,13 @@ from .memory import (
     load_memory,
     reconcile_pending_human_deals,
     record_turn_observations,
-    revalidate_strategic_memory,
     save_memory,
     should_run_strategic_review,
     snapshot_from_briefing,
+    note_armies_lost_since,
+    note_unplayed_turns,
     sync_memory_for_turn,
+    update_strategic_plan_changes,
 )
 from .planner import (
     TurnSession,
@@ -77,6 +79,8 @@ from .split_turn import (
 from .directed_movement import (
     GOAL_ORDERS, current_goals, next_goal_leg, outer_staging_retry, resolve_orders, support_staged, validated_goals,
 )
+
+from ..usage_limits import is_usage_limit
 
 import app_paths
 
@@ -116,51 +120,68 @@ def _resolve_ai_override(
     return config.AISettings(base.agent, model, thinking)
 
 
+STATE_REQUEST_REPEAT_S = 3.0  # an answer normally takes 0.1-0.2 s
+
+
+class StateReadTimeout(RuntimeError):
+    """Attila did not write a fresh state in time."""
+
+
 def refresh_live_state(
     timeout: float = 15.0,
     *,
     focus_factions: list[str] | tuple[str, ...] | set[str] | None = None,
     full: bool = False,
 ) -> None:
-    """Ask the running game to dump a fresh state_reader/state.json in-process (no subprocess spawn)."""
+    """Ask the running game to dump a fresh state_reader/state.json in-process (no subprocess spawn).
+
+    Asks again every few seconds until an answer arrives; an answer to any of these requests is fresh.
+    """
     reader_dir = app_paths.state_reader_dir()
     req_path = reader_dir / "request.txt"
     state_path = reader_dir / "state.json"
-    token = uuid.uuid4().hex
-    spec = token
+    options = ""
     if focus_factions:
         cleaned = ",".join(sorted({str(f).strip() for f in focus_factions if str(f).strip()}))
         if cleaned:
-            spec += f"|focus={cleaned}"
+            options += f"|focus={cleaned}"
     if full:
-        spec += "|full=1"
+        options += "|full=1"
     reader_dir.mkdir(parents=True, exist_ok=True)
     tmp_req = reader_dir / f"request.{os.getpid()}.{threading.get_ident()}.tmp"
-    tmp_req.write_text(spec, encoding="utf-8")
-    for attempt in range(5):
-        try:
-            os.replace(tmp_req, req_path)
-            break
-        except PermissionError:
-            if attempt == 4:
-                try:
-                    tmp_req.unlink(missing_ok=True)
-                except OSError:
-                    pass
-                req_path.write_text(spec, encoding="utf-8")
-            else:
-                time.sleep(0.015 * (attempt + 1))
+    markers: list[str] = []
 
-    markers = (f'"request_id": "{token}"', f'"request_id":"{token}"')
+    def send_request() -> None:
+        token = uuid.uuid4().hex  # Lua ignores a request it has already seen
+        markers.extend((f'"request_id": "{token}"', f'"request_id":"{token}"'))
+        spec = token + options
+        tmp_req.write_text(spec, encoding="utf-8")
+        for attempt in range(5):
+            try:
+                os.replace(tmp_req, req_path)
+                break
+            except PermissionError:
+                if attempt == 4:
+                    try:
+                        tmp_req.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                    req_path.write_text(spec, encoding="utf-8")
+                else:
+                    time.sleep(0.015 * (attempt + 1))
+
     last_sig: tuple[int, int] | None = None
     deadline = time.monotonic() + float(timeout)
+    next_request = 0.0
     while time.monotonic() < deadline:
+        if time.monotonic() >= next_request:
+            send_request()
+            next_request = time.monotonic() + STATE_REQUEST_REPEAT_S
         if state_path.is_file():
             try:
                 st = state_path.stat()
                 sig = (st.st_mtime_ns, st.st_size)
                 if sig != last_sig:
-                    last_sig = sig
                     with state_path.open("rb") as fh:
                         head = fh.read(512).decode("utf-8", errors="ignore")
                     if any(m in head for m in markers):
@@ -169,13 +190,21 @@ def refresh_live_state(
                         full_text = state_path.read_text(encoding="utf-8", errors="ignore")
                         if any(m in full_text for m in markers):
                             return
+                    last_sig = sig  # only after a successful read: Windows can lock the file for a moment
             except OSError:
                 pass
         time.sleep(0.02)
-    raise RuntimeError("state_reader timeout waiting for game. Make sure Attila is running with a loaded campaign.")
+    raise StateReadTimeout("state_reader timeout waiting for game. Make sure Attila is running with a loaded campaign.")
 
 
 _ORIG_REFRESH_LIVE_STATE = refresh_live_state
+
+MODEL_RETRY_DELAY_S = 3.0
+_MODEL_ERRORS = (OSError, ValueError, RuntimeError, subprocess.SubprocessError)
+
+
+class ModelUnavailableError(RuntimeError):
+    """The AI app gave no usable plan (usage limit, or a second failure in a row). No order was sent."""
 
 
 def _build_briefing_from_prepared(
@@ -832,7 +861,7 @@ def speculative_plan_step1(
         briefing["our_faction"]["treasury_change_last_turn"] = int(briefing["our_faction"]["treasury"]) - int(prev_treasury)
     turn_num = int(briefing.get("turn") or 0)
     reconcile_delayed_attacks(memory, state, faction_key)
-    memory = record_turn_observations(memory, briefing, turn=turn_num)
+    memory = record_turn_observations(memory, briefing, turn=turn_num, state=state)
     apply_ready_strategic_plan(memory, ready_strategic_plan, briefing)
     our_f = briefing.get("our_faction")
     if isinstance(our_f, dict) and not our_f.get("home_region") and memory.get("home_region"):
@@ -1567,6 +1596,7 @@ def _load_and_probe_briefing(
     state_file: Path,
     faction_key: str,
     *,
+    courts: Iterable[str] = (),
     player_faction_key: str | None,
     incoming_offers: list[dict[str, Any]] | None,
     refresh_state: bool,
@@ -1601,7 +1631,8 @@ def _load_and_probe_briefing(
             if key in prepared_briefing
         }
     prep_req_id = prepared_briefing.get("state_request_id") if isinstance(prepared_briefing, dict) else None
-    focus_list = (faction_key, player_faction_key) if player_faction_key else (faction_key,)
+    # The courts that may answer letters need their full data too (e.g. their trade partners).
+    focus_list = tuple(filter(None, (faction_key, player_faction_key, *courts)))
     used_preloaded = False
     with timing.measure("state_read", step=timing_step):
         if preloaded_state is not None and (not refresh_state or prep_req_id):
@@ -2030,9 +2061,8 @@ def _filter_followup_orders(
     attempted_deals: set[tuple[str, tuple[str, ...], int, int]],
     attempted_moves: set[tuple[int, int, int]],
     done_city_slots: set[tuple[str, int, str]],
-    locked_committed_orders: dict[int, str] | None = None,
 ) -> tuple[list[Any], list[dict[str, Any]]]:
-    """Suppress identical retrying of just-failed deals, stuck coords, finished slots, or whiplash reversals."""
+    """Suppress identical retrying of just-failed deals, stuck coords, or finished slots."""
     kept: list[Any] = []
     suppressed: list[dict[str, Any]] = []
     for order in raw_orders:
@@ -2040,19 +2070,6 @@ def _filter_followup_orders(
             kept.append(order)
             continue
         otype = order.get("type")
-        cqi = order.get("cqi")
-        if isinstance(cqi, int) and locked_committed_orders and cqi in locked_committed_orders:
-            prev_type = locked_committed_orders[cqi]
-            if otype in ("move_army", "enter_settlement", "rally_with", "stage_near_settlement", "hold") or (
-                otype in ("attack_settlement", "attack_army") and prev_type in ("attack_settlement", "attack_army")
-            ):
-                suppressed.append(
-                    {
-                        "order": order,
-                        "reason": f"army {cqi} already committed to {prev_type} earlier this turn and no new enemies were spotted",
-                    }
-                )
-                continue
         if otype == "propose_deal":
             if deal_signature(order) in attempted_deals:
                 suppressed.append({"order": order, "reason": "already executed identical propose_deal earlier this turn"})
@@ -2516,6 +2533,7 @@ def _court_reply(
     turn = int(briefing.get("turn") or 0)
     if int(memory.get("last_turn") or 0) > turn:
         sync_memory_for_turn(memory, turn)
+    note_armies_lost_since(memory, state, recipient)
     pair = {sender, recipient}
     pers = _load_personality_text(
         prompt_file,
@@ -2623,7 +2641,7 @@ def _read_and_recover_moves(
         if candidate:
             retry, method = candidate
             tile = (retry["x"], retry["y"])
-            if goal and (tile in reserved_retries or (terrain_map is not None and not retry.get("join_settlement")
+            if goal and (tile in reserved_retries or (terrain_map is not None and not retry.get("target_region_key")
                          and exposed_move_tile(terrain_map, briefing, tile))):
                 continue
             reserved_retries.add(tile)
@@ -2656,7 +2674,7 @@ def _read_and_recover_moves(
         for retry in retries:
             cqi = retry["cqi"]
             first = outcomes[cqi]
-            retry_sent = [] if retry.get("join_settlement") else [(retry["x"], retry["y"])]
+            retry_sent = [tuple(tile) for tile in retry.get("waypoints") or [(retry["x"], retry["y"])]]
             last = move_readback(
                 retry, before_by_cqi.get(cqi, armies.get(cqi, {})), retry_positions.get(cqi),
                 dispatched=cqi in retry_dispatches, sent=retry_sent, retry_method=methods[cqi],
@@ -2768,6 +2786,7 @@ def run_faction_turn(
         state, briefing, probe_ok = _load_and_probe_briefing(
             state_file,
             faction_key,
+            courts=chat_profiles or (),
             player_faction_key=player_faction_key,
             incoming_offers=incoming_offers,
             refresh_state=refresh_state,
@@ -2797,15 +2816,14 @@ def run_faction_turn(
             only_when_matching=defaults,
         )
     turn_num = int(briefing.get("turn") or 0)
+    note_unplayed_turns(memory, turn_num)
     if audit is not None:
         audit("turn_state", snapshot=observed_turn_state(state, faction_key),
               personality=prompt_file.name, include_faction_lore=include_faction_lore,
               **asdict(ai_settings))
     reconcile_delayed_attacks(memory, state, faction_key)
-    memory = record_turn_observations(memory, briefing, turn=turn_num)
-    background_rejection = apply_ready_strategic_plan(memory, ready_strategic_plan, briefing)
-    if background_rejection:
-        print(f"[run_turn] Rejected background strategy for {faction_key}: {background_rejection}", file=sys.stderr)
+    memory = record_turn_observations(memory, briefing, turn=turn_num, state=state)
+    apply_ready_strategic_plan(memory, ready_strategic_plan, briefing)
     our_f = briefing.get("our_faction")
     if isinstance(our_f, dict) and not our_f.get("home_region") and memory.get("home_region"):
         our_f["home_region"] = memory["home_region"]
@@ -2866,7 +2884,7 @@ def run_faction_turn(
                         terrain_map=terrain_map,
                     )
                 proposal = bind_strategic_plan(strat_out["plan"], memory, briefing)
-                rejection = accept_strategic_plan(
+                accept_strategic_plan(
                     memory,
                     proposal,
                     briefing,
@@ -2874,7 +2892,7 @@ def run_faction_turn(
                     trigger_reason=strat_trigger or "periodic",
                 )
                 strategic_meta = {
-                    "status": "invalidated" if rejection else "updated",
+                    "status": "updated",
                     "trigger": strat_trigger,
                     "turn": turn_num,
                     "model": strat_ai.model,
@@ -2882,8 +2900,6 @@ def run_faction_turn(
                     "prompt_chars": len(strat_out["prompt"]),
                     "plan": memory.get("strategic_plan"),
                 }
-                if rejection:
-                    strategic_meta["reason"] = rejection
             except (OSError, ValueError, RuntimeError, TimeoutError, subprocess.SubprocessError) as exc:
                 print(
                     f"[run_turn] strategic review failed cleanly on turn {turn_num} ({exc}); continuing tactical turn.",
@@ -2982,9 +2998,6 @@ def run_faction_turn(
     recruits_already_queued: dict[int, int] = {}
     done_city_slots: set[tuple[str, int, str]] = set()
     committed_cqis: dict[int, dict[str, Any]] = {}
-    last_has_new_visible = False
-    last_has_post_combat = False
-    last_stuck_cqis: set[int] = set()
     treasury_delta_offline = 0
 
     build_retry_attempted = False
@@ -3063,7 +3076,8 @@ def run_faction_turn(
                 not (d["rejected_by_target"] or d["unavailable"]) for d in early_results
             )):
                 refreshed_state, refreshed, _ = _load_and_probe_briefing(
-                    state_file, faction_key, player_faction_key=player_faction_key, incoming_offers=incoming_offers,
+                    state_file, faction_key, courts=court_profiles,
+                    player_faction_key=player_faction_key, incoming_offers=incoming_offers,
                     refresh_state=True, locked_slots=memory.get("locked_slots"),
                     busy_slots=active_busy_slots(memory, turn_num), imperial_mode_override=imperial_mode,
                     prepared_briefing={
@@ -3131,6 +3145,20 @@ def run_faction_turn(
             return False
         return True
 
+    def session_options() -> dict[str, Any]:
+        options: dict[str, Any] = {
+            **asdict(ai_settings),
+            "timeout": timeout,
+            "steps_budget": step_limit,
+            "session_timeout_s": session_timeout_s,
+            "reuse_context": not (live_chat and ai_settings.agent == "agy" and session_timeout_s is None),
+        }
+        if turn_system_prompt is not None:
+            options["system_prompt"] = turn_system_prompt
+            options["workdir_key"] = faction_key
+        return options
+
+    model_error: str | None = None
     keep_open = execute and active_sessions is not None
     with contextlib.ExitStack() as stack:
         spec_sess = precomputed_step1.get("session") if isinstance(precomputed_step1, dict) else None
@@ -3149,17 +3177,7 @@ def run_faction_turn(
             if prewarmed_session is not None:
                 active_turn_session = prewarmed_session
             else:
-                sess_kwargs: dict[str, Any] = {
-                    **asdict(ai_settings),
-                    "timeout": timeout,
-                    "steps_budget": step_limit,
-                    "session_timeout_s": session_timeout_s,
-                    "reuse_context": not (live_chat and ai_settings.agent == "agy" and session_timeout_s is None),
-                }
-                if turn_system_prompt is not None:
-                    sess_kwargs["system_prompt"] = turn_system_prompt
-                    sess_kwargs["workdir_key"] = faction_key
-                active_turn_session = TurnSession(**sess_kwargs)
+                active_turn_session = TurnSession(**session_options())
         session = stack.enter_context(active_turn_session)
         session_kind = "imperial_council" if imperial_mode == "council" else session.session_kind
         uses_split_system = bool(getattr(session, "uses_custom_system_prompt", False))
@@ -3198,25 +3216,51 @@ def run_faction_turn(
                 pass
         next_prompt = initial_prompt
 
+        def ask_model(prompt: str, whole_prompt: Callable[[], str]) -> dict[str, Any]:
+            """One retry in a fresh session, which needs the whole context again. Orders are never resent."""
+            nonlocal session
+            try:
+                return session.plan_prompt(prompt)["plan"]
+            except _MODEL_ERRORS as exc:
+                if is_usage_limit(str(exc)):
+                    raise ModelUnavailableError(str(exc)) from exc
+                print(f"[run_turn] {faction_key}: the AI app failed ({exc}); trying once more.", file=sys.stderr)
+                if audit is not None:
+                    audit("model_retry", step=step, error=str(exc))
+            session.close()
+            time.sleep(MODEL_RETRY_DELAY_S)
+            if check_cancel is not None:
+                check_cancel()
+            session = stack.enter_context(TurnSession(**session_options()))
+            try:
+                return session.plan_prompt(whole_prompt())["plan"]
+            except _MODEL_ERRORS as exc:
+                raise ModelUnavailableError(str(exc)) from exc
+
         for step in range(1, 1 if early_blocker else step_limit + 1):
             if check_cancel is not None:
                 check_cancel()
+            if model_error is not None:
+                break
             steps_executed = step
             if imperial_mode == "council" and step == 1:
                 emperor_ai = emperor_ai_override or resolve_emperor_ai(faction_key, ai_settings)
                 with timing.measure("council_calls", step=step):
-                    plan, council_entries, council_dumps = run_council_step(
-                        faction_key=faction_key,
-                        personality_prompt=personality,
-                        memory=memory,
-                        briefing=prompt_view(current_briefing),
-                        gov_ai=ai_settings,
-                        emperor_ai=emperor_ai,
-                        terrain_map=terrain_map,
-                        timeout=timeout,
-                        debug_reasons=bool(debug_reasons),
-                        chat_recipients=recipients,
-                    )
+                    try:
+                        plan, council_entries, council_dumps = run_council_step(
+                            faction_key=faction_key,
+                            personality_prompt=personality,
+                            memory=memory,
+                            briefing=prompt_view(current_briefing),
+                            gov_ai=ai_settings,
+                            emperor_ai=emperor_ai,
+                            terrain_map=terrain_map,
+                            timeout=timeout,
+                            debug_reasons=bool(debug_reasons),
+                            chat_recipients=recipients,
+                        )
+                    except _MODEL_ERRORS as exc:
+                        raise ModelUnavailableError(str(exc)) from exc
                 planning.extend(council_entries)
                 if audit is not None:
                     audit("council_result", step=step, prompts=council_dumps, calls=council_entries, plan=plan)
@@ -3276,11 +3320,46 @@ def run_faction_turn(
                             )
                             audit("model_request", step=step, round=_court_round + 1, prompt=request_prompt, **req_extra)
                         plan_started = time.monotonic()
-                        with timing.measure("tactical_model_call", step=step) as model_span:
-                            plan = session.plan_prompt(request_prompt)["plan"]
-                            usage = getattr(session, "last_usage", None)
-                            if isinstance(usage, dict) and usage:
-                                model_span["usage"] = usage
+
+                        def whole_prompt() -> str:
+                            context = initial_prompt
+                            if step > 1:
+                                view = {**prompt_view(current_briefing), "diplomatic_court_chat": court_history}
+                                options = {"debug_reasons": debug_reasons, "chat_recipients": recipients}
+                                context = (
+                                    build_turn_user_prompt(memory, view, **options) if uses_split_system
+                                    else build_turn_prompt(personality, memory, view, **options)
+                                ) + f"\n\n{next_prompt}"
+                            return f"{context}\n\n{build_court_followup_prompt(exchanges, plan)}" if exchanges else context
+
+                        prev_draft = plan if exchanges and isinstance(plan, dict) else None
+                        try:
+                            with timing.measure("tactical_model_call", step=step) as model_span:
+                                plan = ask_model(request_prompt, whole_prompt)
+                                usage = getattr(session, "last_usage", None)
+                                if isinstance(usage, dict) and usage:
+                                    model_span["usage"] = usage
+                        except ModelUnavailableError as exc:
+                            model_error = str(exc)
+                            if exchanges:
+                                break  # the plan made before the talk still stands
+                            if step == 1 and not valid_orders:
+                                raise
+                            plan = None
+                            break
+                        if prev_draft is not None and isinstance(plan, dict) and plan.get("keep_draft") is True:
+                            merged_mem = prev_draft.get("memory_update")
+                            if isinstance(plan.get("memory_update"), dict):
+                                merged_mem = {**(merged_mem if isinstance(merged_mem, dict) else {}), **plan["memory_update"]}
+                            plan = {
+                                **prev_draft,
+                                "orders": plan["orders"] if plan.get("orders") else prev_draft["orders"],
+                                "thought_summary": plan.get("thought_summary") or prev_draft.get("thought_summary"),
+                                "memory_update": merged_mem,
+                                "diplomacy_policy": plan.get("diplomacy_policy") or prev_draft.get("diplomacy_policy"),
+                                "diplomatic_messages": plan.get("diplomatic_messages") or [],
+                                "keep_draft": True,
+                            }
                         plan_entry: dict[str, Any] = {
                             "seconds": time.monotonic() - plan_started,
                             "prompt_bytes": len(request_prompt.encode("utf-8")),
@@ -3425,8 +3504,16 @@ def run_faction_turn(
                                         result["status"] = "court_closed_talk"
                                 replies.append(result)
                     exchanges.extend(replies)
-                    update = build_court_followup_prompt(replies if session.uses_native_session else exchanges, plan)
+                    update = build_court_followup_prompt(
+                        replies if session.uses_native_session else exchanges,
+                        plan,
+                        include_draft=not session.uses_native_session,
+                    )
                     request_prompt = update if session.uses_native_session else f"{step_context}\n\n{update}"
+
+            if plan is None:  # earlier orders are already in the game: finish the turn and keep its memory
+                steps_executed = step - 1
+                break
 
             if step == 1:
                 first_thought_summary = plan.get("thought_summary")
@@ -3450,28 +3537,11 @@ def run_faction_turn(
                     suppressed.extend({"order": o, "reason": "already attempted diplomacy in early planning"} for o in repeated)
                     raw_orders = [o for o in raw_orders if o not in repeated]
                 if step > 1:
-                    # An army that reached its committed tile and can still move may continue onward, unless an
-                    # attack was committed this turn: then moved armies hold their supporting positions.
-                    attack_committed = any(
-                        info.get("type") in ("attack_settlement", "attack_army") for info in committed_cqis.values()
-                    )
-                    onward = set() if attack_committed else {
-                        a["cqi"] for a in (current_briefing.get("our_faction") or {}).get("armies") or []
-                        if a.get("can_move") and (a.get("movement_estimated") or [a.get("x"), a.get("y")]
-                                                  == (committed_cqis.get(a["cqi"]) or {}).get("to"))
-                    }
-                    locked_committed = (
-                        {c: str(info.get("type") or "") for c, info in committed_cqis.items()
-                         if c not in last_stuck_cqis and not (c in onward and info.get("type") == "move_army")}
-                        if not last_has_new_visible and not last_has_post_combat
-                        else None
-                    )
                     raw_orders, followup_rejected = _filter_followup_orders(
                         raw_orders,
                         attempted_deals=attempted_deals,
                         attempted_moves=attempted_moves,
                         done_city_slots=done_city_slots,
-                        locked_committed_orders=locked_committed,
                     )
                     suppressed.extend(followup_rejected)
 
@@ -3791,26 +3861,39 @@ def run_faction_turn(
             engine_buildables = _followup_buildables(prepared_briefing, executed_dismantles_all)
             next_state = None
             if refresh_state and acks_have_actions and needs_live_refresh and (probe_ok or dispatched_attacks):
-                next_state, next_briefing, _ = _load_and_probe_briefing(
-                    state_file,
-                    faction_key,
-                    player_faction_key=player_faction_key,
-                    locked_slots=effective_locked,
-                    busy_slots=effective_busy,
-                    incoming_offers=None,
-                    refresh_state=True,
-                    imperial_mode_override=imperial_mode,
-                    prepared_briefing=engine_buildables or None,
-                    extra_buildable_meta=(prepared_briefing or {}).get("buildable_meta"),
-                    include_leader_profile=include_faction_lore,
-                    timing=timing,
-                    timing_step=step,
-                    memory=memory,
-                    previous_trade_state=current_state if not dispatched_attacks and not any(
-                        o.get("type") in ("propose_deal", "declare_war", "offer_peace", "break_treaty")
-                        for o in step_valid
-                    ) else None,
-                )
+                try:
+                    next_state, next_briefing, _ = _load_and_probe_briefing(
+                        state_file,
+                        faction_key,
+                        courts=court_profiles,
+                        player_faction_key=player_faction_key,
+                        locked_slots=effective_locked,
+                        busy_slots=effective_busy,
+                        incoming_offers=None,
+                        refresh_state=True,
+                        imperial_mode_override=imperial_mode,
+                        prepared_briefing=engine_buildables or None,
+                        extra_buildable_meta=(prepared_briefing or {}).get("buildable_meta"),
+                        include_leader_profile=include_faction_lore,
+                        timing=timing,
+                        timing_step=step,
+                        memory=memory,
+                        previous_trade_state=current_state if not dispatched_attacks and not any(
+                            o.get("type") in ("propose_deal", "declare_war", "offer_peace", "break_treaty")
+                            for o in step_valid
+                        ) else None,
+                    )
+                except StateReadTimeout as exc:
+                    # These orders are already in the game: finish the turn with them and keep its memory.
+                    print(f"[run_turn] {faction_key}: no state after step {step} ({exc}); finishing the turn.", file=sys.stderr)
+                    combat_updates = observe_attacks(
+                        step_valid, dispatched_attacks, current_state, None, current_briefing, current_briefing
+                    )
+                    combat_history.extend(combat_updates)
+                    if audit is not None:
+                        audit("step_outcome", step=step, status="state_unavailable", error=str(exc),
+                              combat_updates=combat_updates, movement_outcomes=movement_outcomes)
+                    break
                 restore_briefing_context(next_briefing)
                 _apply_movement_estimates(next_briefing, walked_tiles, ap_per_turn, movement_exhausted)
                 live_refreshed = True
@@ -3928,28 +4011,18 @@ def run_faction_turn(
                 for o in step_valid:
                     ocqi = o.get("cqi")
                     if o.get("type") == "move_army" and ocqi in dispatched_moves and ocqi not in stuck_now:
-                        committed_cqis.setdefault(
-                            ocqi,
-                            {"cqi": ocqi, "type": "move_army", "to": [o["x"], o["y"]]},
-                        )
+                        committed_cqis[ocqi] = {"cqi": ocqi, "type": "move_army", "to": [o["x"], o["y"]]}
             if delta and committed_cqis:
                 delta["committed_orders"] = list(committed_cqis.values())
-            last_stuck_cqis = stuck_now
-            last_has_new_visible = "new_visible" in triggers
-            last_has_post_combat = "post_combat_or_siege" in triggers
             current_briefing = next_briefing
-            if live_refreshed and (retirement := revalidate_strategic_memory(memory, next_briefing, turn=turn_num)):
-                triggers.append("strategy_invalidated")
-                delta["triggers"] = triggers
-                delta["strategy_review_needed"] = retirement
-                if final_memory_update:
-                    final_memory_update.pop("current_goal", None)
-                    final_memory_update.pop("plan_notes", None)
+            plan_changes = update_strategic_plan_changes(memory, next_briefing) if live_refreshed else []
+            if delta and plan_changes:
+                delta["changed_since_plan"] = plan_changes
             if audit is not None:
                 audit("step_outcome", step=step, status="observed" if live_refreshed else "no_state_refresh",
                       snapshot=observed_turn_state(next_state, faction_key) if next_state is not None else None,
                       combat_updates=combat_updates, movement_outcomes=movement_outcomes, deal_outcomes=step_deals,
-                      followup_triggers=triggers, strategy_review_needed=delta.get("strategy_review_needed"))
+                      followup_triggers=triggers, changed_since_plan=plan_changes)
             if step >= step_limit:
                 remaining_triggers = triggers
                 break
@@ -4012,7 +4085,7 @@ def run_faction_turn(
             else:
                 break
 
-        if keep_open:
+        if keep_open and model_error is None:
             assert active_sessions is not None
             stack.pop_all()
             active_sessions[faction_key] = session
@@ -4102,6 +4175,7 @@ def run_faction_turn(
         "combat_updates": combat_history,
         "session_kind": session_kind,
         "followup_triggers": followup_triggers,
+        "model_error": model_error,
         "state_writer_batches": batches,
         "state_writer_acks": acks,
         "updated_memory": updated_memory,

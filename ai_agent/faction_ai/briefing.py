@@ -2375,7 +2375,8 @@ def build_briefing(
             "public_order": reg.get("public_order"),
             "sanitation": reg.get("sanitation"),
             "squalor": reg.get("squalor"),
-            "garrison_unit_count": garrisons[rkey]["unit_count"],
+            # The game's own count is the field army standing inside, if there is one. Show what stays when it leaves.
+            "garrison_unit_count": garrisons[rkey].get("units_with_roster_data", garrisons[rkey]["unit_count"]),
             "slots": slots_summary,
             "build_options": build_options,
         }
@@ -2507,6 +2508,7 @@ def build_briefing(
             if dist is not None and dist <= eff_nearby_radius:
                 nearby_armies.append(_build_nearby_army_entry(army, dist=dist))
 
+        is_rebel_fac = "rebel" in str(other_key).lower()
         nearby_regions: list[dict[str, Any]] = []
         for rkey in other.get("regions") or []:
             reg = region_by_key.get(rkey)
@@ -2520,16 +2522,17 @@ def build_briefing(
                 if closest_war_target is None or dist <= closest_war_target[0]:
                     closest_war_target = (dist, "region", (rkey, reg))
             if rkey in adjacent_other_keys or (dist is not None and dist <= eff_nearby_radius):
-                nearby_regions.append(
-                    _build_nearby_region_entry(
-                        rkey,
-                        reg,
-                        garrisons[rkey],
-                        dist=dist,
-                        is_adjacent=rkey in adjacent_other_keys,
-                        siege_row=(siege_by_region or {}).get(rkey),
-                    )
+                nr_entry = _build_nearby_region_entry(
+                    rkey,
+                    reg,
+                    garrisons[rkey],
+                    dist=dist,
+                    is_adjacent=rkey in adjacent_other_keys,
+                    siege_row=(siege_by_region or {}).get(rkey),
                 )
+                if is_rebel_fac and int(nr_entry.get("garrison_unit_count") or 0) == 0:
+                    nr_entry["is_ruin"] = True
+                nearby_regions.append(nr_entry)
 
         if other_key in war_set and not nearby_armies and not nearby_regions and closest_war_target is not None:
             t_dist, t_kind, t_obj = closest_war_target
@@ -2548,7 +2551,6 @@ def build_briefing(
             else:
                 nearby_armies.append(_build_nearby_army_entry(t_obj, dist=t_dist))
 
-        is_rebel_fac = "rebel" in str(other_key).lower()
         is_tactical = (
             other_key in war_set
             or other_key in ally_set
@@ -2574,7 +2576,7 @@ def build_briefing(
             continue
 
         relation = _relation_to(own, other_key)
-        if is_rebel_fac and nearby_armies and relation == "neutral":
+        if is_rebel_fac and relation == "neutral":
             relation = "at_war"
         other_entry: dict[str, Any] = {
             "key": other_key,
@@ -2625,6 +2627,45 @@ def build_briefing(
             other_factions.append(other_entry)
         else:
             diplomatic_ring_candidates.append((float(min_other_dist), other_key, other_entry))
+
+    # state_reader does not export the `rebels` faction in `factions`, so ruined or rebel-held
+    # regions owned by `rebels` would otherwise be invisible as targets.
+    unlisted_rebel_regs = [
+        (rkey, reg)
+        for rkey, reg in sorted(region_by_key.items())
+        if (owner_k := str(reg.get("owner") or "")) and "rebel" in owner_k.lower() and owner_k not in faction_by_key
+    ]
+    if unlisted_rebel_regs:
+        rebel_nearby: list[dict[str, Any]] = []
+        rebel_min_dist: float | None = None
+        for rkey, reg in unlisted_rebel_regs:
+            dist, _ = nearest_own_ref(reg.get("x"), reg.get("y"))
+            if rkey in adjacent_other_keys or (dist is not None and dist <= nearby_radius):
+                if dist is not None and (rebel_min_dist is None or dist < rebel_min_dist):
+                    rebel_min_dist = dist
+                entry = _build_nearby_region_entry(
+                    rkey,
+                    reg,
+                    garrisons[rkey],
+                    dist=dist,
+                    is_adjacent=rkey in adjacent_other_keys,
+                    siege_row=(siege_by_region or {}).get(rkey),
+                )
+                if int(entry.get("garrison_unit_count") or 0) == 0:
+                    entry["is_ruin"] = True
+                rebel_nearby.append(entry)
+        if rebel_nearby:
+            rebel_key = str(unlisted_rebel_regs[0][1].get("owner") or "rebels")
+            rebel_entry: dict[str, Any] = {
+                "key": rebel_key,
+                "name": "Rebels / Ruins",
+                "relation": "at_war",
+                "total_regions": len(unlisted_rebel_regs),
+                "nearby_regions": rebel_nearby,
+            }
+            if rebel_min_dist is not None:
+                rebel_entry["distance"] = rebel_min_dist
+            other_factions.append(rebel_entry)
 
     if diplomatic_ring_candidates:
         diplomatic_ring_candidates.sort(key=lambda item: (item[0], item[1]))

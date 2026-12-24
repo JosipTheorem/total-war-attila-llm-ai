@@ -1323,3 +1323,102 @@ All from `stress30_v2/checkpoints/turn_026.save`; protected files restored and S
   - Verified in `turn-audit.jsonl`: `quiet_cities` active on both T1 and T2 (Alexandria, Berenice, Oxyrhynchus, ... folded to `{key, name, x, y}`), `levy_pool` omitted, `upkeep_cost: 0` omitted.
   - Teardown: `auto_save.save`, `Quick Save.save`, `used_mods.txt` restored with `sha256_ok=True`, disposable save removed.
 - **Not tested live:** interactive WebView2 GUI click-through at 960x720, Step-2/3 follow-up buildables (both turns finished in 1 step), `target_retreated` field-army chase, `stance_reset_before_attack_wait`, and a full `build_release.py` exe build run.
+
+## 2026-12-23: late turn preparation is no longer dropped (offline only)
+
+- **Problem (100-turn WRE/ERE run):** on 9 of 34 late ERE turns (T84, 88-91, 94, 98-100) the watcher continued without the `prepared` payload, so the model got estimated build options, no busy slots and no incoming offers. Attila then refused 46 of 57 constructions and all 15 repairs. On the other late ERE turns it refused 24 of 194 constructions.
+- **Cause:** when the native turn takes longer than 2.15 s, `wait_for_faction_about_to_end_turn` probes the game. Lua answers that probe inside the same turn event, just before it runs the prep command. The watcher saw the right phase, found no prep result yet and went on without it.
+- **Fix:** after such a probe the watcher waits up to 2 s for the prep result (checked every 40 ms). A failed preparation ends the wait at once. If nothing arrives, the turn continues as before and the log says so. Turns whose preparation is already there are not delayed. No Lua or DLL change.
+- **Offline (Linux):** the new test fails on the old code and passes now. With real files and a preparation written 0.5 s after the probe, the old code loses it and the new code keeps it.
+- **Not tested:** a live campaign. On those 9 turns the game was busy for another 0.5-0.8 s, so 2 s should be enough.
+
+## 2026-12-23: one failed AI call no longer costs the turn or stops the launcher (offline only)
+
+- **Problem:** any error from the AI app or the state reader threw away the whole turn, including the memory of orders already sent. In the launcher it also stopped the session. During a usage limit every turn failed again with the armies locked.
+- **Retry:** a failed model call is repeated once, after 3 s, in a fresh session with the full context. Orders are never sent twice. An unanswered state request is repeated (see the next entry). If a later step still fails, the turn ends with what was already done and the memory is saved. A second failure after a court talk uses the plan made before it.
+- **Usage limit:** `ai_agent/usage_limits.py` recognises the limit messages of Claude Code, Codex and Antigravity and reads the reset time. There is no retry. All factions on that AI app (or that model family, for a model-only limit) go to Attila's own AI: their holds are cancelled, so their armies move. At the reset time plus one minute the watcher takes them back from their next full turn, and the model's memory says which turns it did not play. Without a readable time the pause is 30 min. After two ordinary failures it is 5 min.
+- **Scope:** `watch_turns(native_ai_fallback=True)` / `--native-ai-fallback`. The launcher uses it. Test and video runners do not, so they still stop on a failed turn.
+- **Known limit:** in the turn that discovers the limit, that faction is already held and stands still.
+- **Offline (Linux):** 17 tests in `tests/test_ai_unavailable.py` and one launcher test, with a fake AI app and a fake game. The rest of the suite gives the same results as before.
+- **Not tested:** a real usage limit, a live campaign and the Windows window. To check live: after `clear_pending` the paused factions really move, and the AI takes over again after the reset.
+
+## 2026-12-23: a state answer is no longer missed for 15 s (offline only)
+
+- **Problem:** the three loops that wait for `state.json` (`run_turn.refresh_live_state`, `launch_continue.read_campaign_state`, `state_reader/read.py`) marked the file as seen before opening it. If Windows had it locked at that moment, the answer was never read and the wait ran to its limit. In the WRE/ERE run one read on T100 took 15.01 s and the next request was answered in 0.1 s. The other 602 reads took at most 0.22 s. The logs cannot prove that this was the cause.
+- **Fix:** the file counts as seen only after a successful read. `refresh_live_state` also sends a new request every 3 s and accepts the answer to any of them. The limit stays 15 s. No Lua change.
+- **Offline (Linux):** with a fake game and a file that is locked once, all three loops failed before and now read the answer on the next look (20-30 ms later). A lost request is repeated.
+- **Not tested:** real Windows file locks and a live campaign.
+
+## 2026-12-23: strategic plans are kept and the model is told what changed (offline only)
+
+- **Problem (WRE/ERE run):** of 109 background strategy reviews, 32 were thrown away on arrival: 18 with "We already hold X", 13 because a named army was gone and 1 because a city had changed owner. The 18 came from army tasks such as "attack Vithericus north of Aquileia", which name our own city. The same check also retired stored plans every turn, and each retired plan started a new review at once: 59 of the 109 reviews.
+- **Change:** no plan is rejected or retired any more. `strategic_plan.changed_since_plan` lists plain facts that differ from when the plan was made: ownership of the regions it names, required war or peace, and armies that no longer exist. The Strategist sees the same list. Attack tasks near our own city are no longer removed from the prompt. The model's own `current_goal` and `plan_notes` are dropped only when the Strategist asks for it.
+- **Reviews:** they still run every 3 turns and after a lost or captured city, a new war, the end of all wars or the loss of an army of 6+ units (at most every 2 turns). A changed fact alone starts neither a review nor a follow-up step. By the turn snapshots this would have been about 59 reviews instead of 109.
+- **Offline (Linux):** the saved plans of the run were replayed through the new code: none is lost. Two tests cover the list and the attack near our own city.
+- **Not tested:** a live campaign, and whether the model plays better with a plan that is up to 3 turns old plus the list.
+
+## 2026-12-23: letters between courts are written with complete data (offline only)
+
+- **Problem (WRE/ERE run):** 23 letters in 18 turns said that trade had lapsed although it stood, one court denied owning Dyrrhachium, and courts wrote that a destroyed army "no longer answers".
+- **Causes:** a mid-turn state request asked for full data only for the acting faction and the player, so the court that answers had no trade list. Calm cities of large realms were sent only as a count. The answering court's memory is from its own turn, so an army lost since then was missing without a reason.
+- **Fix:** every state request now names all AI courts of the session. `calm_interior_regions` lists the city names. A lost army is written to `milestones` with its last battle, for example "Lost Sextus Gurges's 20-unit army near Aquileia; last battle: decisive defeat against Ybor (Alamans)"; the answering court gets the same line. The battle comes from the game's own events.
+- **Size:** the city names add about 375 bytes to a reply prompt of about 25,400 bytes (at most 562).
+- **Offline (Linux):** replayed on the run's snapshots. The new line names the last battle for 46 of 56 lost armies; the other 10 have no battle event. One new test.
+- **Left alone:** letters that announce an order which is refused afterwards, and memory after a repeated turn.
+- **Not tested:** a live campaign.
+
+## 2026-12-23: entering an own city always uses the game's own order (offline only)
+
+- **Problem (WRE/ERE run):** `join_garrison` was sent only within 6 tiles of the city. From farther away the army got the city's coordinates. It cannot stand on that tile, so it stopped beside the city, often on the far side: WRE sent army 847 to Salona on every turn from T13 to T25 and it jumped between (369, 415) and (381, 408). Seven such cases cost 32 army turns.
+- **Evidence for the order:** near the city it worked as a second attempt in 88 of 90 cases and as the first order in 65 of 73.
+- **Change:** `enter_settlement`, and a `move_army` aimed at an own city's tile, send `join_garrison` from any distance. Coordinates are sent only if the army did not move at all. An army that is on its way gets no second order that turn.
+- **Trade-off:** the game now chooses the route, so our detours around enemy zones of control are not used for this order.
+- **Offline (Linux):** one test covers the order from about 170 tiles, the fallback and an army on its way.
+- **Not tested, needs a live game:** whether Attila accepts `join_garrison` from 8, 15 and 40+ tiles, and whether an army that needs several turns keeps marching. If it does not, the fallback keeps the old behaviour and `retry_method: settlement_coordinates` shows in the movement log.
+
+## 2026-12-23: the same-turn army lock is removed (offline only)
+
+- **Problem (WRE/ERE run):** an army that had moved or attacked in an earlier step was refused every further move, city entry, hold or attack that turn unless a new enemy, a battle or a stuck move had been seen. 39 orders were refused this way. In 30 of the 32 cases with a movement reading the army had 25-100% of its movement left. 18 of the 39 wanted to enter an own city.
+- **Change:** `locked_committed_orders` and its exceptions are gone. The game's movement points and the existing `can_move` check are the limit. The follow-up prompt still lists `committed_orders` and says that an army with movement left can take a new order. An identical `move_army` to the same tile in the same turn is still refused.
+- **Trade-off:** the lock was added because a model sometimes took back its first move. That can happen again, and so can moving a supporter away. Watch both in the next run.
+- **Offline (Linux):** the test that expected the refusal now expects the second move to pass.
+- **Not tested:** a live campaign.
+
+## 2026-12-23: far city attacks stay attacks, and the one-turn radius is 37 tiles (offline only)
+
+- **Why armies died in the open (WRE/ERE run):** 32 field armies of 10+ units were destroyed in the open by an enemy attack. 22 of them stood there after an order that did not complete: 13 attacks without a battle, 7 that did not get into an own city and 2 city attacks that our code had turned into a walk. In some of the 13 the target may have retreated.
+- **Far attacks:** `attack_settlement` from more than 30 tiles (or a path over 35) was replaced by a `move_army` to a tile near the city. That happened 47 times and the game refused the tile 10 times, for example Abundatius against Verona on T72. He then stopped between the cities and was destroyed, and Mediolanum fell. `_stage_long_range_attack_settlement` is removed: the attack goes to the game from any distance, as entering an own city already does. In the same run 12 attacks from more than 30 tiles had gone out unchanged. 3 armies did not move, and one took its city from 44 tiles.
+- **Radius:** `THREAT_1TURN_RADIUS` 30 -> 37 tiles, a full turn on open ground. 82% of 354 attacks on the two empires came from within it, 68% from within 30. Replayed on the snapshots, the warning on our own armies covers 27 of the 74 that were attacked instead of 20, and is shown for 168 of 1,807 army turns instead of 96. 42 tiles would add one more hit and 46 more warnings. Prompt size does not change (+33 bytes).
+- **Offline (Linux):** `tests/test_long_range_attack_staging.py` now checks that the attack order is kept at 20 and 60 tiles.
+- **Not tested, needs a live game:** what the engine does with an attack that needs more than one turn.
+
+## 2026-12-23: own cities show their real garrison (offline only)
+
+- **Problem:** the game's `garrison_unit_count` is the size of a field army standing in the city. The briefing passed it on, so Mediolanum showed 20 on T72 although 6 units stay when the army leaves. In the WRE/ERE run 399 of 732 own cities with an army inside showed the army's size.
+- **Change:** `our_faction.regions[].garrison_unit_count` is the static garrison from the unit lists when the two numbers differ. Foreign cities are unchanged: there the higher number is the safer estimate, and armies inside are listed separately.
+- **Offline (Linux):** replayed on the snapshots, 1 of the 732 still equals the army's size (Alexandria, T1). One new test.
+
+## 2026-12-23: independent review of the day's changes (offline only)
+
+- A fresh Opus agent that did not write the code reviewed everything changed since the 2026-12-22 package. It found four problems, none of high severity. All were confirmed and fixed:
+  1. `changed_since_plan` called an army lost when only its general had changed (the army keeps `force_cqi` and gets a new `cqi`). It now says who leads it, and its task stays in the prompt.
+  2. During a usage-limit pause a second faction that the game was already holding was dropped from the watch list. It is now kept and released normally. Whether this could have frozen the game is not known.
+  3. `committed_orders` kept an army's first move after it got a second one. The latest order is listed now.
+  4. The texts "5-hour limit reached" and "out of extra usage" were not recognised as usage limits.
+- **Offline (Linux):** new tests for 1, 2 and 4 fail on the reviewed code and pass now.
+- **Open checks for a live game** are listed in `PROVJERE_WINDOWS.md`. The owner decides when each one is done.
+
+## 2026-12-23: Windows live verification of 2026-12-22 & 2026-12-23 fixes on main
+
+- **B1 (`join_garrison` from afar, Vanilla ERE T1 disposable `AI_VANILLA_AKSUM.save`):** verified live — `Vindonius` at `24.8` tiles -> `att_reg_asia_cyzicus` (`moved=24.8`, `dist_after=0.0`, `in_settlement=True`); `Anicius Probinus` at `41.1` tiles -> `att_reg_aegyptus_oxyrhynchus` (`moved=41.1`, `dist_after=0.0`, `in_settlement=True`).
+- **B2 (`attack` on city >30 tiles, Vanilla ERE T1):** verified live — `Flavius Abundatius` at `72.7` tiles -> `att_reg_osroene_nisibis` (`moved=50.6`, `dist_after=23.3`, `ack_ok=True`).
+- **D4 (`set_stance DEFAULT` + attack via `executor.submit_batches`, Vanilla ERE T1):** verified live for all three stances — `MARCH` (`0.266 s`, `moved=45.3`), `SET_CAMP` (`0.250 s`, `moved=54.6`), `MUSTER` (`0.266 s`, `moved=32.0`), all ended in `DEFAULT` and marched toward their targets.
+- **B6 (own-city static garrison & 37-tile radius, Vanilla ERE T1):** verified live — 37 own cities updated from raw `0` to static garrison (`3`), `THREAT_1TURN_RADIUS=37.0`.
+- **D1 (follow-up buildables, 4-turn `claude / haiku / low` on ERE):** verified live — 3 of 4 turns ran 2 steps with `build_or_repair_retry`, 55 valid orders, 0 `not in build_options` rejections, 0 errors.
+- **B4 (usage-limit pause & resume, 0-LLM `watch_turns(native_ai_fallback=True)` on ERE+WRE):** verified live — injected `ModelUnavailableError` ("5-hour limit") on ERE T1 -> emitted `ai_unavailable` for both factions, cancelled WRE's T1 hold (`clear_pending`), 3/3 End Turns completed with zero freeze, emitted `ai_available` after pause expiry and resumed both ERE and WRE on T2 and T3.
+- **A2 (`raise_army` + `recruit_units` fixed in `executor.py` and verified live):** `submit_batches` now strips inline `recruit_units` from immediate `raise_army` calls (avoiding Lua's same-tick recruit before `MUSTER` applies), sends `set_stance MUSTER` for the returned `character_cqi`, waits for `MUSTER` via `_submit_recruitment_after_muster`, dispatches `recruit_unit`, and populates `return_value.recruited`. Verified live on Vanilla ERE T1 (`submit_batches` completed in `0.484 s`: `raise_army` `ok=True`, `2/2` `att_rom_cohors` queued `ok=True`); new unit test `test_raise_army_recruit_units_waits_for_muster_before_recruiting` passes.
+- **A1 (multiple `cm.attack()` calls in one batch dropped earlier attacks — fixed in `executor.py` and verified live):** reproduced on disposable `video/wre_opus_ere_sonnet_100t/checkpoints/autosave_after_turn_066.save` (WRE T65, 3 attacks: `879`, `1613 -> Pompaelo`, `1593`): sending all 3 in one batch left `1613` unmoved at `(140,367)` (`mp=0`, Pompaelo unchanged) while `1593` moved; splitting to 1 `attack` per immediate batch (`ATTACK_BATCH_GAP_S = 0.35`, bundle-excluded) in `executor.py` executed all 3 in `0.813 s`, with `1613` marching `18.4` tiles to `(131,383)` and capturing Pompaelo and `1593` marching to `(193,523)`. New unit test `test_multiple_attacks_are_split_into_separate_immediate_batches` passes.
+- **C1 (ruins & rebel-held cities — live-verified engine order + implemented):** live 0-LLM probes on disposable `autosave_after_turn_066.save` (WRE T65) confirmed `attack_settlement` captures rebel-held `att_reg_lugdunensis_lugdunum` (`gar=20`) and resettles empty ruin `att_reg_pannonia_sopianae` (`gar=0`, `33.1` tiles, `MoveOrderMgr::AttackGarrison`, army `str 100 -> 50%`, `in_settle=True`, no popup). `briefing.py` now adds unlisted nearby `rebels` regions to `notable_factions` (with `is_ruin: true` when `garrison_unit_count == 0`), `planner.py` adds a 1-line factual ruin note when present; unit test passes.
+- **C2 (`rebels` pseudo-faction exported safely in `state_reader/scripting.lua` — live-verified on T55 & T60):** Attila's `world:faction_list()` omits `"rebels"` and calling diplomacy/attitude/CAI methods on it crashes with `0xc0000005`. `state_reader/scripting.lua` now locates `"rebels"` via `region:owning_faction()` outside `active_ifaces` and exports only its safe `regions`, `characters`, and `forces` (no diplomacy queries); `briefing.py` marks empty rebel ruins with `is_ruin: true` and sets `relation: "at_war"` in the main loop too. Verified live (0-LLM) on disposable `autosave_after_turn_056.save` (T55) and `autosave_after_turn_061.save` (T60): exported 33–34 rebel regions and real rebel armies (`cqi=1879` 4u raiding Eboracum, `cqi=1805` 13u besieging Augusta Treverorum, `cqi=1906` 16u in Lugdunum, `cqi=1321` 13u in Carthago Nova), automatically firing `rebel_army_present: true`, `threatened: true`, and `raiding_home_soil: true` with zero crashes; unit test `test_exported_rebels_faction_flags_rebel_army_present_and_marks_ruins` passes.
+- **C3 (cheaper court talks & leaner prompt memory — implemented offline):** same-session `build_court_followup_prompt` omits `draft_orders` and accepts `{"keep_draft": true}` (fresh-session retry still includes the draft); `memory_for_prompt()` omits `locked_slots`, trims routine build/recruit echo lines + `0x...` pointers from `last_order_results.succeeded`, and strips routine receipt boilerplate from older `recent_history` entries (keeping the latest turn verbatim); unit tests pass.
+- **Teardown:** every run restored `auto_save.save`, `Quick Save.save`, and `used_mods.txt` with `sha256_ok=True` and removed the disposable save.

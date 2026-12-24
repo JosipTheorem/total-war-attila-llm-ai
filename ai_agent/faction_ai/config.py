@@ -195,8 +195,9 @@ NEUTRAL_THREAT_MAX_ATTITUDE: int = 5
 LLM_CONTROLLED_FACTIONS: set[str] = set()
 # Named multi-turn land movement goals (enter_settlement, rally_with, stage_near_settlement).
 DIRECTED_MOVEMENT_ENABLED: bool = True
-# Straight-line screening radius for potential relief. Terrain and movement determine actual reach.
-THREAT_1TURN_RADIUS: float = 30.0
+# Straight-line radius within which an army counts as one turn away: a full turn on open ground (action points 3168,
+# about 86 per tile). In the 100-turn WRE/ERE run 82% of 354 attacks on us came from within it, 68% from within 30.
+THREAT_1TURN_RADIUS: float = 37.0
 
 # Timeout in seconds for each AI call, including a follow-up call. 300 s since 15 Dec 2026: Player2's
 # default model needed 113 s for one real turn prompt (9k tokens in), and 60-180 s limits timed out.

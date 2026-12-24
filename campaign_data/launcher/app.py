@@ -119,6 +119,12 @@ def describe_event(record: dict[str, Any]) -> str:
         message = "Freed GPU memory · unloaded " + ", ".join(str(m) for m in record.get("models") or [])
     elif event in ("pruned_dead_factions", "courts_eliminated"):
         message = "Eliminated faction(s) · " + ", ".join(str(k) for k in record.get("factions") or [])
+    elif event == "ai_unavailable":
+        message = f"{record.get('agent')} unavailable · Attila plays {len(record.get('factions') or [])} faction(s) until {record.get('until')} · {record.get('reason')}"
+    elif event == "turn_skipped":
+        message = f"Turn skipped · {record.get('faction_key')} · {record.get('reason')}"
+    elif event == "ai_available":
+        message = f"Trying the AI again · {', '.join(record.get('factions') or [])}"
     elif event == "save_backed_up":
         message = f"Save backup · {record['path']}"
     elif event in ("hold_armed", "turn_held", "ready", "install_complete", "uninstall_complete"):

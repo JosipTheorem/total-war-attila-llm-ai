@@ -51,7 +51,6 @@ while time.monotonic() < deadline:
             st = STATE.stat()
             sig = (st.st_mtime_ns, st.st_size)
             if sig != last_sig:
-                last_sig = sig
                 with STATE.open("rb") as fh:
                     head = fh.read(512).decode("utf-8", errors="ignore")
                 matched = any(m in head for m in markers)
@@ -65,6 +64,7 @@ while time.monotonic() < deadline:
                     sys.stdout.reconfigure(encoding="utf-8")
                     print(text)
                     raise SystemExit(0)
+                last_sig = sig  # only after a successful read: Windows can lock the file for a moment
         except OSError:
             pass
     time.sleep(0.02)

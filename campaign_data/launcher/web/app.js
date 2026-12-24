@@ -479,10 +479,13 @@
     $("simple-setup").classList.toggle("hidden", state.show_controls);
     $("simple-running").classList.toggle("hidden", !state.show_controls);
     if (state.show_controls) {
-      $("simple-running-title").textContent = state.phase === "starting" ? "Connecting to your campaign…" : state.phase_label;
+      $("simple-running-title").textContent =
+        state.phase === "starting" ? "Connecting to your campaign…" : state.ai_pause ? "Attila plays your rivals for now" : state.phase_label;
       $("simple-running-text").textContent =
         state.phase === "starting"
           ? "Keep Attila open. This can take a minute while the campaign loads."
+          : state.ai_pause
+          ? state.ai_pause
           : `Go back to Attila and play. Press ${state.overlay_hotkey_label} in the game to write to your rivals.`;
       const pills = $("simple-rivals");
       pills.replaceChildren(
