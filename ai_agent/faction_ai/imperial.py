@@ -19,7 +19,8 @@ from .planner import (
     _compact_our_faction_for_prompt,
     _invoke_agent_text,
     _order_schema_text,
-    _prepare_memory_for_turn_prompt,
+    _memory_json,
+    _shorten,
     _strip_json_fences,
     format_leader_profile_block,
     has_attrition_or_replenish_cues,
@@ -788,6 +789,8 @@ def build_governor_prompt(
     if config.COMPACT_OUR_FACTION and isinstance(b_json.get("our_faction"), dict):
         b_json["our_faction"] = _compact_our_faction_for_prompt(b_json["our_faction"])
 
+    b_json, ascii_map = _shorten(b_json, ascii_map)
+
     ruler_block = format_leader_profile_block(gov_briefing)
     intruder_clause = "assess `home_raid` intruders inside your provinces, " if include_war_initiative else ""
     sections = [
@@ -952,10 +955,10 @@ def build_emperor_prompt(
         emp_rules,
         "",
         "=== YOUR MEMORY FROM PREVIOUS TURNS ===",
-        json.dumps(_prepare_memory_for_turn_prompt(memory, briefing), **_COMPACT_JSON),
+        _memory_json(memory, briefing),
         "",
         f"=== TURN {briefing.get('turn')} IMPERIAL COUNCIL BRIEFING ===",
-        json.dumps(payload, **_COMPACT_JSON),
+        json.dumps(_shorten(payload, "")[0], **_COMPACT_JSON),
     ]
     if chat_recipients:
         recipients = ", ".join(sorted(chat_recipients))

@@ -17,6 +17,7 @@ STATE_WRITER_DIR = app_paths.state_writer_dir()
 
 import write as sw_write  # noqa: E402
 from . import config
+from .prompt_format import MAX_RECRUIT_COUNT, expand_recruit_counts
 from .terrain_map import (
     TerrainMap, check_cross_sea_embark,
     nearby_land_move, nearest_boarding_tile, route_move_waypoints,
@@ -337,6 +338,39 @@ def _attack_support_error(
     return None
 
 
+_ACTING_ORDERS = ("move_army", "enter_settlement", "rally_with", "stage_near_settlement", "attack_army", "attack_settlement")
+_RESTING_STANCES = ("MUSTER", "SET_CAMP", "AMBUSH", "RAIDING")
+
+
+def acting_cqis(orders: list[Any]) -> set[int]:
+    """Armies with a move or attack among these orders."""
+    return {o["cqi"] for o in orders if isinstance(o, dict) and o.get("type") in _ACTING_ORDERS and _is_int(o.get("cqi"))}
+
+
+def split_later_orders(orders: list[Any]) -> tuple[list[Any], list[dict[str, Any]]]:
+    """Recruits and resting stances of armies that also move or attack: they run after that move or attack."""
+    acting = acting_cqis(orders)
+    now, later = [], []
+    for order in orders:
+        waits = isinstance(order, dict) and _is_int(order.get("cqi")) and order["cqi"] in acting and (
+            order.get("type") == "recruit_unit"
+            or (order.get("type") == "set_stance" and str(order.get("stance") or "").strip().upper() in _RESTING_STANCES)
+        )
+        (later if waits else now).append(order)
+    return now, later
+
+
+def recruit_cost(orders: list[dict[str, Any]], briefing: dict[str, Any]) -> int:
+    """Gold the recruits among these orders will need, by the highest listed price of each unit."""
+    prices: dict[str, int] = {}
+    for army in (briefing.get("our_faction") or {}).get("armies") or []:
+        for option in army.get("recruit_options") or []:
+            key = option.get("unit_key")
+            prices[key] = max(prices.get(key, 0), int(option.get("cost") or 0))
+    recruits = [o for o in expand_recruit_counts(orders) if isinstance(o, dict) and o.get("type") == "recruit_unit"]
+    return sum(prices.get(o["unit_key"], 0) for o in recruits if isinstance(o.get("unit_key"), str))
+
+
 def validate_orders(
     orders: list[dict[str, Any]],
     briefing: dict[str, Any],
@@ -351,6 +385,7 @@ def validate_orders(
     With `native_construction` (or a briefing marked `native_construction`) every city order is refused.
     """
     native_construction = native_construction or bool(briefing.get("native_construction"))
+    orders = expand_recruit_counts(orders)
     own = briefing.get("our_faction") or {}
     own_key = own.get("key")
     player_key = briefing.get("player_faction_key")
@@ -844,6 +879,9 @@ def validate_orders(
                 continue
             if army.get("is_at_sea") and not army.get("in_port"):
                 rejected.append({"order": order, "reason": f"army {cqi} is embarked in open sea and cannot recruit outside port"})
+                continue
+            if "count" in order:  # a usable count was expanded above
+                rejected.append({"order": order, "reason": f"recruit_unit count must be a whole number from 1 to {MAX_RECRUIT_COUNT}"})
                 continue
             rec_done = recruit_counts.get(cqi, 0)
             recruit_limit = config.MAX_RECRUITS_PER_ARMY_PER_TURN
@@ -2070,12 +2108,15 @@ def build_state_writer_batches(
     immediate_actions = [act for act in immediate_actions if act not in post_reset_attacks]
     # Attila drops earlier cm.attack() calls when multiple attacks run in the same Lua tick:
     # keep at most one attack in the main immediate batch and send each extra attack in its own batch.
+    # An attack also halts every army still marching in the same tick (live, 26 Dec 2026: 38 tiles alone, 18 with an
+    # attack in the packet), so with marches in the main batch every attack gets its own batch after them.
     extra_immediate_attacks: list[dict[str, Any]] = []
+    marches = any(act["type"] in ("move_to", "join_garrison") for act in immediate_actions)
     seen_immediate_attack = False
     kept_immediate: list[dict[str, Any]] = []
     for act in immediate_actions:
-        if act["type"] == "attack":
-            if seen_immediate_attack:
+        if act["type"] == "attack" or (marches and act["type"] == "initiate_siege_assault"):
+            if marches or seen_immediate_attack:
                 extra_immediate_attacks.append(act)
                 continue
             seen_immediate_attack = True
@@ -2479,6 +2520,8 @@ def submit_batches(
         and not any(a.get("after_stance_reset") for a in immediate_actions)
         and not any(a.get("type") == "raise_army" and a.get("recruit_units") for a in immediate_actions)
         and sum(1 for a in immediate_actions if a.get("type") == "attack") <= 1
+        and not (any(a.get("type") in ("move_to", "join_garrison") for a in immediate_actions)
+                 and any(a.get("type") in ("attack", "initiate_siege_assault") for a in immediate_actions))
         and callable(getattr(sw_write, "build_command_bundle", None))
     ):
         has_siege_chain = any(

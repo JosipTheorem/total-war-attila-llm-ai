@@ -446,9 +446,110 @@ class TestAgyAgent(unittest.TestCase):
         old = agy_client.build_command("agy", model="m", help_text="Usage of agy.exe:\n  --model  Model\n")
         self.assertNotIn("--disable-slash-commands", old)
         self.assertNotIn("--sandbox", old)
-        new = agy_client.build_command("agy", model="m", help_text=AGY_HELP)
+        self.assertNotIn("--no-server", old)
+        new = agy_client.build_command("agy", model="m", help_text=AGY_HELP + "  --no-server  Embedded server\n")
         self.assertIn("--disable-slash-commands", new)
         self.assertIn("--sandbox", new)
+        self.assertIn("--no-server", new)
+
+    def test_agy_cleans_up_temp_conversations_on_success_timeout_and_session_close(self) -> None:
+        cid1 = "11111111-2222-3333-4444-555555555555"
+        cid2 = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+        cid3 = "99999999-8888-7777-6666-555555555555"
+        help_with_conv = AGY_HELP + "  --no-server  Embedded server\n  conversations  Manage saved conversations\n"
+
+        # 1) extract_conversation_ids extracts unique valid UUIDs from init/step_update/result
+        raw_ndjson = "\n".join([
+            json.dumps({"event": "init", "conversation_id": cid1, "init": {"model": "m"}}),
+            json.dumps({"event": "step_update", "step_update": {"conversation_id": cid1, "state": "DONE"}}),
+            json.dumps({"event": "result", "result": {"conversation_id": "", "status": "ERROR"}}),
+            json.dumps({"event": "result", "result": {"conversation_id": "not-a-uuid", "status": "SUCCESS"}}),
+        ])
+        self.assertEqual(agy_client.extract_conversation_ids(raw_ndjson), [cid1])
+
+        cleaned: list[tuple[str, list[str]]] = []
+
+        def fake_cleanup_now(exe: str, ids: list[str], **_kw) -> None:
+            cleaned.append((exe, list(ids)))
+
+        # 2) send_message cleans conversation on normal completion AND on TimeoutExpired
+        ok_out = "\n".join([
+            json.dumps({"event": "init", "conversation_id": cid1}),
+            json.dumps({"event": "result", "result": {"conversation_id": cid1, "status": "SUCCESS", "response": "OK"}}),
+        ])
+        with mock.patch.object(agy_client, "cli_help", return_value=help_with_conv), \
+             mock.patch.object(agy_client, "find_agy", return_value="C:/fake/agy.exe"), \
+             mock.patch.object(agy_client, "_cleanup_conversations_now", side_effect=fake_cleanup_now):
+            with mock.patch.object(
+                agy_client.subprocess,
+                "run",
+                return_value=subprocess.CompletedProcess([], 0, stdout=ok_out, stderr=""),
+            ):
+                self.assertEqual(agy_client.send_message("Ping"), "OK")
+            agy_client._flush_cleanup_queue(timeout=2.0)
+            self.assertIn(("C:/fake/agy.exe", [cid1]), cleaned)
+
+            cleaned.clear()
+            init_only = json.dumps({"event": "init", "conversation_id": cid2}) + "\n"
+            timeout_exc = subprocess.TimeoutExpired(cmd=["C:/fake/agy.exe"], timeout=10.0, output=init_only)
+            with mock.patch.object(agy_client.subprocess, "run", side_effect=timeout_exc):
+                with self.assertRaises(subprocess.TimeoutExpired):
+                    agy_client.send_message("Strategist high thinking", timeout=5.0)
+            agy_client._flush_cleanup_queue(timeout=2.0)
+            self.assertIn(("C:/fake/agy.exe", [cid2]), cleaned)
+
+            # 3) AgySession keeps conversation across intra-turn steps and cleans up ONLY on close()
+            cleaned.clear()
+            import queue as py_queue
+            q_out: py_queue.Queue[str] = py_queue.Queue()
+            step_n = {"n": 0}
+
+            class SessStdin:
+                closed = False
+
+                def write(self, data: str) -> int:
+                    step_n["n"] += 1
+                    if step_n["n"] == 1:
+                        q_out.put(json.dumps({"event": "init", "conversation_id": cid3}) + "\n")
+                    q_out.put(json.dumps({
+                        "event": "result",
+                        "result": {"conversation_id": cid3, "status": "SUCCESS", "response": f"step-{step_n['n']}"},
+                    }) + "\n")
+                    return len(data)
+
+                def flush(self) -> None:
+                    pass
+
+                def close(self) -> None:
+                    self.closed = True
+                    q_out.put("")
+
+            class SessPopen:
+                def __init__(self, *_a, **_kw) -> None:
+                    self.stdin = SessStdin()
+                    self.stdout = iter(lambda: q_out.get(), "")
+                    self.stderr = iter(())
+                    self.returncode = None
+
+                def poll(self):
+                    return self.returncode
+
+                def wait(self, timeout=None):
+                    self.returncode = 0
+                    return 0
+
+                def kill(self) -> None:
+                    self.returncode = -9
+
+            with mock.patch.object(agy_client.subprocess, "Popen", side_effect=SessPopen):
+                sess = agy_client.AgySession(model="m", timeout=5.0)
+                self.assertEqual(sess.ask("Part 1"), "step-1")
+                self.assertEqual(cleaned, [])  # MUST NOT delete mid-turn while session is open!
+                self.assertEqual(sess.ask("Part 2"), "step-2")
+                self.assertEqual(cleaned, [])
+                sess.close()
+            agy_client._flush_cleanup_queue(timeout=2.0)
+            self.assertEqual(cleaned, [("C:/fake/agy.exe", [cid3])])
 
     def test_send_message_and_session_run_in_empty_temp_dir(self) -> None:
         ndjson = json.dumps({"event": "result", "result": {"status": "SUCCESS", "response": "OK"}})

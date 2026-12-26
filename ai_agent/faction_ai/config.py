@@ -177,6 +177,37 @@ TRADE_PROBE_INTERVAL_TURNS: int = 5
 # Speculative Step-1 pre-planning & warm replan while earlier factions take their turns.
 # Off by default: the speculative draft rarely matches the final turn state, so it mostly adds tokens.
 SPECULATIVE_PREPLAN_ENABLED: bool = False
+# Plan the turn early, then let the same session review the draft against the real turn start (plan_ahead.py):
+#   "off"         -> plan only when the faction is held (default).
+#   "next"        -> while one LLM faction plays, the ones that play after it draft their turn.
+#   "click"       -> every LLM faction drafts from the End Turn click. Faster, but the drafts are older and scored
+#                    about one point of ten lower in blind tests (docs/agents/reports/faster-end-turns.md).
+#   "economy"     -> two-part turn (two_part_turn.py): from the End Turn click every LLM faction decides buildings and
+#                    diplomacy; at its own turn those orders are sent and it plans only its armies.
+#   "early"       -> every LLM faction drafts its whole turn shortly before it: the first one during the player's turn,
+#                    the others while the LLM faction before them plays. At its own turn buildings and diplomacy are
+#                    sent as drafted (impossible ones are skipped) and only army orders can still be changed.
+PLAN_AHEAD_MODES = ("off", "next", "click", "economy", "early")
+PLAN_AHEAD: str = "off"
+# "early" mode: start the army check when the faction's turn starts, while Attila still runs its own start of that turn.
+# Python compares the map again before anything is sent. False = start the check after that phase, as before.
+EARLY_ARMY_CHECK: bool = True
+# With EARLY_ARMY_CHECK: small agents correct the drafted army orders, one per front where something changed, all at the
+# same time (front_checks.py). They see their front, not the whole briefing. False = the drafting session checks everything.
+FRONT_AGENTS: bool = True
+# Longest wait for one front agent. They answered in 2-18 s in the recorded runs; twice one hung until the full timeout.
+# Then the question goes to a new process or to the drafting session.
+FRONT_AGENT_TIMEOUT_S: float = 60.0
+# After the first orders of such a turn: only the agents of fronts where something happened (battle, refused order, stuck
+# or new army, new enemy) decide what to do next. False = the drafting session decides for the whole faction.
+FRONT_FOLLOWUPS: bool = True
+# "early" mode: the army check lists only changes near the faction's armies and cities, changes to armies and cities its
+# plans name, and big armies coming closer (change_filter.py). Off: 4 replayed checks were not faster with the short list.
+PLAN_AHEAD_SHORT_CHANGES: bool = False
+# Two-part turn: share of the treasury that buildings and diplomacy may use. The rest stays for armies.
+ECONOMY_GOLD_SHARE: float = 0.75
+# Testing only: write and review drafts, log them (audit event "shadow_review"), but play a freshly planned turn.
+PLAN_AHEAD_SHADOW: bool = False
 # Instant (<1ms) policy fast-path for free routine trade/NAP/access offers without waking the LLM.
 FAST_POLICY_DIPLOMACY_ENABLED: bool = True
 # When a free peace offer is refused, Python sends one paid peace offer of this size without another model
@@ -211,6 +242,9 @@ WAR_NEARBY_RADIUS: float = 90.0
 # Compact prompt representations (set False to revert to full uncompacted JSON).
 COMPACT_NOTABLE_FACTIONS: bool = True
 COMPACT_OUR_FACTION: bool = True
+# Shorter text for the same facts (prompt_format.py) and shorter model answers ("count" for equal recruits).
+# False gives the longer prompt from before 26 December 2026. Restart the app after a change.
+COMPACT_PROMPT_TEXT: bool = True
 
 # Campaign & tactical map rendering mode ("standard" = clean sea/land Map 1 + larger target-aware 1:1 Map 2).
 TERRAIN_MAP_MODE: str = "standard"

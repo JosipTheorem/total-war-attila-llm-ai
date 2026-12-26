@@ -133,6 +133,14 @@ def run_with_tree_timeout(
         out, err = proc.communicate(input=input, timeout=timeout)
     except subprocess.TimeoutExpired as exc:
         kill_process_tree(proc)
+        try:
+            rem_out, rem_err = proc.communicate(timeout=1.0)
+            if exc.output is None and rem_out:
+                exc.output = rem_out
+            if exc.stderr is None and rem_err:
+                exc.stderr = rem_err
+        except (OSError, subprocess.SubprocessError, ValueError):
+            pass
         for stream in (proc.stdin, proc.stdout, proc.stderr):
             if stream is not None:
                 try:

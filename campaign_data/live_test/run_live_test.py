@@ -126,6 +126,12 @@ class Plan:
     directed_movement: bool = True
     construction: str = config.CONSTRUCTION_MODE
     export_final_save: str | None = None
+    ai_by_faction: dict[str, config.AISettings] = field(default_factory=dict)
+    plan_ahead: str = config.PLAN_AHEAD
+    shadow: bool = False
+    strategic_thinking: str | None = config.STRATEGIC_THINKING
+    memory_from: Path | None = None
+    player_seconds: float = 0.0
     problems: list[str] = field(default_factory=list)
 
 
@@ -155,6 +161,8 @@ def build_plan(args: argparse.Namespace, *, save_dir: Path | None = None, game_r
     ai = config.AISettings(args.agent or config.AGENT,
                            args.model if args.model is not None else (config.MODEL if not args.agent else None),
                            args.thinking if args.thinking is not None else (config.THINKING if not args.agent else None))
+    if args.shadow and args.plan_ahead not in ("next", "click"):
+        raise ValueError("--shadow only works with --plan-ahead next or click")
     source = base_save
     if args.restore_latest:
         source = _latest_checkpoint(run_dir / "checkpoints") or base_save
@@ -167,8 +175,20 @@ def build_plan(args: argparse.Namespace, *, save_dir: Path | None = None, game_r
         max_steps=args.max_steps, pre_plan=args.pre_plan, timeout=args.timeout,
         end_turn_timeout=args.end_turn_timeout, native=args.native, imperial_mode=args.imperial_mode,
         directed_movement=not args.no_directed_movement, export_final_save=args.export_final_save,
-        construction=args.construction,
+        construction=args.construction, plan_ahead=args.plan_ahead, shadow=args.shadow,
+        strategic_thinking=args.strategic_thinking,
+        memory_from=Path(args.memory_from) if args.memory_from else None,
+        player_seconds=args.player_seconds,
     )
+    for item in args.ai or []:
+        faction, _, spec = item.partition("=")
+        parts = spec.split(":")
+        if faction not in factions or len(parts) != 3 or parts[0] not in config.AGENTS:
+            plan.problems.append(f"--ai needs FACTION=agent:model:thinking for an LLM faction, got {item!r}")
+        else:
+            plan.ai_by_faction[faction] = config.AISettings(*parts)
+    if plan.memory_from and not plan.memory_from.is_dir():
+        plan.problems.append(f"--memory-from folder not found: {plan.memory_from}")
     if not label or label in (".", "..") or Path(label).name != label or ":" in label:
         plan.problems.append("--label must be a plain folder name")
     if plan.disposable_save.exists():
@@ -208,6 +228,10 @@ def _describe(plan: Plan) -> str:
          f"| re-plans per turn={plan.max_steps} | pre-plan={plan.pre_plan} "
          f"| imperial mode={plan.imperial_mode or config.IMPERIAL_MODE} | movement goals={plan.directed_movement} "
          f"| construction={plan.construction}"),
+        *(f"AI for {fk}={ai.agent} / {ai.model} / {ai.thinking}" for fk, ai in plan.ai_by_faction.items()),
+        f"plan ahead={plan.plan_ahead}{' (shadow)' if plan.shadow else ''} "
+        f"| strategist thinking={plan.strategic_thinking} | memory from={plan.memory_from or 'this run'}"
+        f" | player turn={plan.player_seconds:g}s",
         f"export final save={plan.export_final_save or 'no'}",
         f"personality={plan.prompt_file.name} | used_mods={plan.used_mods}",
         f"output={plan.run_dir}",
@@ -439,6 +463,12 @@ def run(plan: Plan, *, kill_running: bool) -> int:
             f.unlink(missing_ok=True)
     for d in (checkpoints_dir, memory_dir, chat_dir, snapshots_dir):
         d.mkdir(parents=True, exist_ok=True)
+    if plan.fresh and plan.memory_from:
+        for fk in plan.factions:
+            if (plan.memory_from / f"{fk}.json").is_file():
+                shutil.copy2(plan.memory_from / f"{fk}.json", memory_dir / f"{fk}.json")
+    config.PLAN_AHEAD_SHADOW = plan.shadow
+    config.STRATEGIC_THINKING = plan.strategic_thinking
 
     save_dir = plan.disposable_save.parent
     log_fh = watch_log_path.open("a", encoding="utf-8")
@@ -485,7 +515,7 @@ def run(plan: Plan, *, kill_running: bool) -> int:
 
         primary, *others = plan.factions
         additional = {fk: (plan.prompt_file, memory_dir / f"{fk}.json") for fk in others}
-        ai_map = {fk: plan.ai for fk in plan.factions}
+        ai_map = {fk: plan.ai_by_faction.get(fk, plan.ai) for fk in plan.factions}
         armed: set[str] = set()
 
         def on_event(ev: dict[str, Any]) -> None:
@@ -518,8 +548,11 @@ def run(plan: Plan, *, kill_running: bool) -> int:
             timing = {k: report[k] for k in ("turn", "agent", "model", "thinking", "held_seconds", "steps_executed",
                                              "release_status", "timing", "error") if k in report}
             timing.update({"faction_key": fk, "recorded_at_unix": now, "watch_id": watch_id})
+            if report.get("speculative"):
+                timing["draft"] = report["speculative"]
             if report.get("planning"):
-                timing["model_calls"] = [{k: item[k] for k in ("role", "seconds", "usage", "prompt_bytes") if k in item}
+                timing["model_calls"] = [{k: item[k] for k in ("role", "step", "seconds", "usage", "prompt_bytes", "drafted", "kept",
+                                                             "changed", "draft_seconds") if k in item}
                                          for item in report["planning"] if isinstance(item, dict)]
             with io_lock:
                 turns_logged.append(row)
@@ -537,6 +570,7 @@ def run(plan: Plan, *, kill_running: bool) -> int:
                     ai_settings_by_faction=ai_map, chat_dir=chat_dir, max_steps=plan.max_steps,
                     auto_diplomacy="decline", auto_battle="autoresolve", continue_on_error=True,
                     timeout=plan.timeout, parallel_fanout=plan.pre_plan, turn_planning="current",
+                    plan_ahead=plan.plan_ahead,
                     imperial_mode=plan.imperial_mode, directed_movement=plan.directed_movement,
                     native_construction=plan.construction == "native",
                     include_faction_lore=config.INCLUDE_FACTION_LORE,
@@ -569,6 +603,7 @@ def run(plan: Plan, *, kill_running: bool) -> int:
                 break
             if step > 0:
                 _enforce_observer_peace(player, label, state=last_state)
+                time.sleep(max(0.0, plan.player_seconds))  # a person needs time for their own turn
             t0 = time.monotonic()
             _log(label, f"--- End Turn {step + 1}/{plan.turns} (from turn {current_turn}) ---")
             try:
@@ -635,6 +670,7 @@ def run(plan: Plan, *, kill_running: bool) -> int:
             "label": label, "world": plan.world, "watch_id": watch_id, "native": plan.native,
             "imperial_mode": plan.imperial_mode, "directed_movement": plan.directed_movement,
             "construction": plan.construction, "exported_save": exported,
+            "plan_ahead": plan.plan_ahead, "shadow": plan.shadow,
             "ai": {"agent": plan.ai.agent, "model": plan.ai.model, "thinking": plan.ai.thinking},
             "factions": list(plan.factions), "start_turn": start_turn, "end_turn": current_turn,
             "end_turns_completed": sum(1 for e in end_turn_timings if e["status"] == "completed"),
@@ -683,6 +719,17 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--used-mods", help="'keep' (current mod list), 'empty' (vanilla) or a used_mods.txt file to apply.")
     p.add_argument("--max-steps", type=int, default=config.MAX_TURN_STEPS, help="Re-plans per turn, 1-3 (default 3).")
     p.add_argument("--pre-plan", action="store_true", help="Pre-plan while other factions play (more tokens).")
+    p.add_argument("--ai", action="append", metavar="FACTION=agent:model:thinking",
+                   help="AI for one faction (repeatable); the others use --agent/--model/--thinking.")
+    p.add_argument("--plan-ahead", choices=config.PLAN_AHEAD_MODES, default=config.PLAN_AHEAD,
+                   help="Draft turns early and review them at the faction's own turn.")
+    p.add_argument("--shadow", action="store_true",
+                   help="With --plan-ahead: only log drafts and reviews; the played turn is planned as usual.")
+    p.add_argument("--strategic-thinking", default=config.STRATEGIC_THINKING, help="Thinking level of the strategist.")
+    p.add_argument("--memory-from", metavar="DIR",
+                   help="With --fresh: start from a copy of the faction memory files in this folder.")
+    p.add_argument("--player-seconds", type=float, default=0.0,
+                   help="Stay this long in the observer's turn before each later End Turn (for --plan-ahead early).")
     p.add_argument("--timeout", type=float, default=config.TIMEOUT_S,
                    help=f"Per model call timeout in seconds (default {config.TIMEOUT_S:g}).")
     p.add_argument("--end-turn-timeout", type=float, default=900.0, help="Per End Turn timeout in seconds.")

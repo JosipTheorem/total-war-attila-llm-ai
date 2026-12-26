@@ -131,7 +131,7 @@ def resolve_orders(
             continue
         army = armies.get(cqi) if type(cqi) is int else None
         if not army or army.get("is_navy") or army.get("is_at_sea") or army.get("is_besieging"):
-            rejected.append({"order": order, "reason": "movement goal requires an available land army"})
+            rejected.append({"order": order, "reason": _not_a_land_army(order, army, regions, armies)})
             continue
         if cqi in proposed:
             rejected.append({"order": order, "reason": "duplicate movement goal for this army"})
@@ -197,6 +197,16 @@ def resolve_orders(
                 f"no free tile was found {low:g}-{high:g} tiles from the target: each one is water, impassable, an "
                 "enemy zone of control, or already taken; use move_army to a chosen land tile")})
     return translated, rejected, proposed
+
+
+def _not_a_land_army(order: dict, army: dict | None, regions: dict, armies: dict) -> str:
+    reason = "movement goal requires an available land army"
+    if not army or army.get("is_besieging"):
+        return reason
+    target = regions.get(order.get("target_region_key")) or armies.get(order.get("target_cqi")) or {}
+    place = f"; the target is at {_xy(target)}" if _xy(target) else ""
+    return (f"{reason}: army {order.get('cqi')} is at sea. move_army works at sea, also towards a place that takes "
+            f"several turns to reach{place}")
 
 
 def validated_goals(proposed: dict, orders: list[dict]) -> dict:

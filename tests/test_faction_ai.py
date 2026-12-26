@@ -4805,8 +4805,8 @@ class TestSmartCampaignFeatures(unittest.TestCase):
             pl.config.COMPACT_NOTABLE_FACTIONS = True
             p_comp = pl.build_turn_prompt("Be brief.", {}, rich_brief)
             self.assertIn('"tactical"', p_comp)
-            self.assertIn('"gar":"20u/1320m"', p_comp)
-            self.assertIn('"role":"4cav/14inf/2rng"', p_comp)
+            self.assertIn('|gar=20u/1320m', p_comp)
+            self.assertIn('|4cav/14inf/2rng', p_comp)
             self.assertIn("mk_fact_schwyz|neutral|2r|d=79.8|rk=37|att=+5(neutral)", p_comp)
             self.assertEqual(len(rich_brief["notable_factions"]), 2)
             self.assertIn("nearby_regions", rich_brief["notable_factions"][0])
@@ -4834,7 +4834,7 @@ class TestSmartCampaignFeatures(unittest.TestCase):
             p_our_comp = pl.build_turn_prompt("Be brief.", {}, b_our)
             self.assertIn("0:primary:mk_bld_weskingdoms_castle_1", p_our_comp)
             self.assertNotIn('"cqis"', p_our_comp)
-            self.assertIn('"pct":72.5', p_our_comp)
+            self.assertIn('"3:mk_sco_t1_archers@72.5%"', p_our_comp)
             self.assertIsInstance(b_our["our_faction"]["regions"][0]["slots"][0], dict)
             pl.config.COMPACT_OUR_FACTION = False
             p_our_full = pl.build_turn_prompt("Be brief.", {}, b_our)
@@ -5277,7 +5277,7 @@ class TestSmartCampaignFeatures(unittest.TestCase):
         self.assertEqual(len(ex.validate_orders([attack], brief)[0]), 1)
         self.assertIn("assault_odds", eng["nearby_armies"][0])
         prompt = pl.build_turn_prompt("Lead Scotland.", mem.default_memory("mk_fact_scotland"), brief)
-        self.assertIn('"odds":', prompt)
+        self.assertIn('|odds=', prompt)
         self.assertNotIn("upkeep_pressure", prompt)
 
         # 2. Next-turn CAI MUSTER protection batches when mid_turn=True and protect_next_turn is set
@@ -6615,7 +6615,7 @@ class TestCompassInitiativeAndPrewarm(unittest.TestCase):
         prompt = pl.build_turn_prompt("Be bold.", mem.default_memory("mk_fact_scotland"), brief)
         self.assertIn("Home-territory intruders", prompt)
         self.assertIn("within ~5-6 tiles of the target", prompt)
-        self.assertIn('"home_raid":true', prompt)
+        self.assertIn('|home_raid', prompt)
 
     def test_agy_session_prestart_spawns_once_and_watch_turns_closes_unused(self) -> None:
         from ai_agent.agy_agent.client import AgySession
@@ -8418,7 +8418,7 @@ class TestCompassInitiativeAndPrewarm(unittest.TestCase):
         self.assertNotIn("player_faction_key", turn_p)
         self.assertNotIn("is_human_player", turn_p)
         self.assertNotIn('"human":true', turn_p)
-        self.assertIn('"vassals":["mk_fact_wales"]', turn_p)
+        self.assertIn('|vassals=mk_fact_wales', turn_p)
         self.assertIn("within ~5-6 tiles of the target", turn_p)
         self.assertIn("`enter_settlement` only for a land army", turn_p)
 

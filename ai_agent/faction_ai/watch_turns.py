@@ -85,6 +85,7 @@ BATTLE_POPUP_IDS = frozenset({"popup_pre_battle", "popup_battle_results", "autor
 ROUTINE_DIPLOMACY_ACTIONS = frozenset({"trade_agreement", "non_aggression_pact", "military_access"})
 DIP_RPC_PIPE_NAME = r"\\.\pipe\tw_attila_dip_rpc"
 MAX_EARLY_PREWARM_FACTIONS = 5
+PLAN_AHEAD_FACTIONS = 2  # how many coming factions are drafted during a hold
 
 
 def _safe_close_session(sess: Any) -> None:
@@ -516,8 +517,12 @@ def build_hold_command(
     command_id: str | None = None,
     lite_snap: bool = False,
     skip_before: bool = False,
+    prepare_briefing: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Build the FactionTurnStart command that freezes CAI movement and holds End Turn."""
+    """Build the FactionTurnStart command that freezes CAI movement and holds End Turn.
+
+    `prepare_briefing`: also describe the campaign at that moment (config.EARLY_ARMY_CHECK).
+    """
     return sw_write.build_command(
         [
             {"type": "disable_movement_for_faction", "faction_key": faction_key},
@@ -529,6 +534,7 @@ def build_hold_command(
         min_turn=min_turn,
         lite_snap=lite_snap,
         skip_before=skip_before,
+        **({"prepare_briefing": prepare_briefing} if prepare_briefing is not None else {}),
     )
 
 
@@ -1058,6 +1064,7 @@ def arm_faction_hold(
     skip_before: bool = False,
     prepare_briefing: dict[str, Any] | None = None,
     before_write: Callable[[str, str | None], None] | None = None,
+    start_briefing: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Queue the FactionTurnStart hold command (and optional FactionAboutToEndTurn prep) in state_writer."""
     hold_cmd = build_hold_command(
@@ -1065,6 +1072,7 @@ def arm_faction_hold(
         min_turn=min_turn,
         lite_snap=lite_snap,
         skip_before=skip_before,
+        prepare_briefing=start_briefing,
     )
     if prepare_briefing is not None:
         prep_cmd = sw_write.build_command(
@@ -1747,6 +1755,7 @@ def watch_turns(
     sleep_fn: Callable[[float], None] = time.sleep,
     include_faction_lore: bool = config.INCLUDE_FACTION_LORE,
     game_root: Path | None = None,
+    plan_ahead: str | None = None,
 ) -> dict[str, Any]:
     """Intercept and play AI turns. A custom hold waiter may compose the supplied tick_fn.
 
@@ -1757,6 +1766,9 @@ def watch_turns(
     """
     if turn_planning not in config.TURN_PLANNING_MODES:
         raise ValueError(f"Unknown turn planning mode: {turn_planning!r}")
+    plan_ahead = config.PLAN_AHEAD if plan_ahead is None else plan_ahead
+    if plan_ahead not in config.PLAN_AHEAD_MODES:
+        raise ValueError(f"Unknown plan-ahead mode: {plan_ahead!r}")
     def emit(event: str, **fields: Any) -> None:
         if on_event_fn is not None:
             try:
@@ -1987,7 +1999,10 @@ def watch_turns(
             return
         # When peer fan-out (`spec_pool`) is active, avoid pre-booting peers that speculative Step 1
         # will replace or that split_turn will re-key once peer preparation launches.
-        if spec_pool is not None:
+        if drafting:
+            # Drafts bring their own session: warm up the faction that starts the round (any of them in round one).
+            targets = [] if plan_ahead in ("click", "economy") or (plan_ahead == "early" and hold_order) else hold_order[:1] or list(profiles)[:MAX_EARLY_PREWARM_FACTIONS]
+        elif spec_pool is not None:
             targets = list(profiles)[:1]
         else:
             targets = list(profiles)[:MAX_EARLY_PREWARM_FACTIONS]
@@ -2185,10 +2200,15 @@ def watch_turns(
         for bk in list(buffered_offers):
             buffered_offers[bk] = []
         _cancel_speculative()
+        click_prep["id"] = None
+        late_offers.clear()
+        native_spend.clear()
         prewarm_pool.close_all()
 
     def _clear_live_pending_in_lua(live_ids: set[str] | None = None) -> None:
         stale_ids = list(pending.values()) + list(prep_pending.values())
+        if click_prep["id"]:
+            stale_ids.append(click_prep["id"])
         if live_ids is not None:
             stale_ids = [cid for cid in stale_ids if cid in live_ids]
         if not stale_ids:
@@ -2233,6 +2253,7 @@ def watch_turns(
                     else:
                         _log(f"WARNING: failed to re-apply native diplomacy locks after mid-turn Lua VM reset: {lock_exc}")
         _cancel_speculative()
+        click_prep["id"] = None
         peer_keys = [k for k in list(pending) if k != current_faction]
         for pk in peer_keys:
             old_hid = pending.pop(pk, None)
@@ -2246,6 +2267,8 @@ def watch_turns(
             for pk in peer_keys:
                 try:
                     p_arm_kw: dict[str, Any] = {}
+                    if start_briefing is not None:
+                        p_arm_kw["start_briefing"] = start_briefing
                     if controlled and arm_fn is arm_faction_hold:
                         p_arm_kw["before_write"] = lambda hold, prep, _pk=pk: register_hold(_pk, hold, prep)
                     if use_bundle_pipeline:
@@ -2362,6 +2385,7 @@ def watch_turns(
         if ai_paused and _resume_ai():
             ai_resume = True
             raise InterruptedError("ai_available_again")
+        _draft_after_click()
         _poll_rpc_offer()
         now = time.monotonic()
         disk_sid = _read_lua_session_file()
@@ -2469,11 +2493,27 @@ def watch_turns(
     )
     prev_serial_writes = sw_write.serialized_writes_config()
     focus_factions_list = list(profiles)
+    drafting = plan_ahead != "off" and use_bundle_pipeline and run_turn_fn is run_faction_turn and turn_planning == "current"
+    drafting = drafting and not (plan_ahead == "economy" and native_construction)  # nothing to build early
     spec_pool: ThreadPoolExecutor | None = (
-        ThreadPoolExecutor(max_workers=min(3, max(1, len(profiles) - 1)), thread_name_prefix="watch_spec")
-        if parallel_fanout and multi and run_turn_fn is run_faction_turn
+        ThreadPoolExecutor(max_workers=len(profiles) if drafting else min(3, max(1, len(profiles) - 1)),
+                           thread_name_prefix="watch_spec")
+        if drafting or (parallel_fanout and multi and run_turn_fn is run_faction_turn)
         else None
     )
+    draft_prep_config = {  # describes every LLM faction, reads only
+        "focus_factions": list(profiles), "peer_factions": list(profiles),
+        "pop_incoming_offers": False, "prevent_cai_muster": False,
+    }
+    # plan_ahead "early": what the hold command describes at the faction's turn start, for the army check
+    start_briefing = {
+        "focus_factions": list(profiles), "pop_incoming_offers": False, "prevent_cai_muster": False,
+    } if drafting and plan_ahead == "early" and config.EARLY_ARMY_CHECK and arm_fn is arm_faction_hold else None
+    check_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="watch_check") if start_briefing is not None else None
+    click_prep: dict[str, str | None] = {"id": None}  # plan_ahead "click" and "economy": queued for the player's End Turn
+    hold_order: list[str] = []  # LLM factions in the order they were last held
+    late_offers: dict[str, list[dict[str, Any]]] = {}  # came with a turn that only took army orders; for the next draft
+    native_spend: dict[str, list[float]] = {}  # share of the treasury Attila's AI spent before our last holds
     spec_futures: dict[str, tuple[int, Any, int]] = {}
     derived_cache: dict[str, Any] = {}
 
@@ -2495,6 +2535,144 @@ def watch_turns(
                         pass
 
             fut.add_done_callback(close_result)
+
+    def _launch_drafts(factions: list[str], turn: int, prepared: dict[str, Any], state: dict[str, Any]) -> None:
+        """Plan these factions' coming turns in the background from one campaign snapshot."""
+        terrain = _rt_mod.load_or_probe_terrain_map(state, refresh_state=False)
+        shared_cache: dict[str, Any] = {}
+        launched = []
+        for key in factions:
+            mode = imperial_mode or config.IMPERIAL_MODE_BY_FACTION.get(key, config.IMPERIAL_MODE)
+            if key in spec_futures and spec_futures[key][0] != turn:
+                _cancel_speculative(key)  # left over from a turn that was not played with it
+            if (
+                key in spec_futures or key in ai_paused or min_turns.get(key) != turn
+                or key not in (prepared.get("peers") or {})
+                or (config.IMPERIAL_SCALING_ENABLED and mode == "council")
+            ):
+                continue
+            check_cancel()
+            prompt_path, memory_path = profiles[key]
+            with strat_lock:
+                ready_plan = ready_strategic.get(key)
+            spent = sorted(native_spend.get(key) or [0.0])
+            prewarm_pool.close_faction(key)
+            spec_futures[key] = (turn, spec_pool.submit(
+                _rt_mod.speculative_plan_step1,
+                faction_key=key,
+                ai_settings=ai_settings[key],
+                prompt_file=prompt_path,
+                memory_file=memory_path,
+                state=state,
+                prepared_peer={
+                    **prepared["peers"][key],
+                    "siege_by_region": prepared.get("siege_by_region") or {},
+                    **({"world_vassals": prepared["world_vassals"]} if isinstance(prepared.get("world_vassals"), dict) else {}),
+                },
+                player_faction_key=player_faction_key,
+                terrain_map=terrain,
+                imperial_mode=imperial_mode,
+                timeout=timeout,
+                steps_budget=max_steps,
+                session_timeout_s=session_timeout_s,
+                debug_reasons=debug_reasons,
+                chat_dir=chat_dir,
+                chat_recipients=(
+                    (set(profiles) - {key}) | ({player_faction_key} if player_faction_key else set())
+                    if chat_dir is not None else None
+                ),
+                ready_strategic_plan=ready_plan,
+                live_chat=chat_dir is not None,
+                derived_cache=shared_cache,
+                include_faction_lore=include_faction_lore,
+                game_root=game_root,
+                directed_movement=directed_movement,
+                native_construction=native_construction,
+                native_spend_share=0.0 if plan_ahead == "economy" else spent[len(spent) // 2],
+                economy_only=plan_ahead == "economy",
+                early_draft=plan_ahead == "early",
+                incoming_offers=list(late_offers.get(key) or []) or None,
+                court_profiles={k: p for k, p in profiles.items() if k != key},
+                court_settings=ai_settings,
+            ), reload_epoch["val"])
+            launched.append(key)
+            emit_audit("draft_launched", faction_key=key, turn=turn, **asdict(ai_settings[key]))
+        if launched:
+            _log(f"Turn {turn}: drafting ahead for {launched}.")
+
+    def _start_army_check(key: str, turn: Any, hold_result: dict[str, Any]) -> Any:
+        """Let the session that drafted this turn check its army orders during Attila's start of the turn."""
+        entry, prepared = spec_futures.get(key), hold_result.get("prepared")
+        if check_pool is None or entry is None or entry[0] != turn or entry[2] != reload_epoch["val"] or not isinstance(prepared, dict):
+            return None
+        try:
+            state = json.loads(state_file.read_text(encoding="utf-8"))
+            if state.get("request_id") != prepared.get("state_request_id"):
+                raise ValueError("no matching campaign snapshot")
+            with strat_lock:
+                ready_plan = ready_strategic.get(key)
+            spent = sorted(native_spend.get(key) or [0.0])
+            return check_pool.submit(
+                _rt_mod.check_early_draft, entry[1], faction_key=key, memory_file=profiles[key][1], state=state,
+                prepared_peer=prepared, player_faction_key=player_faction_key,
+                terrain_map=_rt_mod.load_or_probe_terrain_map(state, refresh_state=False), imperial_mode=imperial_mode,
+                chat_dir=chat_dir,
+                chat_recipients=(
+                    (set(profiles) - {key}) | ({player_faction_key} if player_faction_key else set())
+                    if chat_dir is not None else None
+                ),
+                ready_strategic_plan=ready_plan, derived_cache={}, include_faction_lore=include_faction_lore,
+                directed_movement=directed_movement, native_construction=native_construction,
+                native_spend_share=spent[len(spent) // 2],
+            )
+        except Exception as exc:  # noqa: BLE001
+            _log(f"WARNING: no early army check for {key} ({exc}); checking after Attila's start of the turn.")
+            return None
+
+    def _arm_click_prep() -> None:
+        """Ask Lua to describe every LLM faction when the player ends the turn ("early": when it starts). Reads only."""
+        turns = [t for t in min_turns.values() if isinstance(t, int)]
+        if click_prep["id"] is not None or not turns or not player_faction_key:
+            return
+        command = sw_write.build_command(
+            [{"type": "version"}],
+            command_id=sw_write.make_command_id("watch_click_prep"),
+            turn_phase="FactionTurnStart" if plan_ahead == "early" else "FactionTurnEnd",
+            faction_key=player_faction_key,
+            min_turn=min(turns),
+            lite_snap=True,
+            skip_before=True,
+            prepare_briefing=draft_prep_config,
+        )
+        if controlled:
+            sw_write.write_command(command, command_path, before_publish=lambda: owned_pending.add(command["command_id"]))
+        else:
+            sw_write.write_command(command, command_path)
+        ack = sw_write.wait_for_result(command["command_id"], result_path, timeout_s=10.0, accept_queued=True)
+        if ack.get("status") in ("queued", "executed"):
+            click_prep["id"] = command["command_id"]
+
+    def _draft_after_click() -> None:
+        if click_prep["id"] is None:
+            return
+        done = read_command_result(click_prep["id"], result_path)
+        if not isinstance(done, dict) or done.get("status") == "queued":
+            return
+        click_prep["id"] = None
+        prepared = done.get("prepared")
+        turn = (done.get("after") or {}).get("turn_number")
+        try:
+            state = json.loads(state_file.read_text(encoding="utf-8"))
+            if not isinstance(prepared, dict) or state.get("request_id") != prepared.get("state_request_id"):
+                raise ValueError("no matching campaign snapshot")
+            targets = list(profiles)
+            if plan_ahead == "early":  # only the faction that plays first; the others draft while it plays
+                targets = [k for k in hold_order if min_turns.get(k) == turn and k not in ai_paused][:1]
+            _launch_drafts(targets, turn, prepared, state)
+        except _WatchInterrupted:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            _log(f"WARNING: could not draft ahead ({exc}); the factions plan at their own turn.")
 
     owned_holds: dict[str, str] = {}
     owned_pending: set[str] = set()
@@ -2657,6 +2835,7 @@ def watch_turns(
             mid_turn_vm_reset_snap: dict[str, Any] | None = None
             waiting_hold_ids.clear()
             prewarm_sess: TurnSession | None = None
+            draft_sess: TurnSession | None = None
             speculation: dict[str, Any] = {"status": "not_scheduled"}
 
             def audit_turn(event: str, **fields: Any) -> None:
@@ -2670,7 +2849,7 @@ def watch_turns(
                     check_cancel()
                     if key in pending or key in ai_paused:
                         continue
-                    arm_options: dict[str, Any] = {}
+                    arm_options: dict[str, Any] = {"start_briefing": start_briefing} if start_briefing is not None else {}
                     if controlled and arm_fn is arm_faction_hold:
                         arm_options["before_write"] = lambda hold, prep: register_hold(key, hold, prep)
                     if use_bundle_pipeline:
@@ -2706,6 +2885,11 @@ def watch_turns(
                     emit("hold_armed", faction_key=key, turn=min_turns[key], command_id=pending[key])
                     _log(f"Armed FactionTurnStart hold for {key} (min_turn={min_turns[key]}, id={pending[key]}).")
 
+                if drafting and plan_ahead in ("click", "economy", "early"):
+                    try:
+                        _arm_click_prep()
+                    except (OSError, RuntimeError) as exc:
+                        _log(f"WARNING: could not prepare drafting ahead: {exc}")
                 _prewarm_eligible_factions()
 
                 hold_kw: dict[str, Any] = {
@@ -2815,6 +2999,7 @@ def watch_turns(
 
                 hold_active = True
                 active_hold_id = armed_cmd_id
+                _draft_after_click()
                 timing = TurnTiming()
                 held_since = timing.started
                 armed_cmd_id = None
@@ -2834,6 +3019,7 @@ def watch_turns(
                 emit("turn_held", faction_key=faction_key, turn=held_turn_num, command_id=active_hold_id)
                 audit_turn("turn_held", personality=prompt_file.name, **asdict(ai_settings[faction_key]))
                 check_cancel()
+                army_check = _start_army_check(faction_key, held_turn_num, hold_res)
                 treasury_turn_start = (
                     (after_hold.get("faction") or {}).get("treasury")
                     if isinstance((after_hold.get("faction") or {}).get("treasury"), int)
@@ -2979,8 +3165,29 @@ def watch_turns(
                 _log(f"Turn {held_turn_num}: {faction_key} held at FactionAboutToEndTurn. "
                      f"Refreshing state and running {faction_ai.agent}...")
 
-                if (
-                    spec_pool is not None
+                following: list[str] = []
+                if drafting and plan_ahead in ("next", "early"):
+                    # Late enough that little changes before their turn, early enough to be ready. Factions act in the
+                    # same order every round; the first round only drafts when there is no doubt who is left.
+                    if faction_key in hold_order:
+                        following = hold_order[hold_order.index(faction_key) + 1:]
+                        hold_order.remove(faction_key)
+                    elif len(profiles) - len(hold_order) == 2:
+                        following = [k for k in profiles if k != faction_key and k not in hold_order]
+                    following = [k for k in following if min_turns.get(k) == held_turn_num][:PLAN_AHEAD_FACTIONS]
+                    hold_order.append(faction_key)
+                if following and isinstance(prepared_data, dict) and isinstance(held_turn_num, int):
+                    try:
+                        draft_state = json.loads(state_file.read_text(encoding="utf-8"))
+                        if draft_state.get("request_id") != prepared_data.get("state_request_id"):
+                            raise ValueError("no matching campaign snapshot")
+                        _launch_drafts(following, held_turn_num, prepared_data, draft_state)
+                    except _WatchInterrupted:
+                        raise
+                    except Exception as exc:  # noqa: BLE001
+                        _log(f"WARNING: could not draft ahead ({exc}); the factions plan at their own turn.")
+                elif (
+                    spec_pool is not None and not drafting
                     and isinstance(prepared_data, dict)
                     and isinstance(prepared_data.get("peers"), dict)
                     and isinstance(held_turn_num, int)
@@ -3183,6 +3390,38 @@ def watch_turns(
                         audit_turn("split_planning_result", **speculation, prompt=(result or {}).get("prompt"),
                                    plan=(result or {}).get("plan"))
                         spec_entry = None
+                    if spec_entry is not None and drafting:
+                        draft_turn, draft_future, draft_epoch = spec_entry
+                        if draft_turn == held_turn_num and draft_epoch == reload_epoch["val"]:
+                            try:
+                                with timing.measure("draft_wait"):
+                                    drafted = draft_future.result(
+                                        timeout=max(5.0, config.provider_timeout(faction_ai.agent, timeout)),
+                                    )
+                                draft_sess = drafted["session"]
+                                if not drafted["session"].is_alive or not drafted["session"].uses_native_session:
+                                    raise RuntimeError("the drafting session is gone")
+                                turn_kwargs["precomputed_step1"] = {
+                                    **drafted,
+                                    "check": army_check,
+                                    "mode": plan_ahead if plan_ahead in ("economy", "early")
+                                    else "shadow" if config.PLAN_AHEAD_SHADOW else "review",
+                                }
+                                speculation.update(status="drafted", seconds=drafted["seconds"])
+                            except Exception as exc:  # noqa: BLE001
+                                speculation.update(status="draft_failed", reason=str(exc))
+                                _log(f"WARNING: no usable draft for {faction_key} ({exc}); planning now.")
+                        else:
+                            speculation.update(status="stale", candidate_turn=draft_turn)
+                        if "precomputed_step1" not in turn_kwargs:
+                            spec_futures[faction_key] = spec_entry
+                            _cancel_speculative(faction_key)
+                        spec_entry = None
+                    if plan_ahead in ("economy", "early"):
+                        if "precomputed_step1" in turn_kwargs:
+                            late_offers[faction_key] = incoming_offers
+                        elif earlier := late_offers.pop(faction_key, None):
+                            turn_kwargs["incoming_offers"] = [*[o for o in earlier if o not in incoming_offers], *incoming_offers]
                     if spec_entry is not None:
                         spec_turn, spec_fut, spec_ep = spec_entry
                         if spec_turn == held_turn_num and spec_ep == reload_epoch["val"]:
@@ -3553,6 +3792,8 @@ def watch_turns(
                 cai_treasury_info: dict[str, Any] | None = None
                 if isinstance(treasury_turn_start, int) and isinstance(treasury_after_cai, int):
                     cai_spent = max(0, treasury_turn_start - treasury_after_cai)
+                    if treasury_turn_start > 0:
+                        native_spend[faction_key] = [*native_spend.get(faction_key, []), cai_spent / treasury_turn_start][-3:]
                     cai_treasury_info = {
                         "turn_start": treasury_turn_start,
                         "after_cai": treasury_after_cai,
@@ -3683,6 +3924,7 @@ def watch_turns(
                             min_turn=next_min_turn,
                             lite_snap=True,
                             skip_before=True,
+                            prepare_briefing=start_briefing,
                         )
                         next_peer_list = (
                             [p for p in focus_factions_list if p != faction_key and p not in ai_paused]
@@ -3925,6 +4167,9 @@ def watch_turns(
                                                 terrain_map=tmap_ctx,
                                             )
                                         call_info = sout.get("call_info") or {}
+                                        emit_audit("strategic_review", faction_key=faction, turn=review_turn, trigger=trigger,
+                                                   system_prompt=sout.get("system_prompt"), prompt=sout["prompt"],
+                                                   plan=sout["plan"], call_info=call_info, **asdict(ai))
                                         proposal = bind_strategic_plan(sout["plan"], memory, briefing)
                                         review_status = "completed"
                                     except Exception as exc:  # noqa: BLE001
@@ -4007,12 +4252,14 @@ def watch_turns(
                         status=status, timing=timing.spans, hold_command_id=active_hold_id,
                         speculative=speculation,
                     )
-                if prewarm_sess is not None:
+                for early_sess in (prewarm_sess, draft_sess):
+                    if early_sess is None:
+                        continue
                     with rpc_lock:
-                        kept_prewarm = active_sessions.get(faction_key) is prewarm_sess
-                    if not kept_prewarm:
+                        kept_open = active_sessions.get(faction_key) is early_sess
+                    if not kept_open:
                         try:
-                            prewarm_sess.close()
+                            early_sess.close()
                         except Exception:  # noqa: BLE001
                             pass
                 # Cancel the whole queue before advancing any held turn on shutdown.
@@ -4171,6 +4418,8 @@ def watch_turns(
         prewarm_pool.shutdown()
         if spec_pool is not None:
             spec_pool.shutdown(wait=False)
+        if check_pool is not None:
+            check_pool.shutdown(wait=False)
         for worker in inflight_strategic.values():
             worker.join(timeout=1.0)
         if not controlled:

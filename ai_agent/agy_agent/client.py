@@ -2,9 +2,12 @@
 
 The game AI needs no project files or tools, so every agy process starts in an
 empty temp folder (no workspace files, AGENTS.md or GEMINI.md to pick up), with
-slash-command / skill expansion off and terminal commands sandboxed, where the
-installed CLI lists those flags. agy 1.5.20 has no flag or `--settings` key to
-remove tools or replace its system prompt.
+an isolated embedded server (`--no-server`), slash-command / skill expansion off,
+and terminal commands sandboxed, where the installed CLI lists those flags.
+Finished or timed-out game conversations are deleted automatically via
+`agy conversations clean -y <id>` so temporary per-turn transcripts never pile up
+in `~/.gemini/antigravity-cli` or auto-resume on a later `agy` server restart.
+agy 1.5.20 has no flag or `--settings` key to remove tools or replace its system prompt.
 
 config.AGY_GAME_AGENT (on by default, no launcher toggle): a custom `tw_game` agent file
 with `tools: []` and a short game prompt is written into the temp folder and selected with
@@ -17,6 +20,7 @@ The last result's token usage is kept in `AgySession.last_usage` / `last_usage`.
 from __future__ import annotations
 
 import argparse
+import atexit
 import functools
 import json
 import os
@@ -29,7 +33,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable
 
 _PROBE_POPEN = subprocess.Popen
 
@@ -51,6 +55,9 @@ GAME_AGENT_FILE = (
 )
 GENERIC_JSON_SCHEMA = '{"type":"object"}'
 _USAGE_KEYS = ("input_tokens", "cache_read_tokens", "thinking_tokens", "output_tokens", "total_tokens")
+# Extra grace seconds past `--print-timeout` so agy cancels its own turn cleanly before Python force-kills the tree.
+_KILL_GRACE_S = 5.0
+_UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 
 # Token usage of the most recent agy result in this process (send_message or a session).
 last_usage: dict[str, int] | None = None
@@ -142,6 +149,141 @@ def cli_version(executable: str) -> str:
 
 def _supports(help_text: str, flag: str) -> bool:
     return re.search(rf"(?<![\w-]){re.escape(flag)}(?![\w-])", help_text or "") is not None
+
+
+def _is_conversation_uuid(value: Any) -> bool:
+    return isinstance(value, str) and _UUID_RE.match(value.strip()) is not None
+
+
+def extract_conversation_ids(stdout: str | None) -> list[str]:
+    """Extract unique UUID `conversation_id` values from agy `stream-json` NDJSON lines."""
+    if not stdout:
+        return []
+    found: list[str] = []
+    seen: set[str] = set()
+    for raw_line in stdout.splitlines():
+        line = raw_line.strip()
+        if not line or "conversation_id" not in line:
+            continue
+        try:
+            evt = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(evt, dict):
+            continue
+        candidates: list[Any] = [evt.get("conversation_id")]
+        for nested_key in ("init", "step_update", "result"):
+            nested = evt.get(nested_key)
+            if isinstance(nested, dict):
+                candidates.append(nested.get("conversation_id"))
+        for cand in candidates:
+            if _is_conversation_uuid(cand):
+                cid = cand.strip()
+                if cid not in seen:
+                    seen.add(cid)
+                    found.append(cid)
+    return found
+
+
+_CLEANUP_QUEUE: queue.Queue[tuple[str, str] | None] = queue.Queue()
+_CLEANUP_THREAD: threading.Thread | None = None
+_CLEANUP_LOCK = threading.Lock()
+
+
+def _cleanup_conversations_now(executable: str, conversation_ids: list[str], *, timeout: float = 30.0) -> None:
+    """Run `agy conversations clean -y <id...>` once to delete finished game conversations from disk."""
+    ids = [cid.strip() for cid in conversation_ids if _is_conversation_uuid(cid)]
+    if not ids or not executable:
+        return
+    try:
+        proc = _PROBE_POPEN(
+            [executable, "conversations", "clean", "-y", *ids],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            shell=False,
+            **_no_window_kwargs(),
+        )
+        try:
+            proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            kill_process_tree(proc)
+    except Exception:  # noqa: BLE001 - best-effort cleanup must never break gameplay
+        pass
+
+
+def _cleanup_worker() -> None:
+    while True:
+        item = _CLEANUP_QUEUE.get()
+        if item is None:
+            _CLEANUP_QUEUE.task_done()
+            return
+        exe, first_cid = item
+        batch: list[str] = [first_cid]
+        extra_tasks = 0
+        # Coalesce any simultaneously queued IDs for the same executable into one CLI call.
+        while len(batch) < 32:
+            try:
+                nxt = _CLEANUP_QUEUE.get_nowait()
+            except queue.Empty:
+                break
+            if nxt is None:
+                _CLEANUP_QUEUE.put(None)
+                _CLEANUP_QUEUE.task_done()
+                break
+            n_exe, n_cid = nxt
+            if n_exe == exe:
+                if n_cid not in batch:
+                    batch.append(n_cid)
+                extra_tasks += 1
+            else:
+                _CLEANUP_QUEUE.put(nxt)
+                _CLEANUP_QUEUE.task_done()
+                break
+        try:
+            _cleanup_conversations_now(exe, batch)
+        finally:
+            _CLEANUP_QUEUE.task_done()
+            for _ in range(extra_tasks):
+                _CLEANUP_QUEUE.task_done()
+
+
+def _flush_cleanup_queue(timeout: float = 5.0) -> None:
+    """Wait briefly on interpreter shutdown so one-shot calls finish deleting temp conversations."""
+    deadline = time.monotonic() + max(0.1, timeout)
+    while _CLEANUP_QUEUE.unfinished_tasks > 0 and time.monotonic() < deadline:
+        time.sleep(0.02)
+
+
+atexit.register(_flush_cleanup_queue)
+
+
+def _schedule_conversation_cleanup(
+    executable: str | None,
+    conversation_ids: Iterable[str],
+    *,
+    help_text: str | None = None,
+) -> None:
+    """Queue temporary game conversation IDs for serialized background deletion when supported."""
+    global _CLEANUP_THREAD
+    if not executable:
+        return
+    ids = [cid.strip() for cid in conversation_ids if _is_conversation_uuid(cid)]
+    if not ids:
+        return
+    flags = cli_help(executable) if help_text is None else help_text
+    if not _supports(flags, "conversations"):
+        return
+    with _CLEANUP_LOCK:
+        if _CLEANUP_THREAD is None or not _CLEANUP_THREAD.is_alive():
+            _CLEANUP_THREAD = threading.Thread(
+                target=_cleanup_worker,
+                name="tw-agy-conv-cleanup",
+                daemon=True,
+            )
+            _CLEANUP_THREAD.start()
+    for cid in ids:
+        _CLEANUP_QUEUE.put((executable, cid))
 
 
 def config_flag(name: str) -> bool:
@@ -247,6 +389,8 @@ def build_command(
         cmd.extend(["--model", model.strip()])
     if thinking and thinking.strip():
         cmd.extend(["--effort", thinking.strip()])
+    if _supports(flags, "--no-server"):
+        cmd.append("--no-server")
     if _supports(flags, "--disable-slash-commands"):
         cmd.append("--disable-slash-commands")
     if _supports(flags, "--sandbox"):
@@ -344,6 +488,9 @@ class AgySession:
         self._stderr_thread: threading.Thread | None = None
         self._turns_completed: int = 0
         self._workdir: str | None = None
+        self._executable: str | None = None
+        self._conversation_ids: list[str] = []
+        self._conv_lock = threading.Lock()
         self._closed: bool = False
         self.last_usage: dict[str, int] | None = None
         self.usage_log: list[dict[str, int]] = []
@@ -384,6 +531,7 @@ class AgySession:
         self._lines = queue.Queue()
         self._stderr_chunks = []
         executable = find_agy()
+        self._executable = executable
         stream_timeout = (
             self.session_timeout_s
             if self.session_timeout_s is not None
@@ -423,11 +571,18 @@ class AgySession:
         proc_ref = self._proc
         lines_ref = self._lines
         stderr_ref = self._stderr_chunks
+        conv_lock = self._conv_lock
+        conv_ids_ref = self._conversation_ids
 
         def _read_stdout() -> None:
             assert proc_ref.stdout is not None
             try:
                 for line in proc_ref.stdout:
+                    if "conversation_id" in line:
+                        for cid in extract_conversation_ids(line):
+                            with conv_lock:
+                                if cid not in conv_ids_ref:
+                                    conv_ids_ref.append(cid)
                     lines_ref.put(line)
             finally:
                 lines_ref.put(None)
@@ -537,7 +692,7 @@ class AgySession:
 
     def close(self, *, kill: bool = False) -> None:
         self._closed = True
-        proc, workdir, owns_workdir = self._proc, self._workdir, self._owns_workdir
+        proc, workdir, owns_workdir, executable = self._proc, self._workdir, self._owns_workdir, self._executable
         self._proc, self._workdir, self._owns_workdir = None, None, False
         if proc is not None:
             try:
@@ -552,6 +707,11 @@ class AgySession:
                     kill = True
             if kill and proc.poll() is None:
                 kill_process_tree(proc, wait_s=2.0)
+        with self._conv_lock:
+            conv_ids = list(self._conversation_ids)
+            self._conversation_ids.clear()
+        if conv_ids and executable:
+            _schedule_conversation_cleanup(executable, conv_ids)
         if workdir and owns_workdir:
             # The folder may still be in use for a moment after a kill; never fail on it.
             shutil.rmtree(workdir, ignore_errors=True)
@@ -597,27 +757,42 @@ def send_message(
         }
 
     stdin_line = json.dumps({"event": "user", "message": {"content": prompt}}, ensure_ascii=False) + "\n"
-    if workdir is not None:
-        wd_path = Path(workdir)
-        wd_path.mkdir(parents=True, exist_ok=True)
-        _prepare_workdir(cmd, wd_path, system_prompt=system_prompt)
-        res = run_with_tree_timeout(
-            cmd,
-            input=stdin_line,
-            timeout=timeout,
-            cwd=str(wd_path),
-            orig_run=_ORIG_SUBPROCESS_RUN,
-        )
-    else:
-        with tempfile.TemporaryDirectory(prefix="tw_agy_", ignore_cleanup_errors=True) as tmp_workdir:
-            _prepare_workdir(cmd, tmp_workdir, system_prompt=system_prompt)
+    hard_timeout = float(timeout) + _KILL_GRACE_S
+    captured_stdout = ""
+    try:
+        if workdir is not None:
+            wd_path = Path(workdir)
+            wd_path.mkdir(parents=True, exist_ok=True)
+            _prepare_workdir(cmd, wd_path, system_prompt=system_prompt)
             res = run_with_tree_timeout(
                 cmd,
                 input=stdin_line,
-                timeout=timeout,
-                cwd=tmp_workdir,
+                timeout=hard_timeout,
+                cwd=str(wd_path),
                 orig_run=_ORIG_SUBPROCESS_RUN,
             )
+        else:
+            with tempfile.TemporaryDirectory(prefix="tw_agy_", ignore_cleanup_errors=True) as tmp_workdir:
+                _prepare_workdir(cmd, tmp_workdir, system_prompt=system_prompt)
+                res = run_with_tree_timeout(
+                    cmd,
+                    input=stdin_line,
+                    timeout=hard_timeout,
+                    cwd=tmp_workdir,
+                    orig_run=_ORIG_SUBPROCESS_RUN,
+                )
+        captured_stdout = res.stdout or ""
+    except subprocess.TimeoutExpired as exc:
+        out_val = exc.stdout if exc.stdout is not None else exc.output
+        if isinstance(out_val, bytes):
+            captured_stdout = out_val.decode("utf-8", errors="replace")
+        elif isinstance(out_val, str):
+            captured_stdout = out_val
+        raise
+    finally:
+        if captured_stdout:
+            _schedule_conversation_cleanup(executable, extract_conversation_ids(captured_stdout))
+
     if res.returncode != 0:
         detail = (res.stderr or res.stdout or "").strip()[-300:]
         raise RuntimeError(f"agy failed (exit {res.returncode}): {detail}")

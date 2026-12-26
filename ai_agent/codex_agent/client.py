@@ -594,11 +594,14 @@ class CodexAppServerSession:
         turn_id: str | None = None
         agent_texts: list[str] = []
         delta_chunks: list[str] = []
+        last_event, last_event_at = "none", time.monotonic()
         while True:
             rem = deadline - time.monotonic()
             if rem <= 0:
                 self.close(kill=True)
-                raise TimeoutError(f"codex app-server timed out after {self.timeout:.1f}s")
+                silent = time.monotonic() - last_event_at
+                raise TimeoutError(f"codex app-server timed out after {self.timeout:.1f}s "
+                                   f"(last event: {last_event}, {silent:.0f}s earlier)")
             try:
                 msg = self._events.get(timeout=min(0.1, rem))
             except queue.Empty:
@@ -609,6 +612,7 @@ class CodexAppServerSession:
             if msg is None:
                 detail = "".join(self._stderr_chunks).strip()[-300:]
                 raise RuntimeError(f"codex app-server ended stream unexpectedly: {detail}")
+            last_event, last_event_at = str(msg.get("method") or "reply"), time.monotonic()
             if msg.get("id") == req_id:
                 if "error" in msg:
                     raise RuntimeError(f"codex turn/start error: {msg['error']}")
@@ -778,6 +782,7 @@ class CodexSession:
                 self._use_app_server = False
                 if self._step > 0:
                     raise
+                self.thread_id = None  # the app-server's thread is gone with it: `codex exec` starts a new one
         executable = find_codex()
         self._step += 1
         if self._workdir is None:
