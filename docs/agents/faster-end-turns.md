@@ -13,12 +13,13 @@ State of the user's list (`plan.txt` on the desktop):
 | Task | State |
 |---|---|
 | Best moment to start the draft | **Open. Do this first:** probably the largest gain left (step 1 below) |
-| Fixed pauses, one-second polling | Open (step 3 below) |
+| Fixed pauses, one-second polling | Done (`settle.py`, switch `SETTLE_CHECKS`): about 4 s less pause per End Turn, not visible in the total of one block. Polling is already fast during holds |
 | Combining small orders | Done and played: `count` for recruits, attacks after marches, orders that run after a move. No measurable time gain (`combined2`: 118 s, like `pa_fronts1`) |
 | Fewer follow-up calls | Partly, through the line above. Open: `DEFAULT` stance plus `enter_settlement` in one step, no call for tiny refusals |
 | Rolling sessions over 3-5 turns | Open, later |
 | Shorter prompts | Done (`COMPACT_PROMPT_TEXT`). About 10 % fewer input tokens, no measurable time gain |
-| Fewer Lua file checks in AI turns, more automatic refusals of offers | Open; the gain was not measured |
+| Fewer Lua file checks in AI turns | Done: about 1,400 reads per End Turn less. A cleanup, no measurable time gain |
+| More automatic refusals of offers | Open; the gain was not measured |
 | Letters answered later | Rejected by the user |
 | Clean up files of the Codex fallback | Open, small. Same code as the hang fix below: `CodexSession.ask()` |
 
@@ -102,7 +103,7 @@ the bottleneck.** Any further gain for ERE is lost until WRE's draft starts earl
    acceptable because the front agents correct it. Estimate: up to about 20 s per End Turn.
 2. **One live block** for step 1 and the review fixes together, compared with `pa_fronts1`. Then a blind score of
    the plans against normal play.
-3. **Fixed pauses.** Per End Turn in today's runs: 5.2-5.8 s settle wait after orders, 5-7 s sending, 2.3-2.9 s waiting for
+3. **Fixed pauses (done on 26 December 2026).** Before, per End Turn in today's runs: 5.2-5.8 s settle wait after orders, 5-7 s sending, 2.3-2.9 s waiting for
    the writer, 0.7-1.4 s siege wait. Replace waits by "is the game done?" checks. Reading too early shows wrong positions.
 4. **Shorter writing (built on 26 December 2026, played live in `compact_terra1`):** `"count": 3` for equal recruits. Measured: 26 % less text, about 3 s per draft.
 5. **On hold, the user does not want it yet.** Letters without the slow check: the drafting session answers only the letter while the front agents check the armies at
@@ -132,7 +133,7 @@ ahead, so with 3+ LLM factions the third draft is older (belongs to step 1 above
 | Fewer follow-up calls | Weaker than described: only 3 of 45 follow-ups today came back empty, the text says 21-50 %. Good parts: `DEFAULT` stance plus `enter_settlement` in one step, no call for tiny refusals |
 | Rolling sessions over 3-5 turns | Later. Saves tokens more than waiting time now, because reading happens in the draft. Risk of old facts |
 | Smaller prompts | Partly. Shorter output helps; drafts are 74 % thinking, so a smaller prompt gives less time than hoped. Built as `COMPACT_PROMPT_TEXT`: about 10 % fewer tokens, no measurable time gain (see the experiment log) |
-| Fewer Lua file checks in AI turns | Worth a measurement; the gain is a guess so far |
+| Fewer Lua file checks in AI turns | Built. No measurable time gain |
 | Letters answered later | **No.** The user rejected it |
 | More automatic refusals of AI offers | Only if the LLM sets the rules itself |
 

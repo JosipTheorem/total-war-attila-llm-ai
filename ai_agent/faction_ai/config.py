@@ -246,6 +246,10 @@ COMPACT_OUR_FACTION: bool = True
 # False gives the longer prompt from before 26 December 2026. Restart the app after a change.
 COMPACT_PROMPT_TEXT: bool = True
 
+# After orders, ask the game whether the armies are finished (settle.py) instead of always pausing 0.85-3.5 s.
+# In any doubt the full pause stays. False: always the full pause. Restart the app after a change.
+SETTLE_CHECKS: bool = True
+
 # Campaign & tactical map rendering mode ("standard" = clean sea/land Map 1 + larger target-aware 1:1 Map 2).
 TERRAIN_MAP_MODE: str = "standard"
 

@@ -1608,3 +1608,43 @@ Task 3 of the user's list ("combining small orders into bigger ones"). Goal: few
   - The hold-back of orders when a city was not entered did not come up. It is covered by a unit test only.
 - **Short marches next to attacks, checked:** three western armies stopped early on turn 95 of `combined2` (21, 25 and 15 tiles). A probe with the same orders and no attack ended on exactly the same tiles, and a later attack changed nothing. So this was the limit of their movement there, not the packet problem.
 - **Unit tests** after the last change: later orders, AI clients, plan ahead, two-part turn, prompt format, faction AI: 247 OK. The whole suite was not run.
+
+## 26 December 2026: are the fixed pauses needed? (measurement only, no code changed)
+
+- **Method:** recorded orders replayed on disposable saves without a model (`settle_probe1`, `settle_probe2`: vanilla turn 95, both Romes; `settle_probe4`: MK 1212, England). Positions were read about every 30 ms. The full state was read as soon as the armies were quiet and again at the end of the window (1.5-5 s after the order). Miner idle.
+- **Result:** 26 order packets (8 marches, 7 stances, 11 attacks). The last position or stance change was seen at most 0.33 s after sending. The early and late full state were identical in all 26. In `settle_probe2` and `settle_probe4` battle events were compared too: none arrived late. Control: the state before the orders did differ from the late one.
+- **Trap:** an attacker still stood at its old place at 0.05-0.06 s and moved at 0.11-0.17 s. "Two equal reads" alone is therefore not proof that the game is done.
+- **Recordings:** 408 of 408 armies that got no new order stood at the same place in the next step, so today's pauses were never too short.
+- **Siege pause (3.5 s):** the follow-up was skipped with "not besieging" in all 42 recorded cases (vanilla, MK 1212, LotR). No LLM army was besieging in any of 749 recorded snapshots.
+- **One-second polling is not the problem:** see the poll-timing probe of 2 December (about every 2 ms during holds). A position read takes about 30 ms.
+- **Estimate from six recorded runs:** 4.3-5.5 s per End Turn, if the full pause is kept whenever an ordered army did not move.
+- **Not measured:** a siege that really starts, an assault on a walled city, a slow or busy computer. `settle_probe3` (LotR) stopped before any order: state_reader did not answer within 20 s after loading, cause unknown. In `settle_probe4` the save was one turn earlier than the orders and the army did not reach London.
+- Protected files were restored with matching checksums after every run.
+
+## 26 December 2026: fixed pauses replaced by a check (`settle.py`)
+
+- **Built:** after orders the code reads the ordered armies until each has left its old place (or shows its new stance), nothing changed for 0.2 s and no battle is pending. Otherwise the old pause (0.85 / 2 / 3.5 s) runs in full: army did not move, order refused, march in several legs, war or peace order, assault from a siege, attack that may involve the player, failed read. The siege pause ends early only when every attacker stands inside a city or is gone. The Muster check before recruiting reads every 0.1 s instead of 0.35 s. Switch: `SETTLE_CHECKS` in `config.py`.
+- **Check in the game, no model** (`settle_verify1`, `settle_verify2`; recorded orders of `combined2` and `pa_early1`): 5 of 6 waits ended early. After each the full state was read, the rest of the old pause was waited and the state read again: no difference, no late event. All 19 recruits accepted.
+- **Live block `settle_live1`** (settings and save of `combined2`: Sonnet 5.6 low, `early`, 2 End Turns): 103 valid, 4 refused orders, no errors, files restored. Pauses were about 4.0 s shorter per End Turn (settle 1.5, siege 1.6, Muster 0.9). End Turns took 137.0 and 104.3 s, mean 120.6 s (`combined2`: 118.1 s): the gain is smaller than the variation of the model calls, so it does not show in the total.
+- **Older bug found and fixed:** a new army with recruits added an extra receipt in the middle of the list, so a later attack in the same step was matched with the wrong packet. The battle result (East Rome, turn 95: a win) was missing for the model in `combined2` and `settle_live1`. The extra receipts now come last (`submit_batches`).
+- **Unit tests:** 359 in 14 related files; only the known F9 window test fails. The whole suite was not run.
+- **Still not seen in the game:** a siege that really starts, an assault on a walled city. Both keep the full pause.
+- **After the last code change** (`settle_verify3`, no model, orders of `combined2`): all 5 attacks matched with their receipts, 2 of 3 waits ended early, again without any difference. Files restored.
+
+## 26 December 2026: fewer command file reads on character events
+
+- **Before:** `state_writer/scripting.lua` opened two files (`tick_debug.flag`, `command.json`) on every character turn event: 2,822 events in 2 vanilla End Turns (recording of 25 December).
+- **Skipping these events completely would do harm:** in all four older recordings some commands were picked up on a character event, and the other events can pause for seconds.
+- **Built:** a character event reads the file only if it was not read in the last 10 ms (`polled_just_now`). Faction events and the timer read as before. `os.clock()` follows real time in Attila (982.1 s against 982.1 s in a recording).
+- **Game, no model:** `luapoll_verify` (vanilla, recorded orders of `combined2`, 1 End Turn, recorder on): 13 reads on character events, 52 command pickups, all 5 attacks matched with their receipts. `luapoll_mk` (MK 1212, 1 End Turn, 71.0 s): completed.
+- **End Turn time, no model, same save, 3 End Turns each:** old 24.2, 42.2, 48.7 s; new 36.1, 42.2, 26.8 s. The spread is larger than the difference, so no time gain is shown. This is a cleanup.
+- **`is_completed_on_disk` was left alone:** skipping its decode crashed Attila while loading (2 December).
+- **Install:** at first the change was patched into the five installed Lua copies, because the game held a newer bridge than this branch and `install.py` refused to run. See the next entry.
+- **Unit tests:** `test_state_writer`: 60 of 61 pass; the other one is the installer check that refused this unknown DLL. Protected files restored with matching checksums after every run.
+
+## 26 December 2026: bridge of the battle stash copied to this branch
+
+- **Why:** the game held a `state_writer.dll` and a Lua change that existed only in the git stash of `feature/llm-plays-battles`. The installer therefore refused to run from this branch.
+- **Copied from the stash (which was kept):** `state_writer/` only. Gold-only deals work (`state_writer.cpp` and the DLL, SHA-256 `6c3a6762...`), and `reveal_shroud` also calls `make_region_visible_in_shroud`. Both were tested live on 19 and 22 December; those notes are still in the stash.
+- **Not copied:** the rest of the stash, including the part of `memory.py` and `watch_turns.py` that tells the recipient that the gold was really paid.
+- **Check:** before installing, the DLL in the game was the same file as in the repo, and the Lua differed only in the folder path. `install.py --install --with-state-reader` runs again. `test_state_writer`: 61 of 61 pass. No new game run: the game files are the ones used in the runs above.

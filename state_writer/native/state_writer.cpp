@@ -163,10 +163,12 @@ constexpr uint32_t OFF_DipAction_Available = 0x10;
 constexpr uint32_t OFF_DipAction_Blocked = 0x11;
 constexpr uint32_t OFF_DipAction_Vtbl_InDeal = 0x28;
 constexpr uint32_t RVA_PaymentAction_Vtable = 0x01B97BA0;
+constexpr uint32_t RVA_StateGiftAction_Vtable = 0x01B97B50;  // same gold/mode layout as payments
 constexpr uint32_t OFF_PaymentAction_Negotiation = 0x04;
 constexpr uint32_t OFF_PaymentAction_SignedGold = 0x14;
 constexpr uint32_t OFF_PaymentAction_Mode = 0x18;
 constexpr int32_t kDipActionPayments = 9;
+constexpr int32_t kDipActionStateGift = 8;
 constexpr int32_t kLumpSumPayment = 1;
 constexpr uint32_t OFF_DBTable_Count = 0x08;
 constexpr uint32_t OFF_DBTable_Records = 0x0C;
@@ -1657,7 +1659,9 @@ static_assert(DecodeLumpSumPayment(EncodeLumpSumPayment(0, 4000, false), kLumpSu
 PaymentTerms ReadLumpSumPayment(void* action, void* negotiation, bool proposer_is_a) {
     __try {
         const auto* bytes = static_cast<const uint8_t*>(action);
-        if (*reinterpret_cast<const uintptr_t*>(bytes) != g_state.base + RVA_PaymentAction_Vtable ||
+        const uintptr_t vtable = *reinterpret_cast<const uintptr_t*>(bytes);
+        if ((vtable != g_state.base + RVA_PaymentAction_Vtable &&
+             vtable != g_state.base + RVA_StateGiftAction_Vtable) ||
             *reinterpret_cast<void* const*>(bytes + OFF_PaymentAction_Negotiation) != negotiation) {
             return {};
         }
@@ -2151,6 +2155,15 @@ int SehProposeDeal(uintptr_t base, void* world, void* fac_a, void* fac_b,
         return 0;
     }
 
+    // Add gold last: a payment that is alone in the deal is turned into a state gift by the engine.
+    for (size_t i = 0; i + 1 < req_count; ++i) {
+        if (req_types[i] == kDipActionPayments) {
+            const int32_t next = req_types[i + 1];
+            req_types[i + 1] = req_types[i];
+            req_types[i] = next;
+        }
+    }
+
     volatile int stage = 0;
     volatile bool created_neg = false;
     __try {
@@ -2216,7 +2229,10 @@ int SehProposeDeal(uintptr_t base, void* world, void* fac_a, void* fac_b,
                 break;
             }
             apply_terms(act, terms);
-            if (DipActionInDealRaw(act)) {
+            // Gold on its own: the engine clears the payment and puts the same amount in a state gift.
+            const bool as_gift = req_types[i] == kDipActionPayments && req_count == 1 &&
+                DipActionInDealRaw(FindNegAction(neg, kDipActionStateGift, 1));
+            if (as_gift || DipActionInDealRaw(act)) {
                 ++added;
             } else {
                 fail_type = req_types[i];
@@ -2521,8 +2537,10 @@ void SehExtractNegDeal(void* neg, const char* watched, ExtractedNegDeal* out) {
             for (uint32_t i = 0; i < n; ++i) {
                 void* act = actions[i];
                 if (!DipActionInDealRaw(act)) continue;
-                const int32_t atype = *reinterpret_cast<const int32_t*>(
+                int32_t atype = *reinterpret_cast<const int32_t*>(
                     static_cast<const uint8_t*>(act) + OFF_DipAction_Type);
+                // A gold-only deal arrives as a state gift; report it as the payment it is.
+                if (atype == kDipActionStateGift) atype = kDipActionPayments;
                 if (atype == kDipActionPayments) {
                     out->multiple_payments |= (out->payment_action != nullptr);
                     out->payment_action = act;

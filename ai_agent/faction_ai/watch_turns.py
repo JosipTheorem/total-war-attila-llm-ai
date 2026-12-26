@@ -39,7 +39,7 @@ import end_turn as et_mod  # noqa: E402
 import launch_continue as lc_mod  # noqa: E402
 import write as sw_write  # noqa: E402
 
-from . import config, diplomatic_chat  # noqa: E402
+from . import config, diplomatic_chat, settle  # noqa: E402
 from . import run_turn as _rt_mod  # noqa: E402
 from .briefing import build_briefing, proposer_diplomatic_standing
 from .split_turn import matches_held_turn
@@ -3597,7 +3597,7 @@ def watch_turns(
                             )
                         )
 
-                    def _after_step_settle(step_orders: list[dict[str, Any]], *, verify_hold: bool = False) -> str | None:
+                    def _after_step_settle(step_orders: list[dict[str, Any]], expected: dict[str, Any] | None = None, *, verify_hold: bool = False) -> str | None:
                         nonlocal mid_turn_vm_reset_snap
                         check_cancel()
                         settle_state["done"] = False
@@ -3605,15 +3605,24 @@ def watch_turns(
                             has_combat = any(o.get("type") in ("attack_settlement", "attack_army") for o in step_orders)
                             has_move = any(o.get("type") == "move_army" for o in step_orders)
                             has_stance = any(o.get("type") == "set_stance" for o in step_orders)
+                            if probe_fn is not None:
+                                expected = None  # a replaced game probe has no characters to read
+
+                            def settle_wait(limit_s: float) -> None:
+                                settle.wait_until_settled(
+                                    expected, limit_s, sleep_fn=sleep_fn,
+                                    read=lambda cqis: settle.read_characters(cqis, command_path=command_path, result_path=result_path),
+                                )
+
                             if has_combat:
-                                sleep_fn(post_execute_wait_s)
+                                settle_wait(post_execute_wait_s)
                             elif has_move or has_stance:
                                 has_war_or_human = any(
                                     o.get("type") in ("declare_war", "offer_peace")
                                     or (o.get("type") == "propose_deal" and o.get("is_human_target"))
                                     for o in step_orders
                                 )
-                                sleep_fn(post_execute_wait_s if has_war_or_human else min(post_execute_wait_s, 0.85))
+                                settle_wait(post_execute_wait_s if has_war_or_human else min(post_execute_wait_s, 0.85))
                         try:
                             snap_s, _ = _probe(probe_fn, command_path, result_path, timeout_s=10.0, skip_before=True)
                             if verify_hold and (

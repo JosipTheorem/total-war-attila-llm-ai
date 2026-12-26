@@ -16,7 +16,7 @@ REPO_ROOT = app_paths.bundle_root()
 STATE_WRITER_DIR = app_paths.state_writer_dir()
 
 import write as sw_write  # noqa: E402
-from . import config
+from . import config, settle
 from .prompt_format import MAX_RECRUIT_COUNT, expand_recruit_counts
 from .terrain_map import (
     TerrainMap, check_cross_sea_embark,
@@ -2424,10 +2424,11 @@ def _submit_recruitment_after_muster(
     pending = set(waiting_for)
     deadline = time.monotonic() + min(timeout_s, MUSTER_CONFIRM_TIMEOUT_S)
     # Each separate inspect lets the campaign tick before checking the stance again.
-    for _ in range(4):
+    poll_s, polls = (0.1, 14) if config.SETTLE_CHECKS else (0.35, 4)
+    for _ in range(polls):
         if not pending or time.monotonic() >= deadline:
             break
-        sleep_fn(0.35)
+        sleep_fn(poll_s)
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             break
@@ -2567,6 +2568,7 @@ def submit_batches(
         if a.get("type") in ("move_to", "join_garrison") and _is_int(a.get("character_cqi"))
     }
     acks: list[dict[str, Any]] = []
+    new_army_acks: list[dict[str, Any]] = []  # returned last: callers pair batches and acks by position
     saw_move_to = False
     saw_stance_flip = False
     saw_attack = False
@@ -2604,7 +2606,10 @@ def submit_batches(
             batch = {**batch, "actions": acts}
         if is_siege_followup and siege_wait_s > 0:
             with measure("siege_settle_wait"):
-                sleep_fn(siege_wait_s)
+                settle.siege_cannot_start(
+                    acks, {a.get("character_cqi") for a in acts}, siege_wait_s, sleep_fn=sleep_fn,
+                    command_path=command_path, result_path=result_path,
+                )
         waiting_move_cqis = (
             move_cqis
             & {
@@ -2761,7 +2766,7 @@ def submit_batches(
                                 "ok": isinstance(rec_res, dict) and rec_res.get("ok") is True,
                                 "message": str(rec_res.get("message") or "") if isinstance(rec_res, dict) else "",
                             })
-                acks.append(rec_ack)
+                new_army_acks.append(rec_ack)
         if muster_dependencies:
             muster_confirmed.update(_observed_muster(ack))
         for act_res in ack.get("actions") or []:
@@ -2787,4 +2792,4 @@ def submit_batches(
             saw_siege_attack = True
         if is_propose_deal_batch:
             saw_propose_deal = True
-    return acks
+    return acks + new_army_acks

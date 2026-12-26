@@ -74,7 +74,7 @@ from .planner import (
 )
 from .terrain_map import TerrainMap, exposed_move_tile, load_or_probe_terrain_map, nearby_land_move, render_stuck_move_patch, route_move_waypoints
 from .telemetry import TurnTiming, observed_turn_state
-from . import front_checks, two_part_turn
+from . import front_checks, settle, two_part_turn
 from .change_filter import army_changes, urgent_changes
 from .plan_ahead import apply_review, build_review_prompt, changed_holdings, diff_view, idle_armies, is_drift, project_turn_start
 from .split_turn import (
@@ -3071,7 +3071,7 @@ def _read_and_recover_moves(
     attempted_moves: set[tuple[int, int, int]],
     timing: TurnTiming,
     before_order_write: Callable[[list[dict[str, Any]]], None] | None,
-    after_execute_fn: Callable[[list[dict[str, Any]]], str | None] | None,
+    after_execute_fn: Callable[..., str | None] | None,
     check_cancel: Callable[[], None] | None,
     movement_goals: dict | None = None,
 ) -> tuple[list[dict[str, Any]], str | None]:
@@ -3164,7 +3164,9 @@ def _read_and_recover_moves(
         retry_ids = [b["command_id"] for b in retry_batches]
         batches.extend(retry_batches)
         acks.extend(retry_acks)
-        blocker = after_execute_fn(retries) if after_execute_fn else None
+        blocker = after_execute_fn(
+            retries, settle.expected_changes(retries, retry_acks, player_key=None),
+        ) if after_execute_fn else None
         if not blocker:
             with timing.measure("movement_fallback_readback", step=step) as span:
                 retry_positions, retry_readback_id = read_move_positions(faction_key, turn, set(methods), diagnostics=span)
@@ -3211,7 +3213,7 @@ def run_faction_turn(
     max_steps: int = config.MAX_TURN_STEPS,
     incoming_offers: list[dict[str, Any]] | None = None,
     debug_reasons: bool | None = None,
-    after_execute_fn: Callable[[list[dict[str, Any]]], str | None] | None = None,
+    after_execute_fn: Callable[..., str | None] | None = None,
     chat_dir: Path | None = None,
     chat_recipients: set[str] | None = None,
     chat_profiles: dict[str, tuple[Path, Path]] | None = None,
@@ -4411,7 +4413,11 @@ def run_faction_turn(
             blocker: str | None = None
             if after_execute_fn is not None and step_valid:
                 with timing.measure("post_order_settle_and_popups", step=step):
-                    blocker = after_execute_fn(step_valid)
+                    own = current_briefing.get("our_faction") or {}
+                    blocker = after_execute_fn(step_valid, settle.expected_changes(
+                        step_valid, step_acks, player_key=player_faction_key,
+                        player_involved=any(player_faction_key in (own.get(k) or []) for k in ("at_war_with", "allied_with")),
+                    ))
             movement_outcomes: list[dict[str, Any]] = []
             if not blocker and mid_turn and refresh_state and refresh_live_state is _ORIG_REFRESH_LIVE_STATE:
                 initial_batch_count = len(step_batches)

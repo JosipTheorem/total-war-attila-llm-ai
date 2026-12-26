@@ -70,7 +70,7 @@ python state_writer/install.py --install --with-state-reader
 ### Important Runtime Details for Future Agents
 
 1. **Command & State File IPC**:
-   - `state_writer/scripting.lua` polls `state_writer/command.json` once per second via `TimeTrigger` (`state_writer_poll`) and also inside turn events (`FactionTurnStart`, `FactionBeginTurnPhaseNormal`, `CharacterTurnStart`, `CharacterTurnEnd`, `FactionAboutToEndTurn`, `FactionTurnEnd`).
+   - `state_writer/scripting.lua` polls `state_writer/command.json` once per second via `TimeTrigger` (`state_writer_poll`) and also inside turn events (`FactionTurnStart`, `FactionBeginTurnPhaseNormal`, `CharacterTurnStart`, `CharacterTurnEnd`, `FactionAboutToEndTurn`, `FactionTurnEnd`). Character events skip the read if the file was read less than 10 ms ago: they come hundreds at a time. Do not skip them completely: the timer can pause for seconds while the AI plays, and some commands are picked up on a character event.
    - Supported `turn_phase` values: `"immediate"`, `"FactionTurnStart"`, `"FactionBeginTurnPhaseNormal"`, `"CharacterTurnStart"`, `"CharacterTurnEnd"`, `"FactionAboutToEndTurn"`, `"FactionTurnEnd"`.
    - Queued commands stay in memory (`M.pending`) and write per-command outputs to `state_writer/results/<command_id>.json` (as well as `state_writer/result.json`).
    - Completed command IDs on disk are ignored across reloads unless you clear `command.json` or issue a new unique `command_id`.
