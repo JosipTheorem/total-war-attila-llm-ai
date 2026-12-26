@@ -714,6 +714,7 @@ class CodexSession:
         self._external_workdir = str(workdir) if workdir is not None else None
         self._owns_workdir = False
         self.thread_id: str | None = None
+        self._used_exec_fallback = False
         self._step = 0
         self._app: CodexAppServerSession | None = None
         # One empty folder for the whole session so `exec resume` runs where the thread began.
@@ -830,6 +831,7 @@ class CodexSession:
             tid = _extract_thread_id(res.stdout)
             if tid:
                 self.thread_id = tid
+                self._used_exec_fallback = True
             text = out_file.read_text(encoding="utf-8").strip() if out_file.is_file() else ""
             if not text:
                 raise RuntimeError("codex returned an empty response")
@@ -839,6 +841,9 @@ class CodexSession:
         if self._app is not None:
             self._app.close()
             self._app = None
+        if self._used_exec_fallback and self.thread_id:
+            _cleanup_exec_rollout(self.thread_id)
+        self._used_exec_fallback = False
         self.thread_id = None
         if self._workdir and self._owns_workdir:
             shutil.rmtree(self._workdir, ignore_errors=True)
@@ -850,6 +855,22 @@ class CodexSession:
 
     def __exit__(self, *_exc: object) -> None:
         self.close()
+
+
+def _cleanup_exec_rollout(thread_id: str) -> None:
+    """Best-effort delete of the temporary rollout JSONL left by `codex exec` fallback (`ephemeral=False`)."""
+    tid = (thread_id or "").strip()
+    if not tid or not re.match(r"^[A-Za-z0-9_-]{8,}$", tid):
+        return
+    home = Path(os.environ.get("CODEX_HOME") or (Path.home() / ".codex"))
+    sessions_dir = home / "sessions"
+    if not sessions_dir.is_dir():
+        return
+    try:
+        for path in sessions_dir.rglob(f"*{tid}.jsonl"):
+            path.unlink(missing_ok=True)
+    except OSError:
+        pass
 
 
 def send_message(

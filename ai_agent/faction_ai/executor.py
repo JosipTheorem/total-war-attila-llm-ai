@@ -2634,7 +2634,10 @@ def submit_batches(
                 )
         elif saw_attack and batch.get("turn_phase") == "immediate" and any(a.get("type") == "attack" for a in acts):
             with measure("attack_batch_gap_wait"):
-                sleep_fn(ATTACK_BATCH_GAP_S)
+                settle.attack_started(
+                    acks, ATTACK_BATCH_GAP_S, sleep_fn=sleep_fn,
+                    command_path=command_path, result_path=result_path,
+                )
         waiting_for = (muster_dependencies & {
             a.get("character_cqi") for a in acts if a.get("type") == "recruit_unit" and a.get("requires_muster")
         }) - muster_confirmed

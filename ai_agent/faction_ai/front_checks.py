@@ -393,10 +393,10 @@ def split_followup(delta: dict[str, Any], fronts: list[dict[str, Any]]) -> list[
             ("validation_rejected", bool(refused)),
             ("support_staged", bool(mine(delta.get("support_staged")))),
             ("army_raised", bool(raised & front["cqis"])),
-            ("movement_restored", any(a.get("can_move") for a in armies)),
+            ("movement_restored", any(a.get("can_move") and not a.get("movement_estimated") for a in armies)),
             ("new_visible", bool(seen[i])),
         ) if there and name in triggers]
-        if any(a.get("can_move") and not a.get("is_navy") for a in armies):
+        if any(a.get("can_move") and not a.get("is_navy") and (a.get("movement_estimated") or reasons) for a in armies):
             reasons.append("movement_left")  # nobody else would give this army its next order
         if not reasons:
             continue

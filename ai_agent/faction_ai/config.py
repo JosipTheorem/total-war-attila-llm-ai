@@ -185,7 +185,8 @@ SPECULATIVE_PREPLAN_ENABLED: bool = False
 #   "economy"     -> two-part turn (two_part_turn.py): from the End Turn click every LLM faction decides buildings and
 #                    diplomacy; at its own turn those orders are sent and it plans only its armies.
 #   "early"       -> every LLM faction drafts its whole turn shortly before it: the first one during the player's turn,
-#                    the others while the LLM faction before them plays. At its own turn buildings and diplomacy are
+#                    the others while the LLM faction before them plays, or from the End Turn click if that
+#                    leaves too little time (draft_timing.py). At its own turn buildings and diplomacy are
 #                    sent as drafted (impossible ones are skipped) and only army orders can still be changed.
 PLAN_AHEAD_MODES = ("off", "next", "click", "economy", "early")
 PLAN_AHEAD: str = "off"
@@ -249,6 +250,12 @@ COMPACT_PROMPT_TEXT: bool = True
 # After orders, ask the game whether the armies are finished (settle.py) instead of always pausing 0.85-3.5 s.
 # In any doubt the full pause stays. False: always the full pause. Restart the app after a change.
 SETTLE_CHECKS: bool = True
+
+# Rolling multi-turn main sessions (rolling_session.py): keep a faction's main planning session warm for up to
+# K consecutive turns (with a safe diff briefing) to reuse provider prompt caches and save ~40-55% input tokens.
+# Automatically disabled (1) for Player2 (billed per resent token) and for multi-faction Ollama (KV-cache eviction).
+# Set to 1 to disable rolling sessions everywhere.
+ROLLING_SESSION_TURNS: int = 3
 
 # Campaign & tactical map rendering mode ("standard" = clean sea/land Map 1 + larger target-aware 1:1 Map 2).
 TERRAIN_MAP_MODE: str = "standard"

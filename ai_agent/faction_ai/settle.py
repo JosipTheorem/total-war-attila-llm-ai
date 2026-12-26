@@ -34,8 +34,11 @@ def expected_changes(
     """What must be visible before the armies count as finished; None when only the fixed pause is safe."""
     if not config.SETTLE_CHECKS:
         return None
-    if any(o.get("type") in _WAR_ORDERS or o.get("is_human_target") for o in orders):
+    if any(o.get("is_human_target") for o in orders):
         return None
+    if any(o.get("type") in _WAR_ORDERS and (player_key is None or player_involved
+                                             or o.get("target_faction_key") in (None, player_key)) for o in orders):
+        return None  # a war or peace that touches the player can open a window later
     attacks = [o for o in orders if o.get("type") in ("attack_army", "attack_settlement")]
     if attacks and (player_key is None or player_involved or any(o.get("target_owner") in (None, player_key) for o in attacks)):
         return None  # a battle panel for the player may open later
@@ -46,6 +49,20 @@ def expected_changes(
         return None
     targets = {o["target_cqi"] for o in attacks if isinstance(o.get("target_cqi"), int)}
     return {"left": left, "stances": stances, "watch": sorted({*left, *stances, *targets})}
+
+
+def player_has_ties(factions: list[dict[str, Any]], player_key: str | None, orders: list[dict[str, Any]]) -> bool:
+    """Whether the player is at war, allied or in a vassal bond with a faction that these orders declare war on or offer peace."""
+    targets = {o.get("target_faction_key") for o in orders if o.get("type") in _WAR_ORDERS}
+    known = {f.get("key"): f for f in factions}
+    if not targets:
+        return False
+    if player_key not in known or not targets <= set(known):
+        return True  # unknown counts as tied
+    return any(
+        other in (known[key].get(tie) or []) for target in targets for key, other in ((player_key, target), (target, player_key))
+        for tie in ("at_war_with", "allied_with", "defensive_allies_with", "military_allies_with", "vassals", "vassal_of")
+    )
 
 
 def starting_places(acks: list[dict[str, Any]], cqis: set[Any]) -> dict[int, tuple[Any, Any]] | None:
@@ -78,6 +95,51 @@ def siege_cannot_start(
         read=lambda watch: read_characters(watch, **paths),
         accept=lambda now: all(c.get("exists") is False or c.get("in_settlement") is True for c in now.values()),
     )
+
+
+def attack_started(
+    acks: list[dict[str, Any]],
+    limit_s: float,
+    *,
+    read: Callable[[list[int]], tuple[Characters, bool]] | None = None,
+    sleep_fn: Callable[[float], None] = time.sleep,
+    clock: Callable[[], float] = time.monotonic,
+    **paths: Any,
+) -> bool:
+    """Pause between consecutive attack batches until the previous attacker has left its tile (or up to `limit_s`)."""
+    if not config.SETTLE_CHECKS or limit_s <= 0:
+        if limit_s > 0:
+            sleep_fn(limit_s)
+        return False
+    prev_cqi: int | None = None
+    prev_xy: tuple[Any, Any] | None = None
+    for ack in reversed(acks):
+        for action in reversed(ack.get("actions") or []):
+            if action.get("type") == "attack" and action.get("ok") is True:
+                ch = (action.get("before") or {}).get("character") or {}
+                if isinstance(ch.get("cqi"), int) and ch.get("x") is not None and ch.get("y") is not None:
+                    prev_cqi, prev_xy = ch["cqi"], (ch["x"], ch["y"])
+                    break
+        if prev_cqi is not None:
+            break
+    if prev_cqi is None or prev_xy is None:
+        sleep_fn(limit_s)
+        return False
+    reader = read or (lambda watch: read_characters(watch, **paths))
+    deadline = clock() + limit_s
+    while clock() < deadline:
+        try:
+            chars, pending = reader([prev_cqi])
+        except (OSError, RuntimeError, TimeoutError, ValueError, KeyError):
+            break
+        ch = chars.get(prev_cqi) or {}
+        if pending or ch.get("exists") is False or (ch.get("x"), ch.get("y")) != prev_xy:
+            return True
+        if (rest := deadline - clock()) > 0:
+            sleep_fn(min(READ_GAP_S, rest))
+    if (rest := deadline - clock()) > 0:
+        sleep_fn(rest)
+    return False
 
 
 def read_characters(cqis: list[int], **paths: Any) -> tuple[Characters, bool]:

@@ -66,6 +66,96 @@ class LaterOrders(unittest.TestCase):
         self.assertEqual(army["recruits_queued"], 3)
         self.assertNotIn("recruit_options", army)
 
+    def test_movement_restored_skips_armies_that_already_acted_in_same_step(self):
+        before = _briefing()
+        before["our_faction"]["armies"][0].update(stance="MUSTER", can_move=False, movement_remaining_pct=0)
+        after = _briefing()
+        after["our_faction"]["armies"][0].update(stance="DEFAULT", can_move=True, movement_remaining_pct=60, movement_estimated=True)
+        # Same-step DEFAULT + enter_settlement should NOT trigger movement_restored.
+        triggers, _ = run_turn._assess_step_and_build_delta(
+            prev_briefing=before, next_briefing=after,
+            step_valid=[
+                {"type": "set_stance", "cqi": 1, "stance": "DEFAULT"},
+                {"type": "enter_settlement", "cqi": 1, "target_region_key": "r1"},
+            ],
+            step_rejected=[], step_acks=[], step_imm=[],
+            succeeded_builds=[], failed_builds=[], failed_repairs=[], deal_outcomes=[],
+            retry_failed_builds=False, live_refreshed=True,
+        )
+        self.assertNotIn("movement_restored", triggers)
+        # Standalone DEFAULT without a move/attack still triggers movement_restored.
+        triggers2, _ = run_turn._assess_step_and_build_delta(
+            prev_briefing=before, next_briefing=after,
+            step_valid=[{"type": "set_stance", "cqi": 1, "stance": "DEFAULT"}],
+            step_rejected=[], step_acks=[], step_imm=[],
+            succeeded_builds=[], failed_builds=[], failed_repairs=[], deal_outcomes=[],
+            retry_failed_builds=False, live_refreshed=True,
+        )
+        self.assertIn("movement_restored", triggers2)
+
+    def test_new_visible_ignores_distant_regions_but_keeps_nearby_enemies(self):
+        before = _briefing()
+        after = _briefing()
+        after["notable_factions"][0]["nearby_regions"] = [
+            {"key": "far_city", "x": 200, "y": 200, "distance_to_us": 89.4},
+        ]
+        acks = [{"actions": [{"type": "move_to", "ok": True}]}]
+        triggers, _ = run_turn._assess_step_and_build_delta(
+            prev_briefing=before, next_briefing=after,
+            step_valid=[], step_rejected=[], step_acks=acks, step_imm=[],
+            succeeded_builds=[], failed_builds=[], failed_repairs=[], deal_outcomes=[],
+            retry_failed_builds=False, live_refreshed=True,
+        )
+        self.assertNotIn("new_visible", triggers)
+        after["notable_factions"][0]["nearby_regions"].append({"key": "near_city", "x": 30, "y": 10, "distance_to_us": 20.0})
+        triggers2, delta2 = run_turn._assess_step_and_build_delta(
+            prev_briefing=before, next_briefing=after,
+            step_valid=[], step_rejected=[], step_acks=acks, step_imm=[],
+            succeeded_builds=[], failed_builds=[], failed_repairs=[], deal_outcomes=[],
+            retry_failed_builds=False, live_refreshed=True,
+        )
+        self.assertIn("new_visible", triggers2)
+        self.assertEqual([r["key"] for r in delta2["new_visible"]["regions"]], ["near_city"])
+
+    def test_zero_mp_default_rejection_does_not_wake_followup(self):
+        before = _briefing()
+        after = _briefing()
+        after["our_faction"]["armies"][0].update(can_move=False, movement_remaining_pct=0)
+        triggers, _ = run_turn._assess_step_and_build_delta(
+            prev_briefing=before, next_briefing=after,
+            step_valid=[],
+            step_rejected=[
+                {"order": {"type": "attack_army", "cqi": 1, "target_cqi": 9}, "reason": "army 1 cannot move (stance=DEFAULT, movement_remaining_pct=0)"},
+                {"order": {"type": "set_stance", "cqi": 1, "stance": "SET_CAMP"}, "reason": "not sent: this army's move or attack was refused"},
+            ],
+            step_acks=[], step_imm=[],
+            succeeded_builds=[], failed_builds=[], failed_repairs=[], deal_outcomes=[],
+            retry_failed_builds=False, live_refreshed=True,
+        )
+        self.assertEqual(triggers, [])
+
+    def test_front_followup_skips_quiet_holding_front_with_only_movement_left(self):
+        from ai_agent.faction_ai import front_checks
+        fronts = [
+            {"cqis": {1}, "regions": {"r1"}, "places": [(10.0, 10.0)]},
+            {"cqis": {2}, "regions": {"r2"}, "places": [(80.0, 80.0)]},
+        ]
+        delta = {
+            "triggers": ["post_combat_or_siege"],
+            "treasury": 1000,
+            "committed_orders": [{"cqi": 1, "type": "attack_army"}],
+            "changed_armies": [
+                {"cqi": 1, "x": 10, "y": 10, "can_move": False},
+                {"cqi": 2, "x": 80, "y": 80, "can_move": True, "in_settlement": True},
+            ],
+        }
+        parts = front_checks.split_followup(delta, fronts)
+        self.assertEqual([i for i, _ in parts], [0])
+        # If army 2 moved part-way (movement_estimated=True), its front IS still asked.
+        delta["changed_armies"][1]["movement_estimated"] = True
+        parts2 = front_checks.split_followup(delta, fronts)
+        self.assertEqual([i for i, _ in parts2], [0, 1])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -19,7 +19,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
-from . import config, diplomatic_chat
+from . import config, diplomatic_chat, rolling_session
 from .briefing import build_briefing, hand_construction_to_native_ai
 from .combat import acknowledged_characters, observe_attacks, reconcile_delayed_attacks
 from .executor import (
@@ -957,14 +957,25 @@ def _talk_before_turn(
     plan: dict[str, Any], *, faction_key: str, turn: int, chat_dir: Path, history: list[dict[str, Any]],
     state: dict[str, Any], profiles: dict[str, tuple[Path, Path]], settings: dict[str, config.AISettings],
     player_faction_key: str | None, timeout: float, include_leader_profile: bool,
-) -> dict[str, list[str]]:
-    """Send the part 1 letters to other LLM courts and get their answers while other factions still move."""
+    dropped: threading.Event | None = None,
+) -> tuple[dict[str, list[str]], list[dict[str, Any]]]:
+    """Send the letters of a draft to other LLM courts and get their answers while other factions still move.
+
+    Returns the sent texts per court and all letters of this exchange, answers included.
+    Raises when the draft is `dropped`: after a save reload or a late draft nothing may be written in its name.
+    """
+    def still_wanted() -> None:
+        if dropped is not None and dropped.is_set():
+            raise RuntimeError("the draft was dropped")
+
     sent: dict[str, list[str]] = {}
+    known = len(history)
     for message in plan.get("diplomatic_messages") or []:
         recipient, text = (message.get("recipient"), message.get("text")) if isinstance(message, dict) else (None, None)
         if isinstance(recipient, str) and recipient in profiles and isinstance(text, str) and text.strip():
             sent.setdefault(recipient, []).append(text.strip())
     for recipient, texts in sent.items():  # one answer to all letters for the same court
+        still_wanted()
         history = [*history, *(diplomatic_chat.send(chat_dir, faction_key, recipient, text, turn=turn, live=True) for text in texts)]
         try:
             reply, *_ = _court_reply(
@@ -974,9 +985,34 @@ def _talk_before_turn(
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
             print(f"[run_turn] {recipient} did not answer {faction_key} before the turn: {exc}", file=sys.stderr)
             continue
+        still_wanted()
         if reply:
             history = [*history, diplomatic_chat.send(chat_dir, recipient, faction_key, reply, turn=turn, live=True)]
-    return sent
+    return sent, history[known:]
+
+
+def _read_answers(
+    session: TurnSession, plan: dict[str, Any], letters: list[dict[str, Any]], faction_key: str,
+) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any]] | None:
+    """Let the drafting session read the answers to its letters at once and correct its draft.
+
+    Returns the corrected plan, further letters it wrote and a log entry. None when nobody answered or the AI app
+    failed: the answers then count as new letters at the turn start, as if nobody had read them.
+    """
+    answers = [m for m in letters if m.get("recipient") == faction_key]
+    if not answers:
+        return None
+    prompt, started = two_part_turn.build_answers_prompt(answers), time.monotonic()
+    try:
+        review = session.plan_prompt(prompt)["plan"]
+    except _MODEL_ERRORS as exc:
+        print(f"[run_turn] {faction_key}: could not read the answers to its letters yet: {exc}", file=sys.stderr)
+        return None
+    log = {"prompt": prompt, "answer": review, "seconds": round(time.monotonic() - started, 2),
+           "usage": getattr(session, "last_usage", None)}
+    old, new = ([m for m in p.get("diplomatic_messages") or [] if isinstance(m, dict)] for p in (plan, review))
+    new = [m for m in new if m not in old]
+    return {**apply_review(plan, review), "diplomatic_messages": old + new}, new, log
 
 
 def _draft_view(
@@ -1261,12 +1297,16 @@ def speculative_plan_step1(
     court_settings: dict[str, config.AISettings] | None = None,
     early_draft: bool = False,
     incoming_offers: list[dict[str, Any]] | None = None,
+    dropped: threading.Event | None = None,
+    rolling_prev_session: Any | None = None,
+    faction_count: int = 1,
 ) -> dict[str, Any]:
     """Run read-only Step-1 planning in parallel for a queued peer faction on the current turn.
 
     `economy_only`: plan part 1 of a two-part turn (two_part_turn.py), including letters to `court_profiles`.
     `early_draft`: draft the whole turn; letters to `court_profiles` are sent and answered in the background.
     `incoming_offers`: offers that came during the faction's last turn, when it could only change its armies.
+    `dropped`: set when nobody will use this draft any more, so that it stops writing letters.
 
     `native_spend_share` (plan_ahead.py): share of the treasury Attila's own AI usually spends before our hold.
     """
@@ -1314,33 +1354,63 @@ def speculative_plan_step1(
         inbox_sig=inbox_sig,
         strategic_plan=memory.get("strategic_plan"),
     )
-    session = TurnSession(
-        **asdict(eff_ai),
-        timeout=timeout,
-        steps_budget=steps_budget,
-        session_timeout_s=session_timeout_s,
-        reuse_context=not (live_chat and eff_ai.agent == "agy" and session_timeout_s is None),
-        system_prompt=turn_system_prompt,
-        workdir_key=faction_key,
-    )
-    initial_prompt = (
-        build_turn_user_prompt(
-            memory,
-            prompt_briefing,
-            debug_reasons=debug_reasons,
-            chat_recipients=recipients,
-        )
-        if getattr(session, "uses_custom_system_prompt", False)
-        else build_turn_prompt(
-            personality,
-            memory,
-            prompt_briefing,
-            debug_reasons=debug_reasons,
-            chat_recipients=recipients,
+    prev_roll = getattr(rolling_prev_session, "_rolling_state", None) if rolling_prev_session is not None else None
+    reusing_rolling = (
+        not economy_only
+        and rolling_session.can_reuse(
+            prev_roll,
+            agent=eff_ai.agent,
+            model=eff_ai.model,
+            thinking=eff_ai.thinking,
+            system_prompt=turn_system_prompt,
+            turn_num=turn_num,
+            faction_count=faction_count,
         )
     )
-    if early_draft:
-        initial_prompt = f"{initial_prompt}\n\n{two_part_turn.EARLY_DRAFT_NOTE}"
+    if reusing_rolling:
+        session = rolling_prev_session
+        diff_briefing, rolling_stats = rolling_session.apply_rolling_diff(prompt_briefing, prev_roll)
+    else:
+        if rolling_prev_session is not None:
+            try:
+                rolling_prev_session.close()
+            except Exception:  # noqa: BLE001
+                pass
+        session = TurnSession(
+            **asdict(eff_ai),
+            timeout=timeout,
+            steps_budget=steps_budget,
+            session_timeout_s=session_timeout_s,
+            reuse_context=not (live_chat and eff_ai.agent == "agy" and session_timeout_s is None),
+            system_prompt=turn_system_prompt,
+            workdir_key=faction_key,
+        )
+        diff_briefing, rolling_stats = prompt_briefing, None
+
+    def _build_draft_prompt(target_briefing: dict[str, Any], *, is_continuation: bool) -> str:
+        text = (
+            build_turn_user_prompt(
+                memory,
+                target_briefing,
+                debug_reasons=debug_reasons,
+                chat_recipients=recipients,
+            )
+            if (is_continuation or getattr(session, "uses_custom_system_prompt", False))
+            else build_turn_prompt(
+                personality,
+                memory,
+                target_briefing,
+                debug_reasons=debug_reasons,
+                chat_recipients=recipients,
+            )
+        )
+        if is_continuation and prev_roll is not None:
+            text = rolling_session.rolling_continuation_header(turn_num, prev_note=prev_roll.prev_note) + text
+        if early_draft:
+            text = f"{text}\n\n{two_part_turn.EARLY_DRAFT_NOTE}"
+        return text
+
+    initial_prompt = _build_draft_prompt(diff_briefing, is_continuation=reusing_rolling)
     if part_one is not None:
         treasury = int((briefing.get("our_faction") or {}).get("treasury") or 0)
         initial_prompt = two_part_turn.build_economy_prompt(
@@ -1350,17 +1420,51 @@ def speculative_plan_step1(
             initial_prompt = f"{turn_system_prompt}\n\n{initial_prompt}"
     t0 = time.monotonic()
     letters: dict[str, list[str]] = {}
+    letters_read: list[dict[str, Any]] = []  # letters of this draft that its session knows, answers included
+    answers_log: list[dict[str, Any]] = []
     try:
-        parsed_out = session.plan_prompt(initial_prompt)
+        try:
+            parsed_out = session.plan_prompt(initial_prompt)
+        except Exception:
+            if not reusing_rolling:
+                raise
+            # Rolling session failed mid-window: cleanly fall back to a fresh session with the full prompt.
+            session.close()
+            reusing_rolling = False
+            rolling_stats = None
+            session = TurnSession(
+                **asdict(eff_ai),
+                timeout=timeout,
+                steps_budget=steps_budget,
+                session_timeout_s=session_timeout_s,
+                reuse_context=not (live_chat and eff_ai.agent == "agy" and session_timeout_s is None),
+                system_prompt=turn_system_prompt,
+                workdir_key=faction_key,
+            )
+            initial_prompt = _build_draft_prompt(prompt_briefing, is_continuation=False)
+            parsed_out = session.plan_prompt(initial_prompt)
+        plan = parsed_out["plan"]
         elapsed = time.monotonic() - t0
         usage = getattr(session, "last_usage", None)
         if (part_one is not None or early_draft) and chat_dir is not None and court_profiles:
-            letters = _talk_before_turn(
-                parsed_out["plan"], faction_key=faction_key, turn=turn_num, chat_dir=chat_dir,
-                history=list(briefing.get("diplomatic_court_chat") or []), state=state, profiles=court_profiles,
-                settings=court_settings or {}, player_faction_key=player_faction_key, timeout=timeout,
-                include_leader_profile=include_faction_lore,
-            )
+            unsent = plan
+            for _round in range(config.MAX_COURT_ROUNDS):
+                sent, exchange = _talk_before_turn(
+                    unsent, faction_key=faction_key, turn=turn_num, chat_dir=chat_dir,
+                    history=[*(briefing.get("diplomatic_court_chat") or []), *letters_read], state=state,
+                    profiles=court_profiles, settings=court_settings or {}, player_faction_key=player_faction_key,
+                    timeout=timeout, include_leader_profile=include_faction_lore, dropped=dropped,
+                )
+                for court, texts in sent.items():
+                    letters.setdefault(court, []).extend(texts)
+                read = _read_answers(session, plan, exchange, faction_key) if early_draft else None
+                if read is None:
+                    letters_read += [m for m in exchange if m.get("sender") == faction_key]
+                    break
+                plan, new_letters, log = read
+                letters_read += exchange
+                answers_log.append(log)
+                unsent = {"diplomatic_messages": new_letters}
         if early_draft and config.EARLY_ARMY_CHECK and config.FRONT_AGENTS and session.uses_native_session:
             session.helpers = start_front_agents(session, front_checks.MAX_AGENTS)
     except Exception:
@@ -1371,6 +1475,7 @@ def speculative_plan_step1(
         "system_prompt": turn_system_prompt,
         "letters": letters,
         "talk_seconds": round(time.monotonic() - t0 - elapsed, 2),
+        "answers_read": answers_log,
         "faction_key": faction_key,
         "turn": turn_num,
         "fingerprint": fp,
@@ -1378,11 +1483,15 @@ def speculative_plan_step1(
         "strategic_plan": memory.get("strategic_plan"),
         "briefing": briefing,
         "initial_prompt": initial_prompt,
-        "prompt_facts": prompt_facts(memory, prompt_briefing),
-        "plan": parsed_out["plan"],
+        "prompt_facts": prompt_facts(memory, {
+            **prompt_briefing, "diplomatic_court_chat": [*(prompt_briefing.get("diplomatic_court_chat") or []), *letters_read],
+        } if letters_read else prompt_briefing),
+        "plan": plan,
         "session": session,
         "seconds": elapsed,
         "usage": usage,
+        "rolling_reused": reusing_rolling,
+        "rolling_stats": rolling_stats,
     }
 
 
@@ -2641,6 +2750,7 @@ def _visible_enemy_sets(
     briefing: dict[str, Any],
     *,
     extra_enemies: set[str] | None = None,
+    max_distance: float | None = None,
 ) -> tuple[set[int], set[str]]:
     war_set = {str(x) for x in ((briefing.get("our_faction") or {}).get("at_war_with") or [])}
     if extra_enemies:
@@ -2653,10 +2763,14 @@ def _visible_enemy_sets(
             continue
         for a in fac.get("nearby_armies") or []:
             if isinstance(a.get("cqi"), int):
-                army_cqis.add(a["cqi"])
+                dist = a.get("distance_to_us")
+                if max_distance is None or not isinstance(dist, (int, float)) or dist <= max_distance:
+                    army_cqis.add(a["cqi"])
         for r in fac.get("nearby_regions") or []:
             if r.get("key"):
-                reg_keys.add(str(r["key"]))
+                dist = r.get("distance_to_us")
+                if max_distance is None or not isinstance(dist, (int, float)) or dist <= max_distance:
+                    reg_keys.add(str(r["key"]))
     return army_cqis, reg_keys
 
 
@@ -2835,13 +2949,21 @@ def _assess_step_and_build_delta(
     if stuck_cqis:
         triggers.append("stuck_move")
     if live_refreshed:
-        if any(
-            order.get("type") == "set_stance"
+        acted_cqis = {
+            order.get("cqi")
+            for order in step_valid
+            if order.get("type") in ("move_army", "enter_settlement", "rally_with", "stage_near_settlement", "attack_army", "attack_settlement")
+        }
+        restored_cqis = {
+            order.get("cqi")
+            for order in step_valid
+            if order.get("type") == "set_stance"
             and order.get("stance") in ("DEFAULT", "MARCH")
+            and order.get("cqi") not in acted_cqis
             and not prev_armies.get(order.get("cqi"), {}).get("can_move")
             and next_armies.get(order.get("cqi"), {}).get("can_move")
-            for order in step_valid
-        ):
+        }
+        if restored_cqis:
             triggers.append("movement_restored")
         executed_moves = any(
             act.get("type") in MOVEMENT_ACTIONS and act.get("ok") is True
@@ -2877,23 +2999,35 @@ def _assess_step_and_build_delta(
 
         extra_war = {str(o["target_faction_key"]) for o in step_valid if o.get("type") == "declare_war" and o.get("target_faction_key")}
         prev_ecqis, prev_eregs = _visible_enemy_sets(prev_briefing, extra_enemies=extra_war)
-        next_ecqis, next_eregs = _visible_enemy_sets(next_briefing, extra_enemies=extra_war)
+        new_vis_radius = max(float(config.THREAT_1TURN_RADIUS) + 8.0, 45.0)
+        next_ecqis, next_eregs = _visible_enemy_sets(next_briefing, extra_enemies=extra_war, max_distance=new_vis_radius)
         new_ecqis = next_ecqis - prev_ecqis
         new_eregs = next_eregs - prev_eregs
         if (executed_moves or executed_attacks) and (new_ecqis or new_eregs):
             triggers.append("new_visible")
     else:
+        restored_cqis = set()
         new_ecqis, new_eregs = set(), set()
 
-    non_dup_rejected = [
-        r
-        for r in step_rejected
-        if "duplicate" not in str(r.get("reason") or "").lower()
-        and "already " not in str(r.get("reason") or "").lower()
-        and "can_trade=false" not in str(r.get("reason") or "").lower()
-        and "trade_route_limit_reached" not in str(r.get("reason") or "").lower()
-        and r.get("reason") != NATIVE_CONSTRUCTION_REJECT_REASON
-    ]
+    def _is_unfixable_rejection(r: dict[str, Any]) -> bool:
+        reason = str(r.get("reason") or "").lower()
+        if (
+            "duplicate" in reason
+            or "already " in reason
+            or "can_trade=false" in reason
+            or "trade_route_limit_reached" in reason
+            or r.get("reason") == NATIVE_CONSTRUCTION_REJECT_REASON
+        ):
+            return True
+        if "cannot move (stance=default, movement_remaining_pct=0)" in reason:
+            return True
+        if "not sent: this army's move or attack was refused" in reason:
+            cqi = (r.get("order") or {}).get("cqi")
+            if isinstance(cqi, int) and not next_armies.get(cqi, {}).get("can_move"):
+                return True
+        return False
+
+    non_dup_rejected = [r for r in step_rejected if not _is_unfixable_rejection(r)]
     if non_dup_rejected:
         triggers.append("validation_rejected")
 
@@ -3616,10 +3750,7 @@ def run_faction_turn(
     elif isinstance(early_orders, list) and audit is not None:
         audit("early_diplomacy_skipped", reason="held faction, live state, or writer guard unverified")
 
-    if active_sessions is not None:
-        old_session = active_sessions.pop(faction_key, None)
-        if old_session is not None:
-            old_session.close()
+    old_session = active_sessions.pop(faction_key, None) if active_sessions is not None else None
 
     turn_system_prompt = (
         None
@@ -3675,18 +3806,47 @@ def run_faction_turn(
             spec_sess = None
             precomputed_step1 = None
             draft = None if draft is not None and draft["mode"] != "shadow" else draft
+        rolling_reused_turn = False
+        rolling_prev_state = None
         if spec_sess is not None:
+            if old_session is not None and old_session is not spec_sess:
+                old_session.close()
+                old_session = None
             if prewarmed_session is not None and prewarmed_session is not spec_sess:
                 prewarmed_session.close()
             active_turn_session = spec_sess
         else:
-            if prewarmed_session is not None and not _prewarmed_usable(prewarmed_session):
-                prewarmed_session.close()
-                prewarmed_session = None
-            if prewarmed_session is not None:
-                active_turn_session = prewarmed_session
+            cand_roll = getattr(old_session, "_rolling_state", None) if old_session is not None else None
+            faction_count_est = max(1, len(chat_profiles) + 1) if chat_profiles else 1
+            if (
+                imperial_mode != "council"
+                and draft is None
+                and rolling_session.can_reuse(
+                    cand_roll,
+                    agent=ai_settings.agent,
+                    model=ai_settings.model,
+                    thinking=ai_settings.thinking,
+                    system_prompt=turn_system_prompt,
+                    turn_num=turn_num,
+                    faction_count=faction_count_est,
+                )
+            ):
+                if prewarmed_session is not None and prewarmed_session is not old_session:
+                    prewarmed_session.close()
+                active_turn_session = old_session
+                rolling_reused_turn = True
+                rolling_prev_state = cand_roll
             else:
-                active_turn_session = TurnSession(**session_options())
+                if old_session is not None:
+                    old_session.close()
+                    old_session = None
+                if prewarmed_session is not None and not _prewarmed_usable(prewarmed_session):
+                    prewarmed_session.close()
+                    prewarmed_session = None
+                if prewarmed_session is not None:
+                    active_turn_session = prewarmed_session
+                else:
+                    active_turn_session = TurnSession(**session_options())
         session = stack.enter_context(active_turn_session)
         session_kind = "imperial_council" if imperial_mode == "council" else session.session_kind
         uses_split_system = bool(getattr(session, "uses_custom_system_prompt", False))
@@ -3694,22 +3854,35 @@ def run_faction_turn(
             prompt_briefing = prompt_view(current_briefing)
             map_bytes = len(str(prompt_briefing.get("ascii_map") or "").encode("utf-8"))
             if imperial_mode == "council":
-                initial_prompt = ""
+                full_initial_prompt = ""
             elif uses_split_system:
-                initial_prompt = build_turn_user_prompt(
+                full_initial_prompt = build_turn_user_prompt(
                     memory,
                     prompt_briefing,
                     debug_reasons=debug_reasons,
                     chat_recipients=recipients,
                 )
             else:
-                initial_prompt = build_turn_prompt(
+                full_initial_prompt = build_turn_prompt(
                     personality,
                     memory,
                     prompt_briefing,
                     debug_reasons=debug_reasons,
                     chat_recipients=recipients,
                 )
+            if rolling_reused_turn and rolling_prev_state is not None:
+                diff_briefing, _roll_stats = rolling_session.apply_rolling_diff(prompt_briefing, rolling_prev_state)
+                initial_prompt = (
+                    rolling_session.rolling_continuation_header(turn_num, prev_note=rolling_prev_state.prev_note)
+                    + build_turn_user_prompt(
+                        memory,
+                        diff_briefing,
+                        debug_reasons=debug_reasons,
+                        chat_recipients=recipients,
+                    )
+                )
+            else:
+                initial_prompt = full_initial_prompt
         review_prompt: str | None = None
         checked: dict[str, Any] | None = None  # army check that already ran during Attila's start of the turn
         late: dict[str, Any] = {}
@@ -3744,6 +3917,91 @@ def run_faction_turn(
                     movement_goals=movement_goals if directed_movement else None, native_construction=native_construction,
                 )
             economy_orders, economy_waiting, review_prompt = settled["economy"], settled["waiting"], settled["prompt"]
+            audited_economy_orders = list(economy_orders)
+            if (
+                execute
+                and mid_turn
+                and early.get("check") is not None
+                and not early["check"].done()
+                and economy_orders
+            ):
+                early_city = [
+                    o for o in economy_orders
+                    if isinstance(o, dict) and o.get("type") in ("construct_building", "repair_building", "dismantle_building")
+                ]
+                if early_city:
+                    pre_valid, pre_rejected = validate_orders(
+                        early_city, current_briefing, terrain_map=terrain_map, native_construction=native_construction,
+                    )
+                    rejected_orders.extend(pre_rejected)
+                    pre_batches = (
+                        build_state_writer_batches(pre_valid, faction_key, mid_turn=mid_turn) if pre_valid else []
+                    )
+                    if pre_batches:
+                        pre_publish = before_order_write
+                        if audit is not None:
+                            def pre_publish(commands: list[dict[str, Any]]) -> None:
+                                if before_order_write is not None:
+                                    before_order_write(commands)
+                                audit("writer_publish_attempt", step=1, purpose="early_economy", commands=commands)
+                        pre_opts = {"before_write": pre_publish} if pre_publish is not None else {}
+                        with timing.measure("early_economy_dispatch", step=1) as span:
+                            span["batches"] = len(pre_batches)
+                            pre_acks = submit_batches(pre_batches, timing=timing, timing_step=1, **pre_opts)
+                        if audit is not None:
+                            audit("writer_receipts", step=1, purpose="early_economy", receipts=pre_acks)
+                        pre_imm = _extract_immediate_results(pre_acks)
+                        own_reg_map = {
+                            r["key"]: r for r in ((current_briefing.get("our_faction") or {}).get("regions") or [])
+                            if r.get("key")
+                        }
+                        pre_ok_b, pre_fail_b, pre_locked, pre_busy = _collect_build_outcomes(
+                            pre_acks, pre_valid, own_reg_map,
+                            existing_busy_slots=(active_busy_slots(memory, turn_num) | new_busy_slots),
+                            engine_buildables=(prepared_briefing or {}).get("buildable_by_slot"),
+                        )
+                        pre_ok_r, pre_fail_r = _collect_repair_outcomes(pre_acks, pre_valid)
+                        pre_ok_d = _collect_dismantle_outcomes(pre_acks, pre_valid)
+                        for rep in pre_fail_r:
+                            rep_msg = str(rep.get("message") or "").lower()
+                            if (
+                                ("active project" in rep_msg or "already under construction" in rep_msg)
+                                and rep.get("region_key")
+                                and isinstance(rep.get("slot_index"), int)
+                            ):
+                                pre_busy.add(f"{rep['region_key']}:{rep['slot_index']}")
+                        valid_orders.extend(pre_valid)
+                        batches.extend(pre_batches)
+                        acks.extend(pre_acks)
+                        immediate_results.extend(pre_imm)
+                        new_locked_slots.update(pre_locked)
+                        new_busy_slots.update(pre_busy)
+                        for d_rk, d_sidx in pre_ok_d:
+                            d_slot_tag = f"{d_rk}:{d_sidx}"
+                            new_busy_slots.discard(d_slot_tag)
+                            turn_constructing_slots.discard(d_slot_tag)
+                            new_locked_slots.pop(d_slot_tag, None)
+                        executed_builds_all.extend(pre_ok_b)
+                        executed_repairs_all.extend(pre_ok_r)
+                        executed_dismantles_all.extend(pre_ok_d)
+                        for o in pre_valid:
+                            if o.get("region_key") is not None and isinstance(o.get("slot_index"), int):
+                                done_city_slots.add((str(o["region_key"]), int(o["slot_index"]), str(o.get("type") or "")))
+                        repair_cost_by_slot = {
+                            (str(rk), int(opt["slot_index"])): int(opt.get("estimated_cost") or 0)
+                            for rk, reg in own_reg_map.items()
+                            for opt in (reg.get("repair_options") or [])
+                            if isinstance(opt, dict) and isinstance(opt.get("slot_index"), int)
+                        }
+                        spent_pre = sum(int(b.get("cost") or 0) for b in pre_ok_b) + sum(
+                            repair_cost_by_slot.get((str(r.get("region_key")), int(r["slot_index"])), 0)
+                            for r in pre_ok_r
+                            if r.get("region_key") is not None and isinstance(r.get("slot_index"), int)
+                        )
+                        own_b = current_briefing.get("our_faction")
+                        if isinstance(own_b, dict) and isinstance(own_b.get("treasury"), (int, float)):
+                            own_b["treasury"] = max(0, int(own_b["treasury"]) - spent_pre)
+                    economy_orders = [o for o in economy_orders if o not in early_city]
             if early.get("check") is not None:
                 try:
                     with timing.measure("early_check_wait") as check_span:
@@ -3765,7 +4023,8 @@ def run_faction_turn(
                         audit("early_check", error=f"{type(exc).__name__}: {exc}")
             if audit is not None:
                 audit("early_draft", prompt=early["initial_prompt"], plan=early["plan"], seconds=early["seconds"],
-                      usage=early["usage"], talk_seconds=early["talk_seconds"], sent=economy_orders, waiting=economy_waiting,
+                      usage=early["usage"], talk_seconds=early["talk_seconds"], answers_read=early["answers_read"],
+                      sent=audited_economy_orders, waiting=economy_waiting,
                       skipped=settled["skipped"], impossible_army_orders=settled["impossible"], army_gold=settled["gold"])
         elif draft is not None:
             with timing.measure("draft_comparison"):
@@ -3949,7 +4208,7 @@ def run_faction_turn(
                                 context = army_prompt(current_briefing, gold, new_session=True)
                                 context += f"\n\n{next_prompt}" if step > 1 else ""
                                 return f"{context}\n\n{build_court_followup_prompt(exchanges, plan)}" if exchanges else context
-                            context = initial_prompt
+                            context = full_initial_prompt
                             if step > 1:
                                 view = {**prompt_view(current_briefing), "diplomatic_court_chat": court_history}
                                 options = {"debug_reasons": debug_reasons, "chat_recipients": recipients}
@@ -4200,6 +4459,16 @@ def run_faction_turn(
                                 and deal_signature(o) in attempted_deals]
                     suppressed.extend({"order": o, "reason": "already attempted diplomacy in early planning"} for o in repeated)
                     raw_orders = [o for o in raw_orders if o not in repeated]
+                if step == 1 and done_city_slots:
+                    already_done_city = [
+                        o for o in raw_orders
+                        if isinstance(o, dict)
+                        and o.get("region_key") is not None
+                        and isinstance(o.get("slot_index"), int)
+                        and (str(o["region_key"]), int(o["slot_index"]), str(o.get("type") or "")) in done_city_slots
+                    ]
+                    suppressed.extend({"order": o, "reason": "already dispatched in early economy pass"} for o in already_done_city)
+                    raw_orders = [o for o in raw_orders if o not in already_done_city]
                 if step > 1:
                     raw_orders, followup_rejected = _filter_followup_orders(
                         raw_orders,
@@ -4416,7 +4685,10 @@ def run_faction_turn(
                     own = current_briefing.get("our_faction") or {}
                     blocker = after_execute_fn(step_valid, settle.expected_changes(
                         step_valid, step_acks, player_key=player_faction_key,
-                        player_involved=any(player_faction_key in (own.get(k) or []) for k in ("at_war_with", "allied_with")),
+                        player_involved=any(player_faction_key in (own.get(k) or []) for k in ("at_war_with", "allied_with"))
+                        # Only the state of the turn start lists vassals; the one read between steps has the newest wars.
+                        or any(settle.player_has_ties(s.get("factions") or [], player_faction_key, step_valid)
+                               for s in (state, current_state)),
                     ))
             movement_outcomes: list[dict[str, Any]] = []
             if not blocker and mid_turn and refresh_state and refresh_live_state is _ORIG_REFRESH_LIVE_STATE:
@@ -4518,6 +4790,9 @@ def run_faction_turn(
                     and "already " not in str(r.get("reason") or "").lower()
                     and "can_trade=false" not in str(r.get("reason") or "").lower()
                     and "trade_route_limit_reached" not in str(r.get("reason") or "").lower()
+                    and "cannot move (stance=default, movement_remaining_pct=0)" not in str(r.get("reason") or "").lower()
+                    and "not sent: this army's move or attack was refused" not in str(r.get("reason") or "").lower()
+                    and r.get("reason") != NATIVE_CONSTRUCTION_REJECT_REASON
                     for r in step_rejected
                 )
             )
@@ -4589,6 +4864,17 @@ def run_faction_turn(
                 _apply_movement_estimates(next_briefing, walked_tiles, ap_per_turn, movement_exhausted)
                 live_refreshed = True
                 court_briefing_cache.clear()
+            elif step >= step_limit or (
+                not other_followup_needed
+                and not any(
+                    o.get("status") in ("blocked", "writer_rejected", "settlement_not_entered")
+                    for o in movement_outcomes
+                )
+            ):
+                # No live refresh needed and either this is the last step or no follow-up can fire:
+                # skip rebuilding an offline briefing that will never be sent to the model.
+                next_briefing = current_briefing
+                live_refreshed = False
             else:
                 next_briefing = _prepare_offline_retry_briefing(
                     current_state,
@@ -4843,6 +5129,22 @@ def run_faction_turn(
         if keep_open and model_error is None:
             assert active_sessions is not None
             stack.pop_all()
+            prev_r = getattr(session, "_rolling_state", None)
+            snap_regions, snap_distant, snap_map = rolling_session.capture_snapshot(prompt_view(current_briefing))
+            session._rolling_state = rolling_session.RollingSessionState(
+                session=session,
+                agent=ai_settings.agent,
+                model=ai_settings.model,
+                thinking=ai_settings.thinking,
+                system_prompt=turn_system_prompt,
+                turn_num=turn_num,
+                turns_used=(prev_r.turns_used + 1) if isinstance(prev_r, rolling_session.RollingSessionState) else 1,
+                last_used_at=time.monotonic(),
+                prev_regions=snap_regions,
+                prev_distant=snap_distant,
+                prev_ascii_map=snap_map,
+                prev_note=str((checked or {}).get("note") or ""),
+            )
             active_sessions[faction_key] = session
 
     receipt_summary = _order_receipt_summary(immediate_results, rejected_orders, combat_history)

@@ -78,6 +78,8 @@ class WaitTest(unittest.TestCase):
 class ExpectedChangesTest(unittest.TestCase):
     MOVE = {"type": "move_army", "cqi": 1}
     ATTACK = {"type": "attack_army", "cqi": 1, "target_cqi": 7, "target_owner": "huns"}
+    WAR = {"type": "declare_war", "target_faction_key": "franks"}
+    PEACE = {"type": "offer_peace", "target_faction_key": "franks", "is_human_target": False}
 
     def expect(self, orders, acks, **options):
         return settle.expected_changes(orders, acks, player_key="axum", **options)
@@ -91,7 +93,10 @@ class ExpectedChangesTest(unittest.TestCase):
             "refused": ([self.MOVE], [ack(ok=False)], {}),
             "no receipt": ([self.MOVE], [], {}),
             "several legs": ([self.MOVE], [ack(), ack()], {}),
-            "war declared": ([self.MOVE, {"type": "declare_war"}], [ack()], {}),
+            "war on nobody known": ([self.MOVE, {"type": "declare_war"}], [ack()], {}),
+            "war on the player": ([self.MOVE, {**self.WAR, "target_faction_key": "axum"}], [ack()], {}),
+            "war with ties to the player": ([self.MOVE, self.WAR], [ack()], {"player_involved": True}),
+            "peace offered to a human": ([self.MOVE, {**self.PEACE, "is_human_target": True}], [ack()], {}),
             "player attacked": ([{**self.ATTACK, "target_owner": "axum"}], [ack("attack")], {}),
             "player may join the battle": ([self.ATTACK], [ack("attack")], {"player_involved": True}),
             "assault from a siege": ([self.ATTACK], [ack("initiate_siege_assault")], {}),
@@ -99,6 +104,23 @@ class ExpectedChangesTest(unittest.TestCase):
         for name, (orders, acks, options) in cases.items():
             with self.subTest(name):
                 self.assertIsNone(self.expect(orders, acks, **options))
+
+    def test_war_and_peace_between_ai_factions_are_checked(self):
+        for order in (self.WAR, self.PEACE):
+            self.assertIsNotNone(self.expect([self.MOVE, order], [ack()]))
+            self.assertIsNone(settle.expected_changes([self.MOVE, order], [ack()], player_key=None))
+
+    def test_ties_between_the_player_and_a_war_target(self):
+        def ties(player=None, target=None):
+            factions = [{"key": "axum", **(player or {})}, {"key": "franks", **(target or {})}]
+            return settle.player_has_ties(factions, "axum", [self.WAR])
+
+        self.assertFalse(ties({"at_war_with": ["huns"]}))
+        self.assertTrue(ties({"allied_with": ["franks"]}))
+        self.assertTrue(ties(target={"at_war_with": ["axum"]}))
+        self.assertTrue(ties(target={"vassal_of": ["axum"]}))
+        self.assertTrue(settle.player_has_ties([], "axum", [self.WAR]))
+        self.assertFalse(settle.player_has_ties([], "axum", [self.MOVE]))
 
     def test_unknown_player_faction_keeps_the_pause_for_attacks(self):
         self.assertIsNone(settle.expected_changes([self.ATTACK], [ack("attack")], player_key=None))
@@ -131,6 +153,33 @@ class ReceiptOrderTest(unittest.TestCase):
             acks = executor.submit_batches(batches, sleep_fn=lambda _s: None)
         self.assertEqual(len(acks), 3)
         self.assertEqual(acknowledged_characters(batches, acks, "attack"), {1})
+
+    def test_attack_started_ends_gap_early_once_attacker_moves(self):
+        now = [0.0]
+        sleeps = []
+
+        def sleep_fn(dt: float) -> None:
+            sleeps.append(dt)
+            now[0] += dt
+
+        reads = [
+            ({1: {"cqi": 1, "x": 10, "y": 20}}, False),
+            ({1: {"cqi": 1, "x": 12, "y": 20}}, False),
+        ]
+        it = iter(reads)
+        done = settle.attack_started(
+            [ack("attack", cqi=1, x=10, y=20)], 0.35,
+            read=lambda _w: next(it), sleep_fn=sleep_fn, clock=lambda: now[0],
+        )
+        self.assertTrue(done)
+        self.assertLess(sum(sleeps), 0.1)
+
+    def test_attack_started_falls_back_to_full_sleep_when_switch_off(self):
+        sleeps = []
+        with mock.patch.object(config, "SETTLE_CHECKS", False):
+            done = settle.attack_started([ack("attack", cqi=1, x=10, y=20)], 0.35, sleep_fn=sleeps.append)
+        self.assertFalse(done)
+        self.assertEqual(sleeps, [0.35])
 
 
 if __name__ == "__main__":

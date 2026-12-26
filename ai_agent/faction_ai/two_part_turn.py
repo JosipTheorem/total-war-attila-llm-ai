@@ -290,6 +290,23 @@ Other factions act before your turn starts, so plan your whole turn now from wha
 - Army orders (including recruitment, new armies and declarations of war) can still be changed: when your turn starts you see what changed."""
 
 
+def build_answers_prompt(answers: list[dict[str, Any]]) -> str:
+    """Other courts answered the letters of an early draft: the drafting session reads them before its turn starts."""
+    return "\n".join([
+        "=== ANSWERS TO THE LETTERS OF YOUR DRAFT ===",
+        "Your turn has not started and nothing of your draft has been sent to the game. The map is still the one you planned on; "
+        "you will see what changed when your turn starts. Check only whether these answers call for a change.",
+        'If your draft still fits, return {"keep_draft":true}. Otherwise return only your changes in the usual JSON shape:',
+        "- `orders`: new or replacement orders of any kind. A new order for an army replaces all drafted orders of that army; "
+        "the same goes for a building slot and for diplomacy with one faction.",
+        "- `cancel`: army cqis, region keys (building and raise_army orders there) or faction keys (diplomacy) whose drafted "
+        "orders should not be sent.",
+        "- Drafted orders you do not mention stay as they are.",
+        "Include `thought_summary` or `memory_update` only if they change. Write another letter only if an order depends on the answer.",
+        "", json.dumps([{k: a[k] for k in ("sender", "text") if a.get(k)} for a in answers], **_COMPACT_JSON),
+    ])
+
+
 def build_army_review_prompt(
     changes: dict[str, Any], *, invalid: list[dict[str, Any]], idle: list[dict[str, Any]], gold: int,
     skipped: list[dict[str, Any]], letters: list[dict[str, Any]], left_out: list[str] | None = None,

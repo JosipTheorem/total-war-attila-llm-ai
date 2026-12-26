@@ -5,15 +5,17 @@ Raw results: the 25 and 26 December entries in [`experiment-log.md`](experiment-
 `docs/agents/reports/faster-end-turns.md`.
 
 ## Start here (26 December 2026)
-All of this work is committed on this branch. `battle_bridge/` (untracked) belongs to another task of the user: do not
+Work up to `e27bfe5` is committed. **Not committed yet:** `draft_timing.py`, reading answers at once, the settle check for
+wars and peace, and their tests and docs. `battle_bridge/` (untracked) belongs to another task of the user: do not
 clean, stash or commit it.
 
 State of the user's list (`plan.txt` on the desktop):
 
 | Task | State |
 |---|---|
-| Best moment to start the draft | **Open. Do this first:** probably the largest gain left (step 1 below) |
-| Fixed pauses, one-second polling | Done (`settle.py`, switch `SETTLE_CHECKS`): about 4 s less pause per End Turn, not visible in the total of one block. Polling is already fast during holds |
+| Best moment to start the draft | **Next task, for another agent.** A first version works (`draft_timing.py`), together with reading answers to letters at once: rounds 2-3 of `start_live1` took **81.7 and 81.0 s** |
+| Fixed pauses, one-second polling | Done (`settle.py`, switch `SETTLE_CHECKS`): about 4 s less pause per End Turn, not visible in the total of one block. Polling is already fast during holds. Now also when the LLM declares war on or offers peace to another AI faction |
+| Sending drafted buildings before the army check ends | Measured and **not built**: buildings are not what makes a packet slow (see below) |
 | Combining small orders | Done and played: `count` for recruits, attacks after marches, orders that run after a move. No measurable time gain (`combined2`: 118 s, like `pa_fronts1`) |
 | Fewer follow-up calls | Partly, through the line above. Open: `DEFAULT` stance plus `enter_settlement` in one step, no call for tiny refusals |
 | Rolling sessions over 3-5 turns | Open, later |
@@ -23,7 +25,17 @@ State of the user's list (`plan.txt` on the desktop):
 | Letters answered later | Rejected by the user |
 | Clean up files of the Codex fallback | Open, small. Same code as the hang fix below: `CodexSession.ask()` |
 
+Best moment to start the draft, what the next agent should know:
+- Today the first LLM faction drafts from the start of the player's turn. A later one drafts while the LLM faction before it
+  plays, or from the End Turn click when that would be too late. The user accepted the End Turn click for West "for now".
+- Known gap (`watch_turns._draft_from_snapshot`): a manual battle or a loaded save during the player's turn cancels the first
+  faction's draft, and the snapshot at the End Turn click skips that faction. It then plans at its own turn: correct, but slow.
+- Not played: three or more LLM factions, and a loaded save while a faction drafts.
+
 What was learned on 26 December:
+- **The first packet after the army check sometimes takes about 1 s instead of 0.05 s. The cause is unknown.** It is not the
+  buildings (packets with marches only are slow more often), not an idle game (0.03 s after 5.6 s of rest) and not the
+  content (the same orders took 0.06 s in a replay). Worth at most about 1 s per LLM turn.
 - **An `attack` halts every army marching in the same packet.** Attacks therefore go last, in their own packet
   (`executor.build_state_writer_batches`). Keep that order when you bundle orders or remove pauses.
 - **Do not repeat a march in code.** A new order after arrival can give an army free movement.
@@ -59,11 +71,13 @@ Vanilla, turns 95-99, West (WRE) and East Rome (ERE), Sonnet 5.6 low, one block 
 | `pa_start1`, `pa_start2` | army check starts in Attila's own start phase | 122.8, 127.5 s | 30.2 / 48.3, 37.1 / 39.5 s |
 | `pa_fronts1` | small agents do that check, one per front | **113.3 s** | **24.8** / 42.5 s |
 
-WRE waits 22 s per turn for its own draft in `pa_fronts1` (rounds 2-5): ERE now plays faster than WRE can draft. **This is
-the bottleneck.** Any further gain for ERE is lost until WRE's draft starts earlier.
+| `start_live1` (3 End Turns) | drafts start in time, answers to letters read at once | rounds 2-3: **81.4 s** (`pa_fronts1` rounds 2-5: 108.1 s) | 20.3 / 20.2 s |
+
+Before `start_live1` WRE waited about 22 s per turn for its own draft. Now 4.2 and 0 s.
 
 ## How mode `early` works
-1. **Draft** (`watch_turns.py`, `run_turn.py`): full briefing, all orders. Nothing reaches the game.
+1. **Draft** (`watch_turns.py`, `run_turn.py`): full briefing, all orders. Nothing reaches the game. Answers to its letters are
+   read at once and can still change every order (`_read_answers`).
 2. **Turn start:** Python drops drafted orders that became impossible (`two_part_turn.py`) and compares the maps
    (`change_filter.py`).
 3. **Check** (`run_turn.check_fronts`, `front_checks.py`): armies are grouped into fronts. A front with news gets a small
@@ -93,12 +107,13 @@ the bottleneck.** Any further gain for ERE is lost until WRE's draft starts earl
 - One block per mode, so differences of a few seconds or attacks can be chance.
 - Plan quality of `early` and of the front agents was never blind-scored.
 - Only two LLM factions, Claude and vanilla. Not tested: one or 3+ factions, other LLM clients, MK 1212, very short player turns.
-- Attila crashed once (`Empire.Retail.dll+0x90df62`, mode `next`, start of the player's turn). Cause unknown.
+- Attila crash at `Empire.Retail.dll+0x90df62` (first seen in mode `next`): some recorded orders of turn 96 bring it back
+  every time in a replay. See "crash that can be repeated" in the experiment log. Which order does it is not known.
 - Unit tests: 655 were run for the short prompt (known failures only: `lupa` missing, real game root, F9 window). After the
   order changes six test files were run (247 OK), not the whole suite.
 
 ## Next steps, in this order
-1. **Best moment to start each draft.** The faction order was the same in every recorded round (ERE 16th, WRE 17th of 35), a
+1. **Done on 26 December 2026** (`draft_timing.py`; starts are the End Turn click or an earlier LLM faction's turn, not any faction's turn). **Best moment to start each draft.** The faction order was the same in every recorded round (ERE 16th, WRE 17th of 35), a
    draft takes 36-58 s. Start the draft as late as possible but in time. For WRE that is before ERE's turn. The older map is
    acceptable because the front agents correct it. Estimate: up to about 20 s per End Turn.
 2. **One live block** for step 1 and the review fixes together, compared with `pa_fronts1`. Then a blind score of
@@ -127,7 +142,7 @@ ahead, so with 3+ LLM factions the third draft is older (belongs to step 1 above
 ## Opinion on the collected ideas (`plan.txt`), checked against today's runs
 | Idea | View |
 |---|---|
-| Best place to start the draft | Do it first; it removes the bottleneck |
+| Best place to start the draft | Built. It removed the bottleneck |
 | Pauses and polling | Do it second. Independent of the LLM. Whether Attila takes timers under 1 s is unknown: test that first, it is cheap |
 | Combined orders | Built. Estimated gain only 4-5 s per End Turn; the main benefit is that marches are no longer cut short |
 | Fewer follow-up calls | Weaker than described: only 3 of 45 follow-ups today came back empty, the text says 21-50 %. Good parts: `DEFAULT` stance plus `enter_settlement` in one step, no call for tiny refusals |
