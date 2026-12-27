@@ -4,7 +4,7 @@ This is a mod for Total War: Attila that lets LLMs play the campaign. No battles
 
 Let AI models play rival factions in **Total War: ATTILA**. They plan their turns, move armies, build, recruit and make deals, and you can talk to their rulers in-game with **`F9`**.
 
-Works with Codex (`codex`), Claude Code (`claude`) and Antigravity (`agy`) using your existing login, or with free local models through **Ollama**, or cloud models through the **Player2** app (free account with daily credits).
+Works with **Codex** (`codex`), **Claude Code** (`claude`) and **Antigravity** (`agy`) using your existing login, **Player2** (free account with daily credits), or free local models through **Ollama**.
 
 <!-- Screenshot / GIF goes here, e.g.:
 ![Launcher and the F9 Diplomatic Court](docs/images/screenshot.png)
@@ -18,10 +18,11 @@ Works with Codex (`codex`), Claude Code (`claude`) and Antigravity (`agy`) using
 
 - **AI that plays the campaign:** each AI faction reads the live map, remembers past turns, follows a personality and gives real orders: armies, sieges, buildings, recruitment, diplomacy.
 - **In-game diplomacy (`F9`):** write to an AI ruler while you play and get an in-character reply.
-- **Your choice of AI per faction:** cloud models through the official apps you already use, or free local models via Ollama.
-- **Always strong rivals:** by default the AI plays the 3 biggest factions near you. When one is destroyed, the next biggest takes its place. You can also pick the factions yourself.
-- **Ready-made starter profiles:** vanilla ATTILA, one profile per AI app: agy, Codex, Claude, Ollama and Player2. Save your own profiles with any factions and models.
-- **Mods and vanilla:** works with vanilla ATTILA, MK 1212 AD, DLCs, Dawnless Days and other mods (try **Attach to Running Game** for custom campaigns, compatibility varies).
+- **5 built-in personalities (plus your own):** *Legend of Total War*, *Cunning Trickster*, *Iron Bastion*, *Grand Diplomat* and *Relentless Warlord* — use a mix, pick one for everyone, or edit and create your own prompts in plain English.
+- **Your choice of AI:** use Codex, Claude Code, Antigravity, Player2, or free local models via Ollama — and in Advanced mode, assign different models and personalities per faction.
+- **Always strong rivals:** in Simple mode, the AI plays the 3 biggest factions near you by default and brings in the next biggest when one is destroyed. You can also pick exact factions yourself.
+- **Automatic campaign memory:** each campaign gets its own memory automatically (tracked via a hidden ID in your save), so switching between campaigns or reloading an earlier turn never mixes up memories.
+- **Mods and vanilla:** works with vanilla ATTILA, MK 1212 AD, DLCs, Dawnless Days and other mods (start Attila with your mods and attach to the open campaign; compatibility varies by mod).
 - **Before installing**, back up your campaign and any existing TWASE configuration. The bridge adds loose files and enables mod auto-loading. Keep the launcher in its own folder. See the [removal guide](docs/humans/USER_GUIDE.md#uninstall).
 
 ### What the AI controls (and what it doesn't)
@@ -50,8 +51,9 @@ During an LLM faction's turn, Attila's own AI still runs its normal phase for th
 - **Total War: ATTILA** on Steam (the only version tested so far; the GOG and Epic versions are untested)
 - **One AI option:**
   - **Codex**, **Claude Code** or **Antigravity** installed and signed in, **or**
+  - **Player2** desktop app installed and signed in (free account with daily credits), **or**
   - **Ollama** running with a downloaded model (free, runs on your own PC; a GPU is strongly recommended)
-- Running from source instead of the release? You need **Python 3.11+** (no extra packages).
+- Running from source instead of the release? You need **Python 3.11+** (no extra packages for the classic Tkinter UI; `pywebview` for the modern UI).
 
 ---
 
@@ -60,9 +62,15 @@ During an LLM faction's turn, Attila's own AI still runs its normal phase for th
 1. **Download** the latest release zip and extract it into a new, dedicated folder.
 2. **Start Steam**, sign in and wait for your library to load. **Launch** `ATTILA LLM AI.exe` (no Python needed).
 3. **Set up once:** with Attila closed, click **Set up**. This connects the AI to the game and installs the TWASE script loader if you don't have it.
-4. **Play:** choose which AI plays and how many rivals you want, then click the big button. It opens your save, or joins the campaign you already have open.
+4. **Play:** pick your AI app, how many rivals you want (or click **I choose…**), and how they should behave, then click the big button. It opens your save, or attaches to the campaign you already have open.
 
-The launcher starts in **Simple** mode. **Advanced** (top right) shows every setting: profiles, a model and personality per faction, prompts and more.
+The launcher starts in **Simple** mode. **Advanced** (top right) opens the full controls: custom faction rosters, search, a model and personality per faction, saved profiles, prompt editor, memory viewer and all tuning settings.
+
+**Default settings (out of the box):**
+- **Models & thinking:** Simple mode picks the newest mid-size model your AI app offers on **`low`** thinking (Ollama uses your middle-sized local model with thinking off; Player2 uses the Player2 app default).
+- **Background planning:** AI factions draft their turns ahead of time — the first while **you** play, later ones while earlier factions play — and up to 4 small parallel **front agents** adjust army orders if the map changed when their turn arrives.
+- **Rivals & personalities:** 3 biggest factions near you with a **Mixed** set of the 5 built-in personalities, and automatic per-campaign memory.
+- **Large empires & strategy:** `auto` scaling (switches to `hybrid` at 12+ regions so the AI focuses on borders and crises while Attila handles calm interior provinces), plus a `low`-thinking strategic review every 3 turns in the background during your turn.
 
 **Upgrading from a test build?** If the launcher finds an unfamiliar 32-bit bridge, choose Yes only if you recognize it as your previous ATTILA LLM AI installation. It will save the old file as `state_writer.dll.<id>.bak` next to Attila.exe. Choose No if unsure. Unrelated DLLs are left alone. To restore a backup, close the game, uninstall the new bridge, then rename your backup to `state_writer.dll` if that filename is free.
 
@@ -73,7 +81,7 @@ The launcher starts in **Simple** mode. **Advanced** (top right) shows every set
 ## Safety & Privacy
 
 - **Game hook:** the bridge includes a small native helper (`state_writer.dll`, built from the open source in `state_writer/native/`). It runs inside the game process to read diplomacy offers and trade checks, so **antivirus software may flag it**. It checks the exact game version before enabling anything and never connects to the internet.
-- **Your data:** your chosen AI receives campaign summaries, memory, custom instructions and diplomacy messages. Cloud clients send these to their providers. For local inference, use a downloaded local model and a local Ollama server. Check OLLAMA_HOST before play. Avoid personal information in prompts and chat.
+- **Your data:** your chosen AI receives campaign summaries, memory, custom instructions and diplomacy messages. Cloud clients send these to their providers. For local inference, use a downloaded local model and a local Ollama server. Check `OLLAMA_HOST` before play. Avoid personal information in prompts and chat.
 - **Single-player only:** made for single-player campaigns; not designed or tested for multiplayer.
 - **AI provider terms:** you are responsible for following your AI provider's terms of use. Automatic AI turns use your own plan's quota or usage limits.
 
@@ -81,10 +89,10 @@ The launcher starts in **Simple** mode. **Advanced** (top right) shows every set
 
 ## Known Limitations
 
-- **Player2 support is new.** Tested in game for short Vanilla runs (5 turns with 4 factions; 3 turns with 1 faction). Player2's servers were sometimes busy (failed turns fall back to Attila's own AI), and every turn uses some of the player's daily Joules.
-- **Ollama support is new.** It has been tested with real turn prompts outside the game, but not yet in a full in-game campaign.
+- **Player2 support is new.** Tested in-game for short vanilla runs (5 turns with 4 factions; 3 turns with 1 faction) and Dawnless Days. Player2's servers were sometimes busy (failed turns fall back to Attila's own AI), and every turn uses some of the player's daily credits.
+- **Ollama support is newer.** Tested with real turn prompts and a short Dawnless Days in-game run (`qwen3.5:9b`, no thinking), but not yet in a long multi-turn campaign with early planning.
 - **Partial control:** taxes, governors, edicts, research, agents and character skills stay with Attila's own AI (see [What the AI controls](#what-the-ai-controls-and-what-it-doesnt)).
-- **Speed:** every AI faction thinks during the AI turns, so more factions means longer waits. 1–5 factions are recommended for comfortable play (the hard limit is 100).
+- **Speed:** AI factions draft in the background (starting while you play) and run quick front checks when their turn arrives, so more factions still add time to End Turn — especially if you end your turn quickly. 1–5 factions are recommended for comfortable play (the hard limit is 100).
 - **Windows and the Steam version only.** It has only been tested with the Steam version of the game. The GOG and Epic versions have not been tested yet and may be refused by the game-version safety check.
 
 ---
@@ -130,7 +138,7 @@ Single End Turns can take much longer: an AI service sometimes hangs, and in our
 - Codex reached its 5-hour limit after roughly 70–220 faction turns, depending on the model and thinking level.
 - Claude reached its 5-hour limit after about 20–35 faction turns with Opus/Sonnet, and much sooner in `council` mode.
 - When a limit is hit, the turn falls back safely to Attila's own AI and the campaign continues.
-- To stretch a quota: use fewer LLM factions, low/medium thinking, **Re-plans per turn** 1–2, `auto` instead of `council`, or free local models via Ollama.
+- To stretch a quota: use fewer LLM factions, low thinking, **Re-plans per turn** 1–2, `auto`/`hybrid` instead of `council`, or free local models via Ollama.
 
 ---
 
@@ -142,7 +150,7 @@ Single End Turns can take much longer: an AI service sometimes hangs, and in our
 
 The project is set up so an AI coding agent (Claude Code, Codex, …) can run the real game, play turns and check the results without anyone clicking:
 
-1. **[AGENTS.md](AGENTS.md)** is read automatically by coding agents. It holds the project rules: stdlib-only code, safety rules for live tests, and where things live.
+1. **[AGENTS.md](AGENTS.md)** is read automatically by coding agents. It holds the project rules: stdlib-only runtime code, safety rules for live tests, and where things live.
 2. **[docs/agents/HOW_TO_RUN_LIVE_TESTS.md](docs/agents/HOW_TO_RUN_LIVE_TESTS.md)** is the step-by-step guide the agent follows:
    - **Launch silently:** Attila starts in the background straight into a *disposable copy* of a save (`launch_continue`). No screen, mouse or screenshots are used; everything goes through the bridge files.
    - **Play:** `watch_turns` lets real AI models play the LLM factions, while `end_turn` ends the observer's turns and answers popups. Tests run in 5-turn blocks.
@@ -170,15 +178,16 @@ attila_llm_ai.py          App entry point (launcher, worker, chat, uninstall mod
 app_paths.py              Where files live in source vs. the bundled .exe
 build_release.py          Builds the standalone .exe and release zip
 
-campaign_data/launcher/   Desktop app: window, profiles, session worker, F9 overlay, uninstaller
+campaign_data/launcher/   Desktop app: WebView2 UI (web_app.py, simple_mode.py, web/), Tkinter fallback (app.py),
+                          profiles, per-campaign memory slots (campaign_slots.py), session worker, F9 overlay, uninstaller
 ai_agent/
   faction_ai/             The AI brain: turn watcher, early drafting & front checks (plan_ahead, early_turn,
                           front_checks, change_filter, draft_timing), rolling sessions, compact prompt formatting,
-                          briefing, planner, order checker, settle polling, unfinished-order tracking, memory
+                          briefing, planner, order checker, settle polling, unfinished-order tracking, memory, prompts/
   agy_agent/ codex_agent/ claude_agent/   Wrappers for the official AI apps
   ollama_agent/           Client for local models via Ollama
-  player2_agent/          Client for the Player2 desktop app (free models, player's own account)
-  model_catalog.py        Finds which models each AI app offers
+  player2_agent/          Client for the Player2 desktop app (player's own account)
+  model_catalog.py        Finds which models and thinking levels each AI app offers
 state_reader/             Lua script inside Attila that writes the campaign snapshot
 state_writer/             Lua script + native DLL inside Attila that carry out orders; installer
 game_controler/           Launching Attila and safely ending turns
@@ -191,7 +200,10 @@ docs/agents/              Technical docs: architecture, live testing, experiment
 How these parts talk to each other is shown in the [interactive map](docs/humans/HOW_IT_WORKS.html).
 
 ```powershell
-# Run from source
+# Run from source (modern WebView2 UI if pywebview is installed, else classic Tkinter)
+python attila_llm_ai.py
+
+# Run classic Tkinter UI directly (stdlib only)
 python -m campaign_data.launcher.app
 
 # Run offline unit + Lua tests
@@ -204,18 +216,18 @@ python state_writer/install.py --install --with-state-reader
 ### Building the standalone `.exe`
 
 ```powershell
-python build_release.py --version 0.1
+python build_release.py --version 0.3
 ```
 
-This creates `release\ATTILA_LLM_AI_v0.1.zip` (the file to share) and the app folder `dist\ATTILA LLM AI\`. PyInstaller bundles a private copy of the Python interpreter, the standard library and Tkinter, so players need no Python install (and no Docker). See `BUILD_COMMANDS.txt` for flags and one-time setup.
+This creates `release\ATTILA_LLM_AI_v0.3.zip` (the file to share) and the app folder `dist\ATTILA LLM AI\` (`ATTILA LLM AI.exe` + `Uninstall.exe`). PyInstaller bundles a private copy of Python, the standard library, `pywebview` (unless `--tk-only`), Tkinter, and TWASE (unless `--no-twase`), so players need no Python install. See `BUILD_COMMANDS.txt` for flags and one-time setup.
 
 Limits of the bundled build:
 
 - **Windows x64 only.** A Windows build doesn't run on Mac or Linux.
 - **Python version is fixed.** The bundle contains the exact Python you built with. A newer Python means rebuilding.
-- **Size:** tens of MB, because the interpreter, standard library and Tcl/Tk are included.
+- **Size:** ~30 MB zipped, because Python, the standard library, `pywebview` and Tcl/Tk are included.
 - **Antivirus:** PyInstaller exes are sometimes flagged because malware uses the same packer. Code-signing the exe reduces that.
-- **AI apps aren't bundled.** Users still need their own signed-in `agy`/`codex`/`claude` or a running Ollama. The app only finds and calls them.
+- **AI apps aren't bundled.** Users still need their own signed-in `agy`/`codex`/`claude`/`Player2` or a running Ollama. The app only finds and calls them.
 
 ---
 
