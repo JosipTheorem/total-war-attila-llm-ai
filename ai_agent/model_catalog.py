@@ -263,8 +263,9 @@ def discover_all(agents: tuple[str, ...] = AGENTS, timeout: float = 30.0) -> dic
 # this is the one hand-kept list here; version numbers are not part of it. Later names are used only
 # when an account does not offer the earlier ones. Checked December 2026:
 # codex Luna < Terra < Sol < Astra, agy Hydrogen < Neon < Carbon, claude Haiku < Sonnet < Opus.
+# Helium comes first for agy because the live tests ran on it.
 MEDIUM_FAMILIES: dict[str, tuple[str, ...]] = {
-    "agy": ("neon", "hydrogen", "flash"),
+    "agy": ("helium", "neon", "hydrogen", "flash"),
     "codex": ("terra", "sol", "luna"),
     "claude": ("sonnet", "opus", "haiku"),
 }
@@ -280,7 +281,7 @@ def _parameter_count(model: dict[str, Any]) -> float:
 
 
 def newest_medium(catalog: dict[str, Any], agent: str) -> tuple[str | None, str | None]:
-    """Return (model, thinking): the newest mid-size model this account offers, on medium thinking.
+    """Return (model, thinking): the newest mid-size model this account offers, on low thinking.
 
     Unknown families fall back to the provider's own default model (None = let the CLI choose).
     Ollama gets the middle one of the installed models without thinking: on qwen3.5:9b even low
@@ -300,10 +301,17 @@ def newest_medium(catalog: dict[str, Any], agent: str) -> tuple[str | None, str 
         if members:
             newest = max(_version(m["model"]) for m in members)
             latest = [m for m in members if _version(m["model"]) == newest]
-            best = next((m for m in latest if "medium" in m["efforts"]), latest[0])
-            return best["model"], "medium" if "medium" in best["efforts"] else None
+            best = next(
+                (m for m in latest if "low" in m["efforts"]),
+                next((m for m in latest if "medium" in m["efforts"]), latest[0]),
+            )
+            effort = "low" if "low" in best["efforts"] else ("medium" if "medium" in best["efforts"] else None)
+            return best["model"], effort
     default = next((m for m in models if m.get("is_default")), None)
-    return (default["model"] if default else None), "medium" if not default or "medium" in default["efforts"] else None
+    if not default:
+        return None, "low"
+    effort = "low" if "low" in default["efforts"] else ("medium" if "medium" in default["efforts"] else None)
+    return default["model"], effort
 
 
 def merge_catalog(old: dict[str, Any] | None, new: dict[str, Any]) -> dict[str, Any]:

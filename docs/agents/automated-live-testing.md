@@ -5,7 +5,7 @@
 ## Quick Summary (Windows Python — Standard Method)
 
 1. **No Computer Use, no screenshots, no mouse clicking, and no `.bat` files on Windows.**
-   Run Python directly from PowerShell/CMD. One Python script launches `Attila.exe` in the background (`DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP`), runs `watch_turns` in a background thread with real CLI models (`agy`, `codex`, `claude`), steps `end_turn`, records 5-turn snapshots & checkpoints, and restores backups in `finally`.
+   Run Python directly from PowerShell/CMD. One Python script launches `Attila.exe` in the background (`DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP`), runs `watch_turns` in a background thread with real models (`agy`, `codex`, `claude`, `ollama`, `player2`), steps `end_turn`, records 5-turn snapshots & checkpoints, and restores backups in `finally`.
 2. **Silent background execution:**
    Attila runs with `gfx_fullscreen true` and `audio_mute_in_background true` (`preferences.script.txt`). When unfocused, no audio plays and no game window needs to be visible on screen — all state reads, orders, End Turn clicks, diplomacy declines, dilemmas, and autoresolve battles happen over file IPC (`state_reader/` + `state_writer/`) and Lua `UIComponent:SimulateLClick()` (plus non-activating Win32 `PostMessageW` fallback).
 3. **Standard End Turn call:**
@@ -19,12 +19,9 @@
        poll_interval_s=0.8,
    )
    ```
-4. **Proven 5-turn runners to use or copy from:**
-   - `python campaign_data/stress100/run_stress100.py --fresh --turns 5` (MK 1212 AD, 5 factions)
-   - `python campaign_data/vanilla_roman100/run_vanilla_roman100.py --fresh --turns 5` (Vanilla ATTILA, WRE/ERE)
-   - `python campaign_data/speed_bench/run_bench.py --label <name> --turns 2` (fast 2-turn benchmark)
-   - `python campaign_data/map_abc_test/run_abc_bench.py` (3-turn single-faction A/B/C)
-   - `python campaign_data/run_universality_smoke.py --world iberia --turns 2` (Vanilla / LotR / MK 1212 smoke)
+4. **Proven 5-turn runners:**
+   - **Public runner (start here):** `python campaign_data/live_test/run_live_test.py --world vanilla --fresh --turns 5` (Vanilla / MK 1212 AD / Dawnless Days)
+   - *Maintainer-local reference templates (not in public repo):* `stress100/run_stress100.py`, `vanilla_roman100/run_vanilla_roman100.py`, `speed_bench/run_bench.py`, `map_abc_test/run_abc_bench.py`, `run_universality_smoke.py`
 5. **Pre-flight & cleanup (mandatory):**
    - With `Attila.exe` closed: run `python -m unittest discover -s tests -v`, sync bridge if changed (`python state_writer/install.py --install --with-state-reader`), back up `auto_save.save`, `Quick Save.save`, and `used_mods.txt`, and run on a disposable save copy (`AI_TEST_*.save`).
    - Every 5 turns, inspect `last_block_summary.json`, `turn_logs.jsonl`, `snapshots/turn_NNN.json`, and `watch.log`.

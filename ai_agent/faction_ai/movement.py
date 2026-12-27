@@ -104,6 +104,13 @@ def move_readback(
         record["status"] = "entered_settlement"
     elif not city and end == goal:
         record["status"] = "arrived"
+    elif (
+        city and math.dist(end, goal) <= 6
+        and isinstance(units_before := before.get("unit_count"), int) and isinstance(units_left := after.get("unit_count"), int)
+        and units_left < units_before
+    ):
+        # Live 26 Dec 2026 (Dawnless Days): entering a city that already holds an army moves the units into that army.
+        record.update(status="merged_into_city_army", units_before=units_before, units_left=units_left)
     elif city and math.dist(end, goal) <= 6:
         record["status"] = "settlement_not_entered"
     elif start is None:
@@ -139,6 +146,8 @@ def recovery_order(
     goal = observed["requested_xy"]
     sent = observed["dispatched_xy"]
     own_key = str((briefing.get("our_faction") or {}).get("key") or "")
+    if observed.get("status") == "merged_into_city_army":
+        return None
     if order.get("join_settlement") and start != goal:
         if start != observed["from_xy"]:
             return None  # on its way: the order is repeated next turn

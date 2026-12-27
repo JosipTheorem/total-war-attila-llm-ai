@@ -107,7 +107,7 @@ class FailedModelCallTests(unittest.TestCase):
             if kwargs.get("memory"):
                 mem.save_memory(self.memory_file, kwargs.pop("memory"))
             if chat:
-                kwargs.update(chat_dir=Path(folder) / "chat", watched_factions={US, THEM}, chat_profiles={THEM: "archetype_legend_of_total_war.txt"})
+                kwargs.update(chat_dir=Path(folder) / "chat", chat_profiles={THEM: "archetype_legend_of_total_war.txt"})
             loads = [(state, briefing, True), *([refresh] if refresh else [(state, briefing, True)] * 5)]
             with (
                 mock.patch.object(rt, "_load_and_probe_briefing", side_effect=loads),

@@ -683,6 +683,18 @@ html, body {
 }
 
 /* Roster controls */
+.auto-rivals .own-list { display: none; }
+.auto-rivals #tab-play .card-grow { flex: none; }
+
+.auto-rivals-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.auto-rivals-row .select-input { width: 64px; }
+.auto-rivals-row + .card-hint { margin: 4px 0 9px; }
+
 .roster-add-row {
   display: flex;
   align-items: center;

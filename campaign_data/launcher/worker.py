@@ -10,10 +10,8 @@ import json
 import os
 from pathlib import Path
 import queue
-import shutil
 import struct
 import sys
-import tempfile
 import threading
 import time
 from typing import Any, TextIO
@@ -33,7 +31,6 @@ launch = watcher.lc_mod
 writer = watcher.sw_write
 MAX_LINE = 65_536
 MAX_CHAT_TEXT = 2_000
-MAX_CAMPAIGN_ARCHIVES = 3
 
 
 def _confirm_writer_backup(dll: Path, backup: Path) -> bool:
@@ -211,8 +208,6 @@ def preflight(profile: profiles.Profile, *, starting: bool) -> tuple[dict[str, A
     if starting and env.get("steam_running") is False:
         add("Steam client", False, "Start Steam before clicking 'Play (Launch Attila)'.")
     agents = [faction.ai.agent for faction in profile.factions]
-    if profile.emperor_ai is not None and profile.imperial_mode == "council":
-        agents.append(profile.emperor_ai.agent)
     for agent in dict.fromkeys(agents):
         if agent == "ollama":
             continue
@@ -229,9 +224,6 @@ def preflight(profile: profiles.Profile, *, starting: bool) -> tuple[dict[str, A
         else:
             add(f"{agent} CLI", True, str(program))
     ollama_ais = [faction.ai for faction in profile.factions if faction.ai.agent == "ollama"]
-    if (profile.emperor_ai is not None and profile.emperor_ai.agent == "ollama"
-            and profile.imperial_mode == "council"):
-        ollama_ais.append(profile.emperor_ai)
     if ollama_ais:
         _check_ollama(add, ollama_ais)
     return env, checks
@@ -265,10 +257,9 @@ def _bounded_turn(report: dict[str, Any]) -> dict[str, Any]:
         "held_seconds": report.get("held_seconds"),
         "timing": report.get("timing") or [],
         "planning": [
-            {key: item[key] for key in ("role", "seconds", "speculative_hit", "speculative_saved_seconds") if key in item}
+            {key: item[key] for key in ("role", "seconds") if key in item}
             for item in planning[:30]
         ],
-        "speculative_hit": bool(report.get("speculative_hit")),
         "valid_count": len(report.get("valid_orders") or []),
         "rejected_count": len(report.get("rejected_orders") or []),
         "orders": [
@@ -277,68 +268,6 @@ def _bounded_turn(report: dict[str, Any]) -> dict[str, Any]:
             if isinstance(order, dict)
         ],
     }
-
-
-def bind_campaign_memory(
-    folder: Path,
-    state: dict[str, Any],
-    process_identity: str,
-    *,
-    keep_archives: int = MAX_CAMPAIGN_ARCHIVES,
-) -> Path | None:
-    """Archive prior profile data when the launcher sees a fresh campaign."""
-    binding_path = folder / "campaign_memory.json"
-    try:
-        previous = json.loads(binding_path.read_text(encoding="utf-8"))
-    except (FileNotFoundError, ValueError):
-        previous = {}
-    if not isinstance(previous, dict):
-        previous = {}
-    binding = {
-        "campaign": state.get("campaign_name"),
-        "player": state.get("player_faction"),
-        "process": process_identity,
-    }
-    changed_campaign = any(previous.get(key) and previous[key] != binding[key] for key in ("campaign", "player"))
-    turn_one = state.get("turn") == 1
-    new_start = turn_one and previous.get("process") != process_identity
-    if turn_one and not new_start:
-        for path in (folder / "memory").glob("*.json"):
-            try:
-                memory = json.loads(path.read_text(encoding="utf-8"))
-            except (FileNotFoundError, ValueError):
-                continue
-            last_turn = memory.get("last_turn") if isinstance(memory, dict) else None
-            if isinstance(last_turn, int) and last_turn > 1:
-                new_start = True
-                break
-
-    archived = None
-    campaign_data = [folder / name for name in ("memory", "chat", "turn-audit.jsonl", "turn-timing.jsonl")
-                     if (folder / name).exists()]
-    if (changed_campaign or new_start) and campaign_data:
-        archive_root = folder / "campaign_archive"
-        archive_root.mkdir(parents=True, exist_ok=True)
-        archived = Path(tempfile.mkdtemp(prefix=time.strftime("%Y%m%d-%H%M%S-"), dir=archive_root))
-        for path in campaign_data:
-            path.rename(archived / path.name)
-        if binding_path.is_file():
-            binding_path.rename(archived / binding_path.name)
-        if keep_archives > 0:
-            archives = sorted(
-                (p for p in archive_root.iterdir() if p.is_dir()),
-                key=lambda p: (p.stat().st_mtime_ns, p.name),
-                reverse=True,
-            )
-            for old in archives[keep_archives:]:
-                if old != archived:
-                    shutil.rmtree(old, ignore_errors=True)
-    if archived is not None or binding != previous:
-        folder.mkdir(parents=True, exist_ok=True)
-        temp = binding_path.with_suffix(".tmp")
-        temp.write_text(json.dumps(binding, ensure_ascii=False) + "\n", encoding="utf-8")
-        temp.replace(binding_path)
-    return archived
 
 
 class SessionWorker:
@@ -361,6 +290,12 @@ class SessionWorker:
         self.state_file: Path = profiles.STATE_FILE
         self.dead_courts: set[str] = set()
         self._live_cache: tuple[float, frozenset[str] | None] | None = None
+        # Automatic rivals of this session: how to choose them, the profile they are added to,
+        # the last player turn they were checked on, and the roster to switch to.
+        self.rivals: dict[str, Any] | None = None
+        self.rivals_raw: dict[str, Any] = {}
+        self.rivals_turn: int | None = None
+        self.next_profile: profiles.Profile | None = None
 
     def _phase(self, name: str, **fields: Any) -> None:
         with self.lock:
@@ -463,7 +398,8 @@ class SessionWorker:
         )
         if newly_dead:
             self.dead_courts.update(newly_dead)
-            all_dead = all(faction.key in self.dead_courts for faction in profile.factions)
+            # Automatic rivals are replaced on the player's next turn, so the session goes on.
+            all_dead = self.rivals is None and all(faction.key in self.dead_courts for faction in profile.factions)
             self.emit("courts_eliminated", factions=newly_dead, all_eliminated=all_dead)
             # The watcher waits for FactionTurnStart holds that a dead faction never triggers,
             # so with no living LLM faction left it would wait forever: stop cleanly instead.
@@ -542,6 +478,7 @@ class SessionWorker:
             self.player = None
             self.campaign = None
             self.profile = None
+            self.rivals = self.next_profile = None
             self.recovery = {}
             self._phase("idle", **fields)
 
@@ -705,11 +642,17 @@ class SessionWorker:
             self.process = GameProcess(profile.game_root)
         state = self._attach_snapshot(require_writer=True)
         if rivals is not None:
+            profiles.confirmed_player(state)
+            if self._bind_campaign_memory(profile, state) == "new":  # first: the campaign remembers its rivals
+                rivals = {**rivals, "remembered": {}}  # those belong to an older playthrough
+            folder = profile.folder(self.data_dir)
+            rivals = {**rivals, "current": campaign_slots.load_rivals(folder)}
             profile = profiles.resolve_profile(profiles.automatic_roster(raw_profile or {}, state, rivals))
-            self.emit(
-                "rivals_chosen", factions=[faction.key for faction in profile.factions],
-                campaign=state.get("campaign_name"), player=state.get("player_faction"),
-            )
+            keys = [faction.key for faction in profile.factions]
+            if not set(keys) & set(rivals.get("picked") or []):  # hand-picked factions are never replaced
+                self.rivals, self.rivals_raw, self.rivals_turn = rivals, raw_profile or {}, state.get("turn")
+                campaign_slots.save_rivals(folder, keys)
+            self.emit("rivals_chosen", factions=keys, campaign=state.get("campaign_name"), player=state.get("player_faction"))
         if profile.preset == "mk1212" and profile.player is None:
             # Option 1 leaves the detected human court under player control.
             factions = tuple(faction for faction in profile.factions if faction.key != state.get("player_faction"))
@@ -720,14 +663,15 @@ class SessionWorker:
         # while still letting validate_roster reject human-player clashes or wrong-campaign rosters.
         profile = self._prune_dead_factions(profile, state)
         player = profiles.validate_roster(profile, state)
-        self._bind_campaign_memory(profile, state)
+        if rivals is None:
+            self._bind_campaign_memory(profile, state)
         with self.lock:
             self.profile = profile
             self.player = player
             self.campaign = state.get("campaign_name")
         self._watch()
 
-    def _bind_campaign_memory(self, profile: profiles.Profile, state: dict[str, Any]) -> None:
+    def _bind_campaign_memory(self, profile: profiles.Profile, state: dict[str, Any]) -> str:
         """Pick the attached campaign's memory slot (campaign ID in the save, else region fingerprint)."""
         assert self.process is not None
         with self.slot_lock:
@@ -735,6 +679,7 @@ class SessionWorker:
                 profile.folder(self.data_dir), state, read_id=self._read_campaign_id, write_id=self._write_campaign_id,
             )
         self.emit("campaign_slot", **result)
+        return result["how"]
 
     def _saved_value_command(self, action: dict[str, Any]) -> dict[str, Any]:
         cmd = writer.build_command([action], turn_phase="immediate", lite_snap=True)
@@ -774,7 +719,70 @@ class SessionWorker:
             self.emit("pruned_dead_factions", factions=pruned_dead)
         return profile
 
+    def _replace_dead_rivals(self, profile: profiles.Profile, state: dict[str, Any]) -> profiles.Profile:
+        """Keep living automatic rivals and give the places of destroyed ones to the next biggest nearby."""
+        old = [faction.key for faction in profile.factions]
+        raw = profiles.automatic_roster(self.rivals_raw, state, {**(self.rivals or {}), "current": old})
+        new = raw["watched"]
+        if new == old:
+            return profile
+        updated = profiles.resolve_profile(raw)
+        campaign_slots.save_rivals(profile.folder(self.data_dir), new)
+        self.emit(
+            "rivals_changed", factions=new, lost=[key for key in old if key not in new],
+            joined=[key for key in new if key not in old], turn=state.get("turn"),
+            campaign=state.get("campaign_name"), player=state.get("player_faction"),
+        )
+        return updated
+
+    def _rivals_need_change(self, turn: int) -> bool:
+        """Once per player turn: True when a rival was destroyed and `next_profile` holds the new roster."""
+        if self.rivals is None or self.profile is None or turn == self.rivals_turn:
+            return False
+        try:
+            state = launch.read_campaign_state(timeout_s=8, check_cancel=self._check_cancel)
+        except (OSError, RuntimeError):  # busy or closing game: the next poll tries again
+            return False
+        self.rivals_turn = turn
+        if (state.get("player_faction"), state.get("campaign_name")) != (self.player, self.campaign):
+            reason = "Loaded campaign or player changed. Start the AI again for this campaign."
+            self.stop.set()
+            self.emit("error", error=reason)
+            self._phase("stopping", reason=reason)
+            return False
+        self._refresh_dead_courts(self.profile)
+        try:
+            updated = self._replace_dead_rivals(self.profile, state)
+        except ValueError as exc:  # nobody is left to play
+            self.stop.set()
+            self._phase("stopping", reason=str(exc))
+            return False
+        if updated is self.profile:
+            return False
+        self.next_profile = updated
+        return True
+
     def _watch(self) -> None:
+        restarted = False
+        while True:
+            result = self._run_watcher(restarted=restarted)
+            self.recovery = result.get("recovery") or {}
+            status, release = result["status"], result.get("release_status")
+            if status != "roster_changed":
+                break
+            with self.lock:
+                self.profile, self.next_profile = self.next_profile, None
+            if release == "unconfirmed" or self.stop.is_set() or self.pause.is_set():
+                break
+            restarted = True
+        if release == "unconfirmed":
+            self._phase("recovery", release_status=release, reason=result.get("reason"))
+        elif status in ("paused", "stopped_on_popup", "roster_changed") and not self.stop.is_set():
+            self._phase("paused", release_status=release, reason=result.get("reason"))
+        else:
+            self._cleanup_session(status=status, release_status=release, reason=result.get("reason"))
+
+    def _run_watcher(self, *, restarted: bool = False) -> dict[str, Any]:
         self._check_cancel()
         assert self.profile is not None and self.player is not None and self.process is not None
         profile = self.profile
@@ -846,8 +854,8 @@ class SessionWorker:
             row = {
                 key: report[key] for key in (
                     "turn", "faction_key", "status", "agent", "model", "thinking", "held_seconds",
-                    "steps_executed", "speculative_hit", "release_status", "trigger", "timing",
-                    "hold_command_id", "speculative",
+                    "steps_executed", "release_status", "trigger", "timing",
+                    "hold_command_id", "draft_status", "ai_build", "usage",
                 ) if key in report
             }
             row["recorded_at_unix"] = time.time()
@@ -856,7 +864,7 @@ class SessionWorker:
             if report.get("planning"):
                 row["model_calls"] = [
                     {key: item[key] for key in (
-                        "role", "seconds", "speculative_hit", "speculative_saved_seconds",
+                        "role", "seconds", "ai_build", "usage",
                     ) if key in item}
                     for item in report["planning"] if isinstance(item, dict)
                 ]
@@ -892,8 +900,7 @@ class SessionWorker:
             "event": "watch_started", "player": self.player, "preset": profile.preset,
             "imperial_mode": profile.imperial_mode, "construction": profile.construction,
             "include_faction_lore": profile.include_faction_lore,
-            "turn_planning": profile.turn_planning, "directed_movement": profile.directed_movement,
-            "parallel_fanout": profile.parallel_fanout,
+            "directed_movement": profile.directed_movement,
             "fast_policy_diplomacy": profile.fast_policy_diplomacy,
             "strategic_plan_interval": profile.strategic_plan_interval,
             "strategic_thinking": profile.strategic_thinking,
@@ -908,9 +915,9 @@ class SessionWorker:
         })
         self.dead_courts.clear()
         self._live_cache = None
-        self._phase("watching", player=self.player, faction_keys=[faction.key for faction in profile.factions])
+        self._phase("watching", player=self.player, restarted=restarted,
+                    faction_keys=[faction.key for faction in profile.factions])
         cfg_overrides = {
-            "SPECULATIVE_PREPLAN_ENABLED": profile.parallel_fanout,
             "FAST_POLICY_DIPLOMACY_ENABLED": profile.fast_policy_diplomacy,
             "STRATEGIC_PLAN_INTERVAL": profile.strategic_plan_interval,
             "STRATEGIC_THINKING": profile.strategic_thinking,
@@ -930,31 +937,25 @@ class SessionWorker:
                 memory_file=memory / f"{main.key}.json",
                 additional_factions={faction.key: (faction.prompt, memory / f"{faction.key}.json") for faction in others},
                 ai_settings_by_faction={faction.key: faction.ai for faction in profile.factions},
-                emperor_ai_override=profile.emperor_ai, imperial_mode=profile.imperial_mode, chat_dir=chat,
+                imperial_mode=profile.imperial_mode, chat_dir=chat,
                 lock_native_diplomacy=profile.lock_native_diplomacy, interactive=profile.interactive,
                 auto_battle=profile.auto_battle, auto_diplomacy=profile.auto_diplomacy,
                 stop_event=self.stop, pause_event=self.pause, is_running_fn=self.process.running,
                 on_event_fn=on_event, on_turn_fn=on_turn,
-                on_audit_fn=record_audit,
+                on_audit_fn=record_audit, on_player_turn_fn=self._rivals_need_change,
                 include_faction_lore=profile.include_faction_lore, game_root=profile.game_root,
-                turn_planning=profile.turn_planning, directed_movement=profile.directed_movement,
+                directed_movement=profile.directed_movement,
                 native_construction=profile.construction == "native",
-                parallel_fanout=profile.parallel_fanout, max_steps=profile.max_steps,
+                max_steps=profile.max_steps,
                 debug_reasons=profile.debug_order_reasons,
                 native_ai_fallback=True,
             )
         finally:
             for k, v in prev_cfg.items():
                 setattr(config, k, v)
-        self.recovery = result.get("recovery") or {}
-        status, release = result["status"], result.get("release_status")
-        record_audit({"event": "watch_finished", "status": status, "release_status": release, "reason": result.get("reason")})
-        if release == "unconfirmed":
-            self._phase("recovery", release_status=release, reason=result.get("reason"))
-        elif status in ("paused", "stopped_on_popup") and not self.stop.is_set():
-            self._phase("paused", release_status=release, reason=result.get("reason"))
-        else:
-            self._cleanup_session(status=status, release_status=release, reason=result.get("reason"))
+        record_audit({"event": "watch_finished", "status": result["status"],
+                      "release_status": result.get("release_status"), "reason": result.get("reason")})
+        return result
 
     def _unload_local_models(self, profile: profiles.Profile) -> None:
         """When the LLM session really ends, free Ollama models from VRAM (Attila shares the GPU).
@@ -964,8 +965,6 @@ class SessionWorker:
         need nothing here because their sessions are processes that close with the watcher.
         """
         ais = [faction.ai for faction in profile.factions]
-        if profile.emperor_ai is not None:
-            ais.append(profile.emperor_ai)
         if any(ai.agent == "player2" for ai in ais):
             stop_player2_heartbeat()  # Player2 counts /health pings as play time: stop when play stops
         models = [ai.model for ai in ais if ai.agent == "ollama" and ai.model]
@@ -1010,11 +1009,26 @@ class SessionWorker:
             if self.profile is None or self.stop.is_set():
                 return
             state = self._attach_snapshot(require_writer=True)
-            resumed_profile = self._prune_dead_factions(self.profile, state)
-            player = profiles.validate_roster(resumed_profile, state)
-            if player != self.player or state.get("campaign_name") != self.campaign:
+            if profiles.confirmed_player(state) != self.player or state.get("campaign_name") != self.campaign:
                 raise ValueError("Loaded campaign or player changed. Stop and attach again.")
-            self._bind_campaign_memory(resumed_profile, state)
+            if self.rivals is not None:
+                self._bind_campaign_memory(self.profile, state)
+                folder = self.profile.folder(self.data_dir)
+                saved = campaign_slots.load_rivals(folder)
+                if saved == [faction.key for faction in self.profile.factions]:
+                    resumed_profile = self._replace_dead_rivals(self.profile, state)
+                else:  # another playthrough of the same faction was loaded: it has its own rivals
+                    raw_roster = profiles.automatic_roster(
+                        self.rivals_raw, state, {**self.rivals, "current": saved, "remembered": {}},
+                    )
+                    resumed_profile = profiles.resolve_profile(raw_roster)
+                    campaign_slots.save_rivals(folder, raw_roster["watched"])
+                    self.emit("rivals_chosen", factions=raw_roster["watched"], campaign=self.campaign, player=self.player)
+                self.rivals_turn = state.get("turn")
+            else:
+                resumed_profile = self._prune_dead_factions(self.profile, state)
+                profiles.validate_roster(resumed_profile, state)
+                self._bind_campaign_memory(resumed_profile, state)
             with self.lock:
                 self.profile = resumed_profile
             self._watch()
@@ -1038,12 +1052,15 @@ class SessionWorker:
             self._setup_action(name, profile_obj)
             self._phase("idle")
         else:
-            profile = profiles.resolve_profile(command.get("profile"))
+            raw = command.get("profile")
+            profile = profiles.resolve_profile(raw)
+            rivals = command.get("rivals")
+            if profile.auto_rivals and not isinstance(rivals, dict):
+                # The profile's own list is not used, so only its global AI is checked.
+                rivals = {"count": profile.auto_rivals}
+                profile = profiles.resolve_profile({**raw, "watched": []})
             if name in ("start", "attach"):
-                rivals = command.get("rivals")
-                self._start(
-                    name, profile, raw_profile=command["profile"], rivals=rivals if isinstance(rivals, dict) else None,
-                )
+                self._start(name, profile, raw_profile=raw, rivals=rivals if isinstance(rivals, dict) else None)
             else:
                 self._setup_action(name, profile)
                 self._phase("idle")

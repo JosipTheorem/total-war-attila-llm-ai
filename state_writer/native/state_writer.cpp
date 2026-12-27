@@ -92,6 +92,7 @@ constexpr uint32_t OFF_Char_FactionRef = 0x1C8;
 constexpr uint32_t OFF_Faction_Economics = 0x168;
 constexpr uint32_t OFF_Site_Vtbl_GetBuildable = 0x78;
 constexpr uint32_t SIZE_BuildableEntry = 0x28;
+constexpr uint32_t OFF_BuildableEntry_Cost = 0x08;
 
 // Verified force management / army reorganization RVAs in empire.retail.dll.
 constexpr uint32_t RVA_DisbandUnits = 0x00708B70;
@@ -163,10 +164,19 @@ constexpr uint32_t OFF_DipAction_Available = 0x10;
 constexpr uint32_t OFF_DipAction_Blocked = 0x11;
 constexpr uint32_t OFF_DipAction_Vtbl_InDeal = 0x28;
 constexpr uint32_t RVA_PaymentAction_Vtable = 0x01B97BA0;
+constexpr uint32_t RVA_StateGiftAction_Vtable = 0x01B97B50;  // same gold/mode layout as payments
 constexpr uint32_t OFF_PaymentAction_Negotiation = 0x04;
 constexpr uint32_t OFF_PaymentAction_SignedGold = 0x14;
 constexpr uint32_t OFF_PaymentAction_Mode = 0x18;
 constexpr int32_t kDipActionPayments = 9;
+constexpr int32_t kDipActionStateGift = 8;
+constexpr int32_t kDipActionMilitaryAccess = 21;
+constexpr int32_t kDipActionMakeTributary = 25;
+// Deal terms these two actions need; without them the engine accepts the action but leaves the deal empty.
+constexpr uint32_t OFF_DealTerms_AccessTurnsOneWay = 0xC4;    // -1 = no time limit, as in the game's own deals
+constexpr uint32_t OFF_DealTerms_AccessTurnsOtherWay = 0xC8;
+constexpr uint32_t OFF_DealTerms_BTributaryOfA = 0xCC;
+constexpr uint32_t OFF_DealTerms_ATributaryOfB = 0xCD;
 constexpr int32_t kLumpSumPayment = 1;
 constexpr uint32_t OFF_DBTable_Count = 0x08;
 constexpr uint32_t OFF_DBTable_Records = 0x0C;
@@ -731,11 +741,14 @@ struct SlotProbeInfo {
     uintptr_t project_ptr;
     uintptr_t building_ptr;
     char buildable_json[4096];
+    char buildable_cost_json[8192];
 };
 
-void DumpSlotBuildablesJson(uintptr_t base, void* site, char* out, size_t cap) {
+void DumpSlotBuildablesJson(uintptr_t base, void* site, char* out, size_t cap, char* costs, size_t costs_cap) {
     if (!out || cap < 4) return;
     std::snprintf(out, cap, "[]");
+    std::snprintf(costs, costs_cap, "{}");
+    size_t cpos = 1;
     if (!IsAlignedPtr(site)) return;
     uintptr_t* vtbl = *reinterpret_cast<uintptr_t**>(site);
     if (!IsAlignedPtr(vtbl) || vtbl[OFF_Site_Vtbl_GetBuildable / 4] == 0) return;
@@ -767,9 +780,17 @@ void DumpSlotBuildablesJson(uintptr_t base, void* site, char* out, size_t cap) {
             if (pos + klen + 8 >= cap) break;
             pos += static_cast<size_t>(std::snprintf(
                 out + pos, cap - pos, "%s\"%s\"", first ? "" : ",", key_buf));
+            // The game's own price for this slot, discounts included (live 26 Dec 2026: equal to the gold charged).
+            const int32_t cost = *reinterpret_cast<const int32_t*>(entry + OFF_BuildableEntry_Cost);
+            if (cost >= 0 && cost < 1000000 && cpos + klen + 24 < costs_cap) {
+                cpos += static_cast<size_t>(std::snprintf(
+                    costs + cpos, costs_cap - cpos, "%s\"%s\":%d", cpos == 1 ? "" : ",", key_buf, cost));
+            }
             first = false;
         }
     }
+    costs[cpos] = '}';
+    costs[cpos + 1] = '\0';
     if (pos + 2 <= cap) {
         out[pos++] = ']';
         out[pos] = '\0';
@@ -786,6 +807,7 @@ int SehProbeSlot(uintptr_t base, void* world, void* slot, const char* building_k
                  bool want_buildables, SlotProbeInfo* out, char* err_out, size_t err_cap) {
     std::memset(out, 0, sizeof(*out));
     std::snprintf(out->buildable_json, sizeof(out->buildable_json), "[]");
+    std::snprintf(out->buildable_cost_json, sizeof(out->buildable_cost_json), "{}");
     out->slot_ptr = reinterpret_cast<uintptr_t>(slot);
     __try {
         void* site = *reinterpret_cast<void**>(static_cast<uint8_t*>(slot) + OFF_Slot_Site);
@@ -806,7 +828,8 @@ int SehProbeSlot(uintptr_t base, void* world, void* slot, const char* building_k
             out->building_key_found = (tbl != nullptr && DbFindRecord(base, tbl, building_key) != nullptr);
         }
         if (want_buildables && !out->is_constructing) {
-            DumpSlotBuildablesJson(base, site, out->buildable_json, sizeof(out->buildable_json));
+            DumpSlotBuildablesJson(base, site, out->buildable_json, sizeof(out->buildable_json),
+                                   out->buildable_cost_json, sizeof(out->buildable_cost_json));
             out->probed_buildables = true;
         }
         std::snprintf(err_out, err_cap, "ok");
@@ -1177,13 +1200,15 @@ int SehProbeRecruit(uintptr_t base, void* world, void* ch, const char* unit_key,
         void* fp = nullptr;
         if (out->has_ext) {
             obj8b = *reinterpret_cast<void**>(static_cast<uint8_t*>(ext) + OFF_RecruitExt_Obj8b);
-        } else if (!out->can_init_recruit) {
-            out->is_settled = true;
+        } else {
+            // A faction that began as a horde keeps "can init" after it settles; land it owns here decides.
             obj8b = ResolveSettledObj8b(
                 base, ch, force, out->is_navy,
                 &out->region_ptr, &out->province_ptr, &out->faction_province_ptr,
                 &faction, err_out, err_cap);
             fp = reinterpret_cast<void*>(out->faction_province_ptr);
+            out->is_settled = !out->can_init_recruit || IsAlignedPtr(obj8b);
+            if (!out->is_settled) err_out[0] = '\0';
         }
 
         out->obj8b_ptr = reinterpret_cast<uintptr_t>(obj8b);
@@ -1240,8 +1265,15 @@ int SehRecruitUnit(uintptr_t base, void* world, void* ch, const char* unit_key,
         if (IsAlignedPtr(ext)) {
             obj8b = *reinterpret_cast<void**>(static_cast<uint8_t*>(ext) + OFF_RecruitExt_Obj8b);
         } else {
+            // Land the faction owns here comes first: giving a settled faction's army a horde camp ends its MUSTER
+            // and the game then refuses every recruit (live 27 Dec 2026, Visigoths).
             const auto can_init = reinterpret_cast<fn_CanInitRecruit>(base + RVA_CanInitRecruit);
-            if (can_init(force)) {
+            uintptr_t reg_p = 0, prov_p = 0, fp_p = 0;
+            obj8b = ResolveSettledObj8b(
+                base, ch, force, is_navy,
+                &reg_p, &prov_p, &fp_p, &faction, msg_out, msg_cap);
+            if (!IsAlignedPtr(obj8b) && can_init(force)) {
+                msg_out[0] = '\0';
                 const auto ensure_ext = reinterpret_cast<fn_EnsureRecruitExt>(base + RVA_EnsureRecruitExt);
                 ensure_ext(force);
                 ext = *reinterpret_cast<void**>(static_cast<uint8_t*>(force) + OFF_Force_RecruitExt);
@@ -1252,10 +1284,6 @@ int SehRecruitUnit(uintptr_t base, void* world, void* ch, const char* unit_key,
                 obj8b = *reinterpret_cast<void**>(static_cast<uint8_t*>(ext) + OFF_RecruitExt_Obj8b);
             } else {
                 is_settled = true;
-                uintptr_t reg_p = 0, prov_p = 0, fp_p = 0;
-                obj8b = ResolveSettledObj8b(
-                    base, ch, force, is_navy,
-                    &reg_p, &prov_p, &fp_p, &faction, msg_out, msg_cap);
                 fp = reinterpret_cast<void*>(fp_p);
                 if (!IsAlignedPtr(obj8b)) {
                     if (msg_out[0] == '\0') {
@@ -1441,6 +1469,7 @@ int __cdecl l_probe_slot(lua_State* L) {
     SetTableHex(L, -1, "building_ptr", info.building_ptr);
     if (info.probed_buildables) {
         SetTableStr(L, -1, "buildable_json", info.buildable_json);
+        SetTableStr(L, -1, "buildable_cost_json", info.buildable_cost_json);
     }
     SetTableStr(L, -1, "status", msg);
     return 2;
@@ -1657,7 +1686,9 @@ static_assert(DecodeLumpSumPayment(EncodeLumpSumPayment(0, 4000, false), kLumpSu
 PaymentTerms ReadLumpSumPayment(void* action, void* negotiation, bool proposer_is_a) {
     __try {
         const auto* bytes = static_cast<const uint8_t*>(action);
-        if (*reinterpret_cast<const uintptr_t*>(bytes) != g_state.base + RVA_PaymentAction_Vtable ||
+        const uintptr_t vtable = *reinterpret_cast<const uintptr_t*>(bytes);
+        if ((vtable != g_state.base + RVA_PaymentAction_Vtable &&
+             vtable != g_state.base + RVA_StateGiftAction_Vtable) ||
             *reinterpret_cast<void* const*>(bytes + OFF_PaymentAction_Negotiation) != negotiation) {
             return {};
         }
@@ -2151,6 +2182,15 @@ int SehProposeDeal(uintptr_t base, void* world, void* fac_a, void* fac_b,
         return 0;
     }
 
+    // Add gold last: a payment that is alone in the deal is turned into a state gift by the engine.
+    for (size_t i = 0; i + 1 < req_count; ++i) {
+        if (req_types[i] == kDipActionPayments) {
+            const int32_t next = req_types[i + 1];
+            req_types[i + 1] = req_types[i];
+            req_types[i] = next;
+        }
+    }
+
     volatile int stage = 0;
     volatile bool created_neg = false;
     __try {
@@ -2179,6 +2219,17 @@ int SehProposeDeal(uintptr_t base, void* world, void* fac_a, void* fac_b,
         const auto neg_close = reinterpret_cast<fn_NegClose>(base + RVA_NegClose);
 
         terms_ctor(terms);
+        for (size_t i = 0; i < req_count; ++i) {
+            if (req_types[i] == kDipActionMilitaryAccess) {
+                *reinterpret_cast<int32_t*>(terms + OFF_DealTerms_AccessTurnsOneWay) = -1;
+                *reinterpret_cast<int32_t*>(terms + OFF_DealTerms_AccessTurnsOtherWay) = -1;
+            } else if (req_types[i] == kDipActionMakeTributary) {
+                // The target always becomes the proposer's tributary, never the other way round.
+                const bool proposer_is_a =
+                    fac_a == *reinterpret_cast<void* const*>(static_cast<const uint8_t*>(neg) + OFF_Neg_FactionA);
+                terms[proposer_is_a ? OFF_DealTerms_BTributaryOfA : OFF_DealTerms_ATributaryOfB] = 1;
+            }
+        }
         stage = 4;
         if (offer_gold > 0 || demand_gold > 0) {
             const auto* neg_bytes = static_cast<const uint8_t*>(neg);
@@ -2216,7 +2267,10 @@ int SehProposeDeal(uintptr_t base, void* world, void* fac_a, void* fac_b,
                 break;
             }
             apply_terms(act, terms);
-            if (DipActionInDealRaw(act)) {
+            // Gold on its own: the engine clears the payment and puts the same amount in a state gift.
+            const bool as_gift = req_types[i] == kDipActionPayments && req_count == 1 &&
+                DipActionInDealRaw(FindNegAction(neg, kDipActionStateGift, 1));
+            if (as_gift || DipActionInDealRaw(act)) {
                 ++added;
             } else {
                 fail_type = req_types[i];
@@ -2521,8 +2575,10 @@ void SehExtractNegDeal(void* neg, const char* watched, ExtractedNegDeal* out) {
             for (uint32_t i = 0; i < n; ++i) {
                 void* act = actions[i];
                 if (!DipActionInDealRaw(act)) continue;
-                const int32_t atype = *reinterpret_cast<const int32_t*>(
+                int32_t atype = *reinterpret_cast<const int32_t*>(
                     static_cast<const uint8_t*>(act) + OFF_DipAction_Type);
+                // A gold-only deal arrives as a state gift; report it as the payment it is.
+                if (atype == kDipActionStateGift) atype = kDipActionPayments;
                 if (atype == kDipActionPayments) {
                     out->multiple_payments |= (out->payment_action != nullptr);
                     out->payment_action = act;

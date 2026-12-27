@@ -610,7 +610,8 @@ def _annotate_assault_odds(
             if is_reg
             else config.REINFORCEMENT_CANDIDATE_RADIUS
         )
-        for oa in near_own:
+        in_reach = [a for a in near_own if _distance(a["x"], a["y"], tx, ty) <= config.THREAT_1TURN_RADIUS]
+        for oa in in_reach or near_own:
             d_t = _distance(oa["x"], oa["y"], tx, ty)
             solo_v = _estimate_combat_power(oa, is_region=False)
             cluster = [oa]
@@ -664,6 +665,8 @@ def _annotate_assault_odds(
         }
         if if_war_declared:
             odds["if_war_declared"] = True
+        if not in_reach:
+            odds["far_tiles"] = int(round(best_dist))
         if best_cluster_n > 1:
             odds["grouped_ratio"] = grouped_ratio
             odds["support_cqis"] = best_support
@@ -813,6 +816,7 @@ def _annotate_city_exposure(
     hostile_land_armies: list[dict[str, Any]],
     garrisons: dict[str, Any],
     region_by_key: dict[str, Any],
+    hostile_embarked_armies: list[dict[str, Any]] = (),
 ) -> None:
     """Mark own cities whose garrison ALONE could not hold against visible enemies within one turn.
 
@@ -820,8 +824,9 @@ def _annotate_city_exposure(
     counterfactual the old `threatened` flag hid (it ignores enemies beyond 16 tiles and is switched off
     while an own army is present). It is recomputed every turn from visible armies only and never blocks
     an order: the prompt rule says attacking the threat, swapping armies or accepting the risk are valid.
+    Armies aboard ships count for port cities, which they can assault straight from the sea.
     """
-    if not hostile_land_armies:
+    if not hostile_land_armies and not hostile_embarked_armies:
         return
     land_armies = [
         a for a in own_armies
@@ -833,7 +838,7 @@ def _annotate_city_exposure(
         if not rk or rx is None or ry is None:
             continue
         near = []
-        for ha in hostile_land_armies:
+        for ha in [*hostile_land_armies, *(hostile_embarked_armies if reg.get("has_port") else ())]:
             if ha.get("x") is None or ha.get("y") is None:
                 continue
             d = _distance(rx, ry, ha["x"], ha["y"])
@@ -860,6 +865,9 @@ def _annotate_city_exposure(
             "garrison_units": gar_units,
             "nearest": f"{h0.get('name') or h0.get('cqi')} {int(h0.get('unit_count') or 0)}u@{round(d0, 1)}t",
         }
+        at_sea_units = sum(int(ha.get("unit_count") or 0) for _, ha in near if ha.get("is_at_sea"))
+        if at_sea_units:
+            exposure["enemy_units_at_sea"] = at_sea_units
         if holders:
             exposure["held_by"] = [a.get("cqi") for a in holders]
         reg["exposure_1t"] = exposure
@@ -1096,6 +1104,17 @@ def _attach_recruit_options(
             opts.append(opt)
         opts.sort(key=lambda o: (o["cost"], o["unit_key"]))
         army["recruit_options"] = opts
+
+
+def _movement_reading_is_wrong(faction: dict[str, Any]) -> bool:
+    """True when every force, garrisons included, reads as having spent its movement.
+
+    Garrisons never march. Live 26 Dec 2026: Rohan (Dawnless Days) read 0 left everywhere on turns when its script
+    swaps faction bonuses, yet its armies could march a full turn. In 769 recorded turns only those looked like this.
+    """
+    spent = {c.get("cqi"): c.get("movement_percent") for c in faction.get("characters") or []}
+    forces = [f for f in faction.get("forces") or [] if f.get("general_cqi") in spent]
+    return sum(bool(f.get("is_garrison")) for f in forces) >= 2 and all(spent[f["general_cqi"]] == 100 for f in forces)
 
 
 def _extract_mobile_armies(
@@ -1753,6 +1772,7 @@ def _build_region_slots_and_options(
     minor_only_chains: set[str] | None = None,
     excluded_bkey_prefixes: set[str] | None = None,
     buildable_by_slot: dict[str, list[str]] | None = None,
+    buildable_cost_by_slot: dict[str, dict[str, int]] | None = None,
     max_options: int = 6,
     has_food_shortage: bool = False,
     losing_money: bool = False,
@@ -1831,6 +1851,7 @@ def _build_region_slots_and_options(
                 continue
             if (not has_bld) and slot.get("type") == "secondary" and idx != first_empty_sec_idx:
                 continue
+            real_costs = (buildable_cost_by_slot or {}).get(slot_probe_key) or {}
             seen_slot_keys: set[str] = set()
             slot_upgrades: list[dict[str, Any]] = []
             for cand_key in legal_keys:
@@ -1841,7 +1862,7 @@ def _build_region_slots_and_options(
                 if busy_slots and (f"{reg_key}:{ckey}" in busy_slots or f"*:{ckey}" in busy_slots):
                     continue
                 cinfo = db_buildings.get(ckey) or {}
-                cost = int(cinfo.get("create_cost", 0))
+                cost = int(real_costs.get(ckey, cinfo.get("create_cost", 0)))
                 if cost > 0 and cost > treasury:
                     continue
                 if has_bld:
@@ -2134,6 +2155,7 @@ def build_briefing(
     busy_slots: set[str] | None = None,
     unbuilt_locked_slots: set[str] | None = None,
     buildable_by_slot: dict[str, list[str]] | None = None,
+    buildable_cost_by_slot: dict[str, dict[str, int]] | None = None,
     buildable_meta: dict[str, dict[str, Any]] | None = None,
     faction_finance: dict[str, Any] | None = None,
     incoming_offers: list[dict[str, Any]] | None = None,
@@ -2283,6 +2305,10 @@ def build_briefing(
         governor_cqis=governor_cqis,
         terrain_map=terrain_map,
     )
+    if _movement_reading_is_wrong(own):
+        for army in own_armies:
+            if army["stance"] in ("DEFAULT", "MARCH") and not army.get("is_besieging"):
+                army.update(movement_remaining_pct=100, can_move=True, movement_estimated=True)
     own_region_keys = set(own.get("regions") or [])
     _attach_recruit_options(
         own_armies,
@@ -2364,6 +2390,7 @@ def build_briefing(
             minor_only_chains=minor_only_chains,
             excluded_bkey_prefixes=excluded_bkey_prefixes or None,
             buildable_by_slot=buildable_by_slot,
+            buildable_cost_by_slot=buildable_cost_by_slot,
             has_food_shortage=bool(own.get("has_food_shortage")),
             losing_money=bool(own.get("losing_money")),
         )
@@ -2678,6 +2705,7 @@ def build_briefing(
     hostile_front_pts: list[tuple[float, float]] = []
     other_by_key = {str(f["key"]): f for f in other_factions if f.get("key")}
     hostile_land_armies: list[dict[str, Any]] = []
+    hostile_embarked_armies: list[dict[str, Any]] = []
     seen_hostile_cqis: set[int] = set()
     own_fleets = [army for army in own_armies if army.get("is_navy")]
     naval_garrison_power = _naval_garrison_power(factions, regions, db_units) if own_fleets else {}
@@ -2692,7 +2720,7 @@ def build_briefing(
         for na in nearby_armies:
             if (
                 isinstance(na, dict)
-                and not (na.get("is_navy") or na.get("is_at_sea"))
+                and not na.get("is_navy")
                 and na.get("x") is not None
                 and na.get("y") is not None
             ):
@@ -2700,7 +2728,7 @@ def build_briefing(
                 if ncqi is None or ncqi not in seen_hostile_cqis:
                     if ncqi is not None:
                         seen_hostile_cqis.add(ncqi)
-                    hostile_land_armies.append(na)
+                    (hostile_embarked_armies if na.get("is_at_sea") else hostile_land_armies).append(na)
     friendly_partners = ally_set | def_ally_set | mil_ally_set | vassal_set | overlord_set
     for fac in other_factions:
         fk = str(fac.get("key") or "")
@@ -2784,7 +2812,9 @@ def build_briefing(
         if own_reg_entry.get("under_siege") or rk in hostile_in_regions or (nearby_enemy_close and rk not in own_armies_in_region):
             own_reg_entry["threatened"] = True
 
-    _annotate_city_exposure(own_regions, own_armies, hostile_land_armies, garrisons, region_by_key)
+    _annotate_city_exposure(
+        own_regions, own_armies, hostile_land_armies, garrisons, region_by_key, hostile_embarked_armies,
+    )
     protected_keys = (
         ally_set | nap_set | def_ally_set | mil_ally_set | vassal_set | overlord_set
         | set(own.get("military_access_with") or [])

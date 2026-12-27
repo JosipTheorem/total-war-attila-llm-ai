@@ -10,6 +10,18 @@ from typing import Any, Callable, TypeVar
 
 _T = TypeVar("_T")
 _TRUE_SUBPROCESS_RUN = subprocess.run
+_call_info = threading.local()
+
+
+def note_call(usage: dict[str, int] | None, build: str | None = None) -> None:
+    """Remember what the AI app reported about the call this thread just made."""
+    _call_info.last = {k: v for k, v in (("usage", usage), ("ai_build", build)) if v}
+
+
+def take_call_info() -> dict[str, Any]:
+    """`usage` / `ai_build` of this thread's latest call (empty when not reported), then forget it."""
+    info, _call_info.last = getattr(_call_info, "last", None) or {}, None
+    return info
 
 
 def positive_cache(maxsize: int = 8) -> Callable[[Callable[..., _T]], Callable[..., _T]]:
@@ -120,7 +132,17 @@ def run_with_tree_timeout(
     try:
         out, err = proc.communicate(input=input, timeout=timeout)
     except subprocess.TimeoutExpired as exc:
+        # The whole command line holds the system prompt (18 KB); errors only need the program name.
+        exc.cmd = os.path.basename(str(cmd[0] if isinstance(cmd, (list, tuple)) and cmd else cmd))
         kill_process_tree(proc)
+        try:
+            rem_out, rem_err = proc.communicate(timeout=1.0)
+            if exc.output is None and rem_out:
+                exc.output = rem_out
+            if exc.stderr is None and rem_err:
+                exc.stderr = rem_err
+        except (OSError, subprocess.SubprocessError, ValueError):
+            pass
         for stream in (proc.stdin, proc.stdout, proc.stderr):
             if stream is not None:
                 try:

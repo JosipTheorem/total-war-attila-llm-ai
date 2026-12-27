@@ -18,7 +18,7 @@ from . import profiles
 
 PROFILE_ID = "simple-mode"
 MODES = ("simple", "advanced")
-RIVAL_COUNTS = (1, 3, 5)
+RIVAL_COUNTS = profiles.AUTO_RIVAL_COUNTS
 MAX_PICKED = 10
 MAX_REMEMBERED_CAMPAIGNS = 20
 
@@ -30,9 +30,12 @@ AI_NAMES = {
     "player2": ("Player2", "Player2 app"),
 }
 STYLE_NAMES = {
-    "mixed": ("Mixed", "A bit of both"),
-    "conqueror": ("Conquerors", "Attack and expand"),
-    "schemer": ("Schemers", "Cunning and patient"),
+    "mixed": ("Mixed", "Variety of styles"),
+    "conqueror": ("Conquerors", "Relentless domination"),
+    "schemer": ("Tricksters", "Cunning and treacherous"),
+    "bastion": ("Bastions", "Wealthy and fortified"),
+    "diplomat": ("Diplomats", "Alliances and vassals"),
+    "warlord": ("Warlords", "Audacious and battle-hungry"),
 }
 # Checks a player can fix, in plain words. Anything else shows the check's own name and detail.
 CHECK_HELP = {
@@ -70,7 +73,7 @@ def load_prefs() -> dict[str, Any]:
     return {
         "mode": raw.get("mode") if raw.get("mode") in MODES else "simple",
         "ai": raw.get("ai") if raw.get("ai") in AI_NAMES else None,
-        "count": raw.get("count") if raw.get("count") in RIVAL_COUNTS else 3,
+        "count": raw.get("count") if raw.get("count") in RIVAL_COUNTS else profiles.AUTO_RIVALS,
         "style": raw.get("style") if raw.get("style") in STYLE_NAMES else "mixed",
         "picked": [key for key in picked if isinstance(key, str)][:MAX_PICKED] if isinstance(picked, list) else [],
         "last_rivals": {
@@ -263,7 +266,7 @@ class SimpleModeMixin:
         keys = [key for key in record.get("factions") or [] if isinstance(key, str)]
         if not keys:
             return
-        if not set(keys) & set(self.prefs["picked"]):  # hand-picked ones must not come back as "nearest"
+        if not set(keys) & set(self.prefs["picked"]):  # hand-picked ones must not come back as automatic rivals
             campaign = profiles.campaign_key(record.get("campaign"), record.get("player"))
             last = self.prefs["last_rivals"]
             last.pop(campaign, None)

@@ -38,6 +38,15 @@ HIDDEN_IMPORTS = (
     "ai_agent.faction_ai",
     "ai_agent.faction_ai.config",
     "ai_agent.faction_ai.briefing",
+    "ai_agent.faction_ai.change_filter",
+    "ai_agent.faction_ai.draft_timing",
+    "ai_agent.faction_ai.early_turn",
+    "ai_agent.faction_ai.front_checks",
+    "ai_agent.faction_ai.plan_ahead",
+    "ai_agent.faction_ai.prompt_format",
+    "ai_agent.faction_ai.rolling_session",
+    "ai_agent.faction_ai.settle",
+    "ai_agent.faction_ai.unfinished_orders",
     "ai_agent.faction_ai.combat",
     "ai_agent.faction_ai.diplomatic_chat",
     "ai_agent.faction_ai.directed_movement",
@@ -48,7 +57,6 @@ HIDDEN_IMPORTS = (
     "ai_agent.faction_ai.movement",
     "ai_agent.faction_ai.planner",
     "ai_agent.faction_ai.run_turn",
-    "ai_agent.faction_ai.split_turn",
     "ai_agent.faction_ai.telemetry",
     "ai_agent.faction_ai.terrain_map",
     "ai_agent.faction_ai.topology",
@@ -91,8 +99,11 @@ TWASE_HASHES = {
     "TWASE_LICENSE.txt": "ad0c6d5a4dbce70065297ed050f4d7cc00ccf57a91a0a598774616ab09f7566a",
 }
 RELEASE_PROMPTS = (
-    "archetype_legend_of_total_war.txt", "archetype_trickster_schemer.txt",
-    "austria_alpine_survivor.txt", "lotr_erebor.txt",
+    "archetype_legend_of_total_war.txt",
+    "archetype_trickster_schemer.txt",
+    "archetype_iron_bastion.txt",
+    "archetype_grand_diplomat.txt",
+    "archetype_relentless_warlord.txt",
 )
 
 

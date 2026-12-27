@@ -1603,7 +1603,10 @@ local function run_single_action(cm, model, world, action)
                     end
                 end
             end
-            if type(target_lookup) ~= "string" or target_lookup == "" then
+            if resolved_target_owner and resolved_target_owner == ch_before.faction then
+                -- Two armies had the same target and the first one took it: never attack our own army inside.
+                detail = "target already belongs to this faction: " .. tostring(action.target_region_key)
+            elseif type(target_lookup) ~= "string" or target_lookup == "" then
                 local native_attack_done = false
                 local nat = ensure_native()
                 if type(action.target_region_key) == "string" and action.target_region_key ~= ""
@@ -3846,20 +3849,26 @@ local function run_single_action(cm, model, world, action)
             end
             local rl = world:region_manager():region_list()
             local revealed = 0
+            local visible = 0
             if fkey and rl then
                 for ri = 0, rl:num_items() - 1 do
                     local robj = rl:item_at(ri)
                     if robj then
                         local ok_r = pcall(gi.make_region_seen_in_shroud, gi, fkey, robj:name())
                         if ok_r then revealed = revealed + 1 end
+                        -- "seen" alone left unmet factions' regions uncoloured on the
+                        -- Faction Ownership map (MK1212, England observer, 2026-12-19);
+                        -- live vision is what the user's working console snippet added.
+                        local ok_v = pcall(function() gi:make_region_visible_in_shroud(fkey, robj:name()) end)
+                        if ok_v then visible = visible + 1 end
                     end
                 end
             end
             local show_flag = (action.show_shroud == true)
             local ok_sh, err_sh = pcall(gi.show_shroud, gi, show_flag)
             ok_call = ok_sh
-            detail = ok_sh and ("revealed=" .. tostring(revealed) .. " faction=" .. tostring(fkey) .. " show_shroud=" .. tostring(show_flag)) or ("show_shroud error: " .. tostring(err_sh))
-            res.return_value = { faction_key = fkey, revealed = revealed, show_shroud = show_flag }
+            detail = ok_sh and ("revealed=" .. tostring(revealed) .. " visible=" .. tostring(visible) .. " faction=" .. tostring(fkey) .. " show_shroud=" .. tostring(show_flag)) or ("show_shroud error: " .. tostring(err_sh))
+            res.return_value = { faction_key = fkey, revealed = revealed, visible = visible, show_shroud = show_flag }
         end
 
     elseif action.type == "set_camera" then
@@ -4218,6 +4227,7 @@ local function collect_faction_prep_data(cm, model, world, target_fk, prep)
     local constructing_slots = {}
     local unbuilt_locked_slots = {}
     local buildable_by_slot = {}
+    local buildable_cost_by_slot = {}
     local buildable_meta = {}
     local has_recruit = false
     local has_siege_cqi = false
@@ -4271,6 +4281,12 @@ local function collect_faction_prep_data(cm, model, world, target_fk, prep)
                                                 if ok_bj and type(blist) == "table" then
                                                     buildable_by_slot[skey] = blist
                                                     has_buildables = true
+                                                    if type(n_info.buildable_cost_json) == "string" then
+                                                        local ok_bc, costs = pcall(json.decode, n_info.buildable_cost_json)
+                                                        if ok_bc and type(costs) == "table" and next(costs) ~= nil then
+                                                            buildable_cost_by_slot[skey] = costs
+                                                        end
+                                                    end
                                                     if has_twase_bld then
                                                         for _, bk in ipairs(blist) do
                                                             if type(bk) == "string" and bk ~= "" and buildable_meta[bk] == nil then
@@ -4381,6 +4397,7 @@ local function collect_faction_prep_data(cm, model, world, target_fk, prep)
     if has_constructing then p.constructing_slots = constructing_slots end
     if has_locked_slots then p.unbuilt_locked_slots = unbuilt_locked_slots end
     if has_buildables then p.buildable_by_slot = buildable_by_slot end
+    if next(buildable_cost_by_slot) ~= nil then p.buildable_cost_by_slot = buildable_cost_by_slot end
     if has_buildable_meta then p.buildable_meta = buildable_meta end
     return p
 end
@@ -4519,6 +4536,7 @@ local function build_prepared_briefing(cm, model, world, fkey, prep, cmd_id)
         out.constructing_slots = self_data.constructing_slots
         out.unbuilt_locked_slots = self_data.unbuilt_locked_slots
         out.buildable_by_slot = self_data.buildable_by_slot
+        out.buildable_cost_by_slot = self_data.buildable_cost_by_slot
         out.buildable_meta = self_data.buildable_meta
     end
 
@@ -4822,6 +4840,7 @@ local function is_completed_on_disk(cmd_id)
 end
 
 function M.poll()
+    M.last_poll_clock = os.clock()
     local cmd_path = join_path(M.base_dir, "command.json")
     local raw = read_file(cmd_path)
     if raw and raw:sub(1, 3) == "\239\187\191" then
@@ -5029,14 +5048,26 @@ local function matches_pending(cmd, event_name, faction_key, char_cqi, turn_num)
     return true
 end
 
+-- Character events come hundreds at a time within a few milliseconds. They still have to read
+-- command.json, because the timer can pause for seconds while the AI plays, but not each of them.
+local CHARACTER_POLL_GAP_SECONDS = 0.01
+local CHARACTER_EVENTS = { CharacterTurnStart = true, CharacterTurnEnd = true }
+
+local function polled_just_now()
+    local since = os.clock() - (M.last_poll_clock or -1)
+    return since >= 0 and since < CHARACTER_POLL_GAP_SECONDS
+end
+
 local function dispatch_turn_event(event_name, faction_key, char_cqi)
     M.active_phase = event_name
     M.active_faction = faction_key
     if char_cqi ~= nil then M.active_char_cqi = char_cqi end
 
-    -- Always check for fresh command.json before matching pending turn triggers.
-    pcall(tick_debug, event_name)
-    pcall(M.poll)
+    -- Check for a fresh command.json before matching pending turn triggers.
+    if not (CHARACTER_EVENTS[event_name] and polled_just_now()) then
+        pcall(tick_debug, event_name)
+        pcall(M.poll)
+    end
 
     if #M.pending == 0 then return 0 end
 

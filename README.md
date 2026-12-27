@@ -19,7 +19,8 @@ Works with Codex (`codex`), Claude Code (`claude`) and Antigravity (`agy`) using
 - **AI that plays the campaign:** each AI faction reads the live map, remembers past turns, follows a personality and gives real orders: armies, sieges, buildings, recruitment, diplomacy.
 - **In-game diplomacy (`F9`):** write to an AI ruler while you play and get an in-character reply.
 - **Your choice of AI per faction:** cloud models through the official apps you already use, or free local models via Ollama.
-- **Ready-made starter profiles:** vanilla ATTILA with one AI faction (the Western Roman Empire), one profile per AI app: agy, Codex, Claude and Ollama. Save your own profiles with any factions and models.
+- **Always strong rivals:** by default the AI plays the 3 biggest factions near you. When one is destroyed, the next biggest takes its place. You can also pick the factions yourself.
+- **Ready-made starter profiles:** vanilla ATTILA, one profile per AI app: agy, Codex, Claude, Ollama and Player2. Save your own profiles with any factions and models.
 - **Mods and vanilla:** works with vanilla ATTILA, MK 1212 AD, DLCs, Dawnless Days and other mods (try **Attach to Running Game** for custom campaigns, compatibility varies).
 - **Before installing**, back up your campaign and any existing TWASE configuration. The bridge adds loose files and enables mod auto-loading. Keep the launcher in its own folder. See the [removal guide](docs/humans/USER_GUIDE.md#uninstall).
 
@@ -90,29 +91,39 @@ The launcher starts in **Simple** mode. **Advanced** (top right) shows every set
 
 ## Speed, Tokens & Quota (measured)
 
-Measured in real test campaigns (Nov–Dec 2026) on one Windows PC. Your numbers will differ with the model, thinking level, map size, number of AI factions and your hardware.
+Measured in our own test campaigns (Dec 2026) on one Windows PC with the default settings (early planning on, `low` thinking). Some rows come from only a few turns. Your times will differ with the model, thinking level, map size, number of AI factions and your hardware.
 
 **Turn times**
 
-| | Typical |
+| Whole End Turn | Measured |
 |---|---|
-| End Turn with Attila's own AI only (no LLM factions) | ~45 s |
-| End Turn with 2 LLM factions | ~95–120 s |
-| End Turn with 3–4 LLM factions | ~130–145 s |
-| One LLM faction's turn, median (Claude Sonnet · Gemini via agy · GPT-6.1 Terra · GPT-6.1 Sol, all medium/low thinking) | ~10 s · ~16 s · ~26 s · ~34 s |
-| Local model via Ollama (qwen3.5 9B, thinking `none`, RTX 5070), per model call | ~10–20 s (measured outside the game) |
+| Attila's own AI only, no LLM factions (vanilla) | ~32–45 s |
+| 2 LLM factions, vanilla, `gemini-helium-low` | average ~45 s (6 turns) |
+| 2 LLM factions, vanilla, `gpt-6.1-terra` low | average ~61–77 s, median ~55–56 s (14 and 20 turns) |
+| 3 small LLM factions, vanilla, `gpt-6.1-terra` low | ~33–48 s (4 turns) |
+| 4 LLM factions, vanilla, `gpt-6.1-terra` low | ~71–95 s (3 turns) |
+| 2 LLM factions, Dawnless Days, `gemini-helium-low` | average ~33–38 s (two runs of 20 turns) |
+| 2 LLM factions, MK 1212 AD, `gemini-helium-low` | average ~66–68 s (two runs of 10 turns) |
+| 2 huge empires, late game (vanilla, turns 95–97), `claude-sonnet-5-6` low | 131 s, then ~81 s twice (3 turns) |
+
+| Part of a turn | Measured |
+|---|---|
+| One LLM faction's own turn | ~5 s with `gemini-helium-low` · ~6–7.5 s with `gpt-6-luna` low · ~13 s with `gpt-6.1-terra` low |
+| One faction's turn with a local Ollama model (`qwen3.5:9b`, no thinking, RTX 5070) | ~23–24 s (Dawnless Days, without early planning) |
 | Strategic review (every 3 turns) | ~20–55 s, runs in the background during **your** turn |
 
-**Added latency:** LLM factions take their turns one after another, so each one adds its turn time to your End Turn wait. About 70–90% of that is the model thinking; the rest (median ~3–6 s per faction turn) is reading the game state and carrying out the orders.
+Single End Turns can take much longer: an AI service sometimes hangs, and in our tests that added up to about 5 minutes. If you end your turn within about 30 seconds, you may also wait for the first faction to finish planning.
 
-**Tokens per LLM faction turn** (counted with agy)
+**How it works:** AI factions plan their turns in the background, the first one while **you** play (`draft_timing.py`). When a faction's turn comes, its buildings and diplomacy go out as planned, and up to 4 small parallel **front agents** (`front_checks.py`) correct army orders where the map changed. Gemini (agy) and a single Ollama faction keep one conversation for 3 turns (`rolling_session.py`); Codex, Claude and Player2 start fresh each turn.
 
-- **Step 1:** ~16k input + ~2k output tokens (the full briefing, ~38k characters).
-- **Steps 2–3** (only when something worth a second look happened, about half of all turns): ~3k new input tokens each (the rest is read from cache) + ~2.5k output.
-- **Whole faction turn:** median ~19k tokens; up to ~60k when all 3 steps run.
-- **Model calls:** 1.1–1.8 per faction turn on average, plus one strategic review call per faction every 3 turns.
+**Tokens per LLM faction turn**
 
-**Rough estimate:** 5 LLM factions × 10 game turns ≈ 50 faction turns ≈ 80–90 model calls + ~17 strategic reviews ≈ **~1–1.2M tokens**. This is an estimate built from the per-turn numbers above; the strategic reviews' token counts were not measured.
+- **Planning the turn:** ~15k–16k new input tokens.
+- **Front agents:** ~6k–11k more new input tokens per turn on average.
+- **Early planning costs extra:** ~10–39% more new input tokens than planning at the faction's own turn.
+- **Model calls:** typically 1 draft + 0–4 small parallel front checks + 0–1 follow-up per faction turn, plus one strategic review every 3 turns.
+
+**Rough estimate:** 5 LLM factions × 10 game turns = 50 faction turns ≈ **1–1.5M tokens**, plus about 17 strategic reviews, whose tokens we did not measure.
 
 **Quota in practice** (on the subscriptions used for testing; limits depend on your plan):
 
@@ -161,7 +172,9 @@ build_release.py          Builds the standalone .exe and release zip
 
 campaign_data/launcher/   Desktop app: window, profiles, session worker, F9 overlay, uninstaller
 ai_agent/
-  faction_ai/             The AI brain: turn watcher, briefing, planner, order checker, memory
+  faction_ai/             The AI brain: turn watcher, early drafting & front checks (plan_ahead, early_turn,
+                          front_checks, change_filter, draft_timing), rolling sessions, compact prompt formatting,
+                          briefing, planner, order checker, settle polling, unfinished-order tracking, memory
   agy_agent/ codex_agent/ claude_agent/   Wrappers for the official AI apps
   ollama_agent/           Client for local models via Ollama
   player2_agent/          Client for the Player2 desktop app (free models, player's own account)

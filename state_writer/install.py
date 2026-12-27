@@ -599,11 +599,13 @@ TWASE_MARKER = "TWASE/" + TWASE_OWNED_MARKER_NAME
 
 
 def _known_writer(path: Path) -> bool:
-    # Also recognize the two builds preceding the first public beta.
+    # Also recognize our earlier builds, so an update can replace them.
     digest = file_sha256(path)
     return digest in {
         "d0aa7b8d889645e3c6c2fd5ffe535a699ccb3c06ce5c983984464ce207fe1747",
         "3f209c6ccd4b9dd7665f540a1fbc72862a1504ab412c759d635512255cc50bd5",
+        "6c3a67622788bb2a120031c0fc06e277c6eca6c66b563c219e627c0992239525",  # public build until 26 Dec 2026
+        "02cf18cd0ffbddfa9a60e5829319757af556b68832cdbb0e2c3bcc86e60aea59",  # test build of 27 Dec 2026
     } or (DLL_SOURCE.is_file() and digest == file_sha256(DLL_SOURCE))
 
 

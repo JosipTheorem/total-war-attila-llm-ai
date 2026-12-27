@@ -1667,3 +1667,434 @@ User request: confirm the branch's battle features with both mods. Mod lists: `c
 - **C2 (`rebels` pseudo-faction exported safely in `state_reader/scripting.lua` — live-verified on T55 & T60):** Attila's `world:faction_list()` omits `"rebels"` and calling diplomacy/attitude/CAI methods on it crashes with `0xc0000005`. `state_reader/scripting.lua` now locates `"rebels"` via `region:owning_faction()` outside `active_ifaces` and exports only its safe `regions`, `characters`, and `forces` (no diplomacy queries); `briefing.py` marks empty rebel ruins with `is_ruin: true` and sets `relation: "at_war"` in the main loop too. Verified live (0-LLM) on disposable `autosave_after_turn_056.save` (T55) and `autosave_after_turn_061.save` (T60): exported 33–34 rebel regions and real rebel armies (`cqi=1879` 4u raiding Eboracum, `cqi=1805` 13u besieging Augusta Treverorum, `cqi=1906` 16u in Lugdunum, `cqi=1321` 13u in Carthago Nova), automatically firing `rebel_army_present: true`, `threatened: true`, and `raiding_home_soil: true` with zero crashes; unit test `test_exported_rebels_faction_flags_rebel_army_present_and_marks_ruins` passes.
 - **C3 (cheaper court talks & leaner prompt memory — implemented offline):** same-session `build_court_followup_prompt` omits `draft_orders` and accepts `{"keep_draft": true}` (fresh-session retry still includes the draft); `memory_for_prompt()` omits `locked_slots`, trims routine build/recruit echo lines + `0x...` pointers from `last_order_results.succeeded`, and strips routine receipt boilerplate from older `recent_history` entries (keeping the latest turn verbatim); unit tests pass.
 - **Teardown:** every run restored `auto_save.save`, `Quick Save.save`, and `used_mods.txt` with `sha256_ok=True` and removed the disposable save.
+
+## 2026-12-24: small speed and logging changes (offline and CLI checks only, no live game)
+
+- **Claude prompt cache 5 min** (`CLAUDE_CODE_PROMPT_CACHE_TTL=5m`): one real Sonnet call wrote all 20,612 cached tokens at the 5-minute rate. The effect on the subscription limit is not measured.
+- **`find_land_path`** returns at once when start and goal are on separate landmasses. 14 WRE/ERE briefings from the 100-turn run are identical with and without it; the slow ERE ones fell from about 280-370 ms to 18-44 ms. An independent review found 0 mismatches in 155,532 random queries.
+- **Logging:** exact model and CLI version (`ai_build`), token usage of court replies and strategist reviews, `cache_5m_tokens`, and one `end_turn_finished` audit line per round (`seconds` is up to `margin_s` too long). `codex exec` calls report no usage.
+- **Memory:** turn notes from all steps of a turn are kept; before, the last step's note replaced the earlier ones.
+- **Tried and dropped:** a shorter reply format for steps 2 and 3. 10 replays per model of saved step-2 prompts: Opus low 11.4 -> 11.5 s, Sonnet medium 14.7 -> 13.5 s. No clear gain, so the old text stays.
+- **Open:** a live campaign run with these changes. `test_either_court_can_negotiate_past_planning_limit_before_orders` fails about half the time on the old code too: letters sent at almost the same moment can sort in the wrong order (`diplomatic_chat.py`).
+
+## 2026-12-24: the biggest factions nearby are the AI rivals, and destroyed ones are replaced (live)
+
+- **Changed:** profiles have `auto_rivals` (default 3, 0 = own list). Simple and Advanced both use it by default. The size is 10 points per region plus one per field unit, among bordering factions and the 8 nearest. A destroyed rival is replaced on the player's next turn. Rivals are stored per campaign. Design: `architecture.md`, "Automatic rivals".
+- **How it was tested:** `campaign_data/live_test/auto_rivals_harness.py` drove the real web launcher controller and `SessionWorker` in Attila with Claude `haiku`, thinking `low`, on disposable saves. The WebView window itself was not opened; the page was rendered in headless Edge.
+- **Simple, 3 rivals, all destroyed** (MK 1212, Sicily, turn 20): the test started with three besieged one-region factions (HRE, Saxony, Lesser Poland) instead of the automatic pick, to get real destructions quickly. Attila destroyed all three during turn 20. On turn 21 the Hafsids, Epirus and Serbia took over, and each played a turn. Pause and Resume kept them.
+- **Simple, 2 of 3 destroyed** (same save): the Hafsids stayed, Epirus and Serbia replaced HRE and Saxony, all three played turn 21. Stop and start again kept the same three.
+- **Advanced, 2 rivals, automatic pick** (vanilla, Aksum, turn 1): Eastern Roman Empire (38 regions) and Sassanids (10 regions) were chosen and played. Stop and start again kept them.
+- All 14 AI faction turns ended with status `ok`. Some single orders failed (`raise_army` in a besieged city, `propose_deal`).
+- `auto_save.save`, `Quick Save.save` and `used_mods.txt` were restored with matching SHA-256 after every run.
+- **Not tested:** long campaigns, other AI apps, the classic Tk window. The installed `state_writer.dll` on the test PC is a newer local build that the launcher reports as outdated, so the harness skipped that one version check.
+- **Independent review** by a fresh agent: six findings, all confirmed in the code and fixed, each except the AI Memory window in the Tk app covered by a test or an offline repro:
+  1. Loading another campaign while the AI was running replaced the first campaign's stored rivals. The AI now stops with a message and stores nothing.
+  2. "AI Memory…" listed the hidden own list. It now lists the factions the AI plays, or played last. "Assign to Faction" is hidden while the rivals are automatic.
+  3. Resume after loading another playthrough of the same faction kept the wrong rivals.
+  4. A pinned player faction clashed with the hidden own list and blocked the start.
+  5. An AI app set for one faction in the hidden list was used without being checked. Automatic rivals now all use the profile's main AI.
+  6. A new playthrough first attached after turn 1 got the rivals of an older one.
+- **Live again after the fixes** (Sicily, turns 20 and 21, `haiku`): `auto_rivals_after_review` made the normal automatic pick (Hafsids, Serbia, Epirus) with nobody destroyed; `auto_rivals_after_review2` repeated the 2-of-3 replacement. Results are in each run's `events.jsonl`. The fixes for loading another campaign or playthrough were tested offline only.
+
+## 25 December 2026 — Planning ahead in shadow mode (`pa_shadow1`)
+
+- **Live:** vanilla save copy, turns 95-99, WRE `claude-opus-5-6` low, ERE `claude-sonnet-5-6` medium. 5/5 End Turns completed, 222-257 s; protected files restored with matching checksums. Drafts were only logged, so no speed-up was measured.
+- **Result:** drafting from the End Turn click works without Lua changes. Review inside the hold took 24.0 s (median) against 52.7 s for a fresh plan, but reviewed drafts scored about one point of ten lower in a small blind test.
+- **Not tested:** mode `next`, court letters as mail, strategist on medium, unit tests. Details and next command: `docs/agents/reports/faster-end-turns.md`.
+
+## 25 December 2026 — Drafting the next faction, shadow and live (`pa_shadow2`, `pa_next1`)
+
+- **Setup:** vanilla save copy, turns 95-99, WRE and ERE `claude-sonnet-5-6` low, `COURT_REPLIES="mail"`, strategist medium. Protected files restored with matching checksums after every block.
+- **`pa_shadow2` (drafts only logged):** 5/5 End Turns, mean 169.8 s. Review of a draft took 8.0 s (median) against 43.0 s for a fresh plan. Blind scores over 5 turns: fresh 6.4, reviewed draft 6.1.
+- **`pa_next1` (`PLAN_AHEAD="next"`):** 6 completed End Turns, mean 138.0 s (121-158 s). WRE hold 34.2 s against 62.9 s.
+- **Crash:** one Attila crash at the start of the player's turn 99 (`0xc0000005`, `Empire.Retail.dll+0x90df62`), cause unknown. The replay from checkpoint `turn_097` passed that point and finished the block.
+- **Not tested:** more than two factions, other AI apps, mods, long campaigns. `tests/test_plan_ahead.py` was written but not run.
+- **Correction:** `COURT_REPLIES` was removed again at the user's request; LLM courts talk live as before. `pa_next1` ran with mail letters, so `next` with live letters is not measured (estimate about 150 s). In `pa_shadow1` ERE waited 34.6 s per End Turn for its logged draft, so the fair starting point is about 200 s, not 234.5 s.
+
+## 25 December 2026 — Two-part turn (`pa_split1`, `PLAN_AHEAD="economy"`)
+
+- **Design:** from the End Turn click each LLM faction plans buildings and diplomacy with 75 % of its gold and talks to other courts. At its turn Python drops impossible orders, sends the rest, and the same session plans only armies and wars. Code: `two_part_turn.py`.
+- **Live:** same save, turns and models as `pa_shadow2`. 5/5 End Turns, mean 147.2 s (134-160 s) against 169.8 s. Average hold 49.8 s against 64.1 s. Protected files restored with matching checksums.
+- **Tokens per faction turn:** output 7.6k against 7.8k, new input 80k against 56k, cached input 136k against 68k.
+- **Skipped:** 25 of 115 part 1 orders (17 buildings no longer or never possible, 7 without gold, 1 repair). Why offered building slots disappeared before the turn is not known.
+- **Offline, 5 WRE turns, blind Sonnet judge:** two-part 6.2, normal plan 6.2, reviewed draft 6.4.
+- **Not tested live:** answers to peace and deal offers in part 2, and buildings that wait for leftover gold. Both were added while the block was running, and it used the earlier code. `tests/test_two_part_turn.py` (8 tests) passes.
+
+## 25 December 2026 — Early drafts, only armies can change (`pa_early1`, `PLAN_AHEAD="early"`)
+
+- **Design (user's):** the first LLM faction drafts its whole turn during the player's turn, the others while the LLM faction before them plays. At its turn buildings and diplomacy are sent as drafted, impossible ones are skipped, and the model can only correct army orders. Offers that arrive with the turn go into the next draft. Letters stay live and are answered in the background.
+- **Live:** same save, turns and models as `pa_shadow2`, 60 s simulated player time before End Turns 2-5. 5/5 End Turns, mean 117.7 s (115-123 s) against 169.8 s. Average hold 35.5 s against 64.1 s (WRE 24.2 s, ERE 46.7 s). Protected files restored with matching checksums. The player time is not part of these numbers.
+- **First round of a session:** the playing order is not known yet, so the first faction plans normally (59.3 s hold).
+- **Tokens per faction turn, drafts included:** output 9.0k against 7.8k, new input 60k against 56k, cached input 106k against 68k.
+- **Drafted buildings and deals:** 68 sent, 9 skipped. 15 drafted army orders were impossible at the turn; of the other 138 the check kept 116.
+- **Strategist low against medium (`replay_strategist.py`, 4 recorded prompts, Sonnet, blind):** score 6.5 against 6.5, 23 s against 30 s, 3.6k against 4.6k output tokens. `high`, the current default, was not compared.
+- **Not measured:** blind score of these plans, more than two LLM factions, short player turns, changes the player makes after the draft.
+- **Correction:** `PLAN_AHEAD="economy"` part 2 no longer answers offers; they go into the next part 1. Not run live since.
+
+## 25 December 2026 — Why the first faction's army check is slow, and the order factions play in
+
+- **Recorded checks (`pa_early1`, rounds 2-5):** ERE 18.6 s and 2,577 output tokens (77 % thinking), WRE 3.1 s and 341. Time follows output, not list length. A changed enemy army stood within one march of 2-10 of ERE's 9-13 ordered armies, for WRE of 0-1 of 11.
+- **Shorter change list (`change_filter.py`, `PLAN_AHEAD_SHORT_CHANGES`):** keeps changes near own armies and cities, to targets the plans name, and big armies coming closer. 4 ERE checks replayed offline, Sonnet low, one try each: full list 26.5 s / 3,680 tokens, short list 27.6 s / 3,885. No saving, so it is off. Not used live. Plan quality was not scored.
+- **Play order (`turn_order1`, native, 2 End Turns, no LLM calls, `tick_probe`):** 35 factions, the same order in both rounds. Seven full rounds recorded on 2 December in MK1212 also kept their order. Before ERE (16th) come the Sassanids (14th) and Huns (15th), its main enemies; the Huns start 2-3 s and the Sassanids 6-7 s before ERE. WRE is 17th. Protected files restored with matching checksums.
+- **Meaning:** a draft or check that starts well before ERE's turn cannot see its main enemies' moves. The check can start at ERE's turn start instead of after Attila's own start phase (4.5 s on average in `pa_early1`). Not built.
+
+## 25 December 2026 — Earlier army check, live (`pa_start1`, `pa_start2`, `EARLY_ARMY_CHECK`)
+
+- **Design:** mode `early`. The army check starts when the faction's turn starts, in the background, instead of after Attila's own start phase. Python compares the map again before sending and asks once more only when something important changed.
+- **Live:** same save, turns and models as `pa_early1`. Both blocks 5/5 End Turns, protected files restored with matching checksums, no check failed.
+
+| | `pa_early1` (without) | `pa_start1` | `pa_start2` (after fixes) |
+|---|---|---|---|
+| End Turn, mean | 117.7 s | 122.8 s | 127.5 s (99.7-160.1) |
+| ERE hold, rounds 2-5 | 43.6 s | 30.2 s | 37.1 s |
+| WRE hold, rounds 2-5 | 25.4 s | 48.3 s | 39.5 s |
+| WRE waits for its draft, rounds 2-5 | 4.7 s | 17.4 s | 13.3 s |
+| Extra question after the check | - | 9 of 9 | 4 of 9 |
+| Cities at T100, ERE / WRE (start 40 / 31) | 39 / 33 | 47 / 33 | 42 / 33 |
+| Letters in 9 drafts | 4 | 6 | 5 |
+
+- **Result:** ERE's hold got shorter, the End Turn did not. WRE's draft starts with ERE's turn and takes 34-55 s, so WRE waits for it when ERE is quicker. No sign of worse play, but one block each proves little.
+- **Faults found in `pa_start1`, fixed before `pa_start2`:** the treasury at turn start differed from the later one by -12,400 to +14,900, so ERE was twice told that affordable recruits were impossible (the extra question restored them); own movement points and grown garrisons caused needless extra questions (`urgent_changes`). Why the treasury differs is not known.
+- **27 drafts compared with their checks (all three blocks):** 22 drafts held impossible army orders, 49 in total: 16 land-only orders (`enter_settlement`, `rally_with`, `stage_near_settlement`) for armies at sea, 7 attacks whose support was not close yet, 4 recruits over 20 units, 3 bad tiles for which Python names a good one, 3 armies in MUSTER, 16 other. 30 of 94 orders written in checks repeated a drafted order. 18 checks rewrote `memory_update` (636 characters, 76 % the same text).
+- **WRE checks:** 1.7 s / 144 tokens for 2 drafts without impossible orders, 7.3 s / 912 tokens for 13 with. ERE: 16.0 s for 3 without, 19.1 s for 9 with.
+- **Follow-up calls:** 34, 7.0 s on average; 25 gave movement or attack orders.
+- **Unit tests:** not run.
+
+## 25 December 2026 — Three planners at the same time, offline (`replay_helpers.py`)
+
+- **Setup:** two recorded drafts of `pa_start2` (turn 98), Sonnet 5.6 low, one try each, no game. Every planner got the full recorded prompt plus its share: buildings/diplomacy/memory, army group 1, army group 2 (split by position). Gold was divided in advance.
+
+| | One planner (recorded live) | Three planners: economy / armies 1 / armies 2 | Slowest of the three |
+|---|---|---|---|
+| ERE | 37.5 s, 5,785 output tokens | 23.0 / 11.4 / 24.0 s, 8,144 tokens | 24.0 s |
+| WRE | 35.9 s, 5,361 output tokens | 17.0 / 11.8 / 26.1 s, 8,027 tokens | 26.1 s |
+
+- **Plans:** the main attacks were the same (Emesa; Heidrek and Auorix), no army got orders from two planners. Not scored, not validated and not played live.
+- **Cost:** new input about 3.2-3.4 times as much, because parallel calls cannot reuse each other's briefing.
+- **Found in the setup:** the simple split put one army near Constantinople in the Syrian group, and `declare_war` was assigned to nobody.
+- **Shorter order format (computed, 27 drafts):** grouped recruits, short building rows and no `hold` orders cut the written plan from 3,547 to 2,626 characters.
+
+## 25 December 2026 — Small agents correct the draft, one per front (`FRONT_AGENTS`, `pa_fronts1`)
+
+- **Design (user's):** the draft stays one plan with the whole briefing. At the faction's turn Python groups armies into fronts and asks a small agent only where something changed (at most 4, all at once). An agent sees its front, the ruler's plan and its drafted orders, 4,000-15,500 characters. Code: `front_checks.py`, `run_turn.check_fronts`.
+- **Offline (`replay_fronts.py`, 5 recorded turns of `pa_start2`, Sonnet low, one try each):** 9.5 s on average against 19.0 s for the recorded single check; the three ERE turns 9.9 s against 24.5 s. Plans not scored.
+- **Live (`pa_fronts1`):** same save, turns and models as `pa_early1`. 5/5 End Turns: 134.3, 101.0, 120.6, 101.8, 108.9 s, mean 113.3 s against 117.7 (`pa_early1`), 122.8 and 127.5 s (`pa_start1`, `pa_start2`). Protected files restored with matching checksums, no agent failed.
+- **ERE hold, rounds 2-5:** 24.8 s against 43.6, 30.2 and 37.1 s. In the three ERE checks done by agents the turn waited 0.0-0.7 s for them; they finished during Attila's own start phase.
+- **WRE hold, rounds 2-5:** 42.5 s, of which 22.4 s waiting for its own draft (`draft_wait`). This is now the largest avoidable part.
+- **Agents used in 4 of 9 checks** (one of them needed no agent at all). In the other 5 a letter had arrived and the single check ran. (Handing letters to the agents was built afterwards and withdrawn the same day: the ruler would have seen them too late.)
+- **Outcome at T100:** ERE 40 cities, WRE 33 (start 40 / 31), 5 letters, 13 attack orders (`pa_early1` 15, `pa_start2` 19).
+- **General replaced:** ERE's army 2770 became 3041 (same `force_cqi`, place and units). It is reported as one army lost and one gained; the agent gave the new general the old order.
+- **Also changed:** the refusal of land-only movement goals at sea now says that `move_army` works there and where the target is. Unit tests were not run.
+
+## 25 December 2026 — Front agents also answer the follow-up call (`FRONT_FOLLOWUPS`), offline only
+
+- **Design (user's):** when something happens after the first orders, the agent of that front decides what to do next, not the drafting session. Python cuts the after-orders report into one part per front (`front_checks.split_followup`, `run_turn.front_followup`). If an agent fails, the drafting session answers as before. Only in turns whose early check was done by front agents.
+- **Found while testing:** asking only the front of the trigger lost orders. In 16 of 35 recorded follow-ups the single LLM had also ordered armies of other fronts, mostly ones that could still move. Fronts with a land army that can still move are therefore asked too: 2 of 35 left, 1-6 agents per follow-up.
+- **Offline (`replay_followups.py`, Sonnet low, one try each, 5 recorded turns):** 5.6 s on average against 9.1 s recorded for the single LLM. Per turn: 2.2 / 11.1, 11.0 / 6.5, 5.3 / 8.6, 4.5 / 7.9, 4.8 / 11.6 s. The third and fourth were measured before the "can still move" rule and not repeated.
+- **Answers:** four of five close to the single LLM's. Difference: on ERE turn 97 the single LLM moved Scaevola toward Caesarius, the agent kept him holding as the plan said. Plans not scored.
+- **Live code path** checked with stand-in sessions only. Not run in the game, unit tests not run.
+
+## 25 December 2026 — Independent code review of the branch
+
+- One separate reviewer, 14 findings: 13 confirmed in the code, 1 only possible (partial answers after a letter; the prompt now asks for all orders). All 14 were addressed. None had happened in the recorded runs of the day. List: [`faster-end-turns.md`](faster-end-turns.md).
+- Checked with the reviewer's reproduction scripts and stand-in sessions; recorded turns still split the same way (`--dry`). Closing a small agent takes 0.02 s. No live run and no unit tests after the fixes.
+
+## 26 December 2026 — Shorter turn prompt (`COMPACT_PROMPT_TEXT`)
+
+The same briefing in fewer characters, and `"count": N` on `recruit_unit`. Offline and with real model calls on recorded turns (`gpt-6.1-terra`, low); the live block is below. The numbers in this first list are from before the three later changes.
+
+- **Nothing lost:** 609 of 609 recorded briefings are identical after shortening and reading back, apart from `force_cqi` (no order accepts it) and defaults named in the prompt. With the switch off, every prompt builder gives the same bytes as the old code (4 briefings).
+- **Size of recorded prompts (characters):** whole prompt 9-20 % smaller, briefing part 27-34 % smaller. Formatting takes 1-2 ms.
+- **Tokens, West Rome turn 97:** input 26,654 to 24,093 (-10 %), output about 976 to 882 (-10 %, 8 plans each). Answer time did not change measurably (24.8 s and 24.8 s in the run with mixed order).
+- **Reading questions:** old prompt 94 of 97 right, new 97 of 97 (the 3 misses: strength 100 % was not reported).
+- **One defect found and fixed:** 1 of 6 plans put another city's upgrade into Caesarea. `top_interior_upgrades` therefore keeps its long form. After that, 0 refused orders in 8 new and 8 old plans by an offline check of ids and offered options.
+- **Plans can differ:** in this turn the old prompt attacked Hildebald (7 units, odds 6.65x, escaped twice before) in 3 of 22 plans, the new one in 19 of 22 (8 of 8 in one more try, made before the later changes). Each part of the new format did it alone. So did changes without any meaning in the old prompt: two unrelated rules swapped (5 of 6), spaces in the JSON (3 of 6). The choice is a close call that any edit of the text can tip; which plan is better was not judged.
+- **Three later changes, same day:** results of orders without engine details (`queued=false ret=nil item=0x...`), battles and declined deals in memory as `name=value|...`, own faction left out of the war list of a faction marked `at_war`. West Rome turn 97 is now 23,841 input tokens (26,654 before the whole task, -10.6 %); one large follow-up 4,633 to 3,301 against the uncompacted text. On 619 recorded memories and 4,147 order results only the engine details, `TYPE_` prefixes and two shortened phrases are gone; 609 of 609 briefings still read back the same.
+- **Considered and left out:** shorter own cities and armies, merged map rows, city keys only once for the strategist. 1-4 % each, with a risk of misreading.
+- **Unit tests:** 655; the failures are the known ones (`lupa` missing, real game root) and the F9 window test, which also fails on the last commit without these changes.
+
+### Live block `compact_terra1` (final version of the short prompt)
+
+Vanilla, West and East Rome from `autosave_after_turn_096.save`, `gpt-6.1-terra` low, `--plan-ahead early`, 60 s player turn.
+
+- **5 of 5 End Turns**, no crash. Protected files restored with matching checksums.
+- **Orders:** 282 valid, 3 refused (attack without war, no free tile near a city, land move into the sea). No invented unit, building, city or army.
+- **State, turn 95 to 100:** West 31 to 33 cities, 510 to 540 units; East 40 to 39 cities, 500 to 530 units. East's treasury grew from 112,703 to 217,599, so much of its gold stayed unused.
+- **End Turn times:** 205, 140, 459, 163, 190 s. The 459 s contain one Codex call of a front agent (3,564 characters) without an answer until the 300 s limit; the drafting session then took over as designed. The same text answered in 3.6, 3.6 and 4.8 s when repeated. Cause unknown.
+- **Not shown by this block:** whether play is as good as with the old prompt. There is no block with this model and the old text; `pa_fronts1` used Sonnet.
+
+### Independent review of the short prompt, and what it changed
+
+A separate agent compared old and new code, 625 recorded briefings and the live block, and made its own model calls. No lost facts, no serious bug, no weakened test. Findings and fixes, all made after `compact_terra1`:
+
+- **Real side effect, fixed:** interior city upgrades (`top_interior_upgrades`) were ordered less often. No rule ever explained that list; in the old text it looked like `build_options`, in the new text it does not. Repeated on East Rome, turns 96 and 99, `gpt-6.1-terra` low, 16 plans each: 1.4 per plan with the old text, 0.5 with the new (0 of 8 plans on turn 96 used it, old 4 of 8), 3.0 with one explaining sentence in the legend. The shipped text gave 3.2 (10 plans). No invalid building; recruits and attacks per plan stayed similar.
+- **Names, fixed:** lists of changes use the long field names; the note about them now also covers `rel`, `role_summary` and `tier_summary` and is in the late check too. The legend links `besieged(...)` to `siege` and explains `slots` when Attila builds.
+- **East Rome's growing treasury** (113,000 to 218,000 in `compact_terra1`): net income 54,000-60,000 a turn, the model spent 18,000-33,000 although it saw the options. It also spent little with the old text (about 36,000).
+- **Correction to the list above:** some of the plan comparisons also asked for a shorter `thought_summary`, which the shipped code does not, so the output saving may be a little smaller. "Nothing lost" was about facts; the missing explanation above was a loss in use.
+
+## 26 December 2026: marches cut short by attacks, and orders that run after a move or attack
+
+Task 3 of the user's list ("combining small orders into bigger ones"). Goal: fewer follow-up calls without a longer prompt.
+
+- **What follow-up calls contain (391 recorded calls; 110 from nine recent vanilla runs):** the most common order was the same destination again. Of the 110 calls, 11 held only such repeats or recruits for an already full army, 14 more only recruits or a resting stance after a move or attack. After an attack the same army rarely got another order; a retreated enemy was attacked again by the same army about once in 44 cases, so automatic pursuit was not built.
+- **Cause of the half marches (live probes, turn 95 save, no model):** an `attack` in the same packet halts every army that marches in that tick. Four armies, same start and orders: 37.5 / 23.0 / 18.2 / 24.2 tiles (all at their goal) without an attack, 18.1 / 15.6 / 15.8 / 17.0 with one, full distance again when the attack follows in its own packet 0.6 s later. In the nine recent runs 50 % of marches (171 of 344) stopped short with an attack in the packet, 19 % (39 of 208) without. Several marches in one packet are fine.
+- **Fix:** `build_state_writer_batches` puts every attack after the marches in its own packet; `submit_batches` does not bundle the two.
+- **Repeating a march order is not a fix:** a new order after arrival can give free movement (18 + 31 tiles, limit about 42; 24 + 29, limit about 32). The same order to the same goal stood still when the army was really out of movement (3 of 3). Model-issued onward moves can still gain such movement, as before.
+- **Orders after a move or attack:** `recruit_unit`, `MUSTER`, `SET_CAMP`, `AMBUSH` and `RAIDING` for an army that also moves or attacks are sent after the state was read back and checked against it (`split_later_orders`, audit event `later_orders`). They go back to the model when the target retreated, the attack did not start or the army did not get there. A follow-up call after a battle is skipped only if every attack clearly succeeded and its army already carried out its next order. No new order type; one sentence replaces two bans in the prompt.
+- **Follow-up facts:** an army with recruits in the queue shows `recruits_queued`; a full one no longer lists `recruit_options`. Before, the model ordered three more units for a new army and all were refused (12 armies in the nine runs).
+- **Live block `combined1`** (vanilla, WRE and ERE, `gpt-6.1-terra` low, `early`, turns 95-98; the user stopped it before the fifth End Turn): 202.7, 467.0, 195.9, 138.7 s. The second one contains a 300 s Codex hang. 208 valid and 4 refused orders, no errors. 12 later orders accepted, 2 held back (army full). In the round with an attack on turn 96, two western armies walked 29 and 33 tiles and entered their cities. Protected files restored with matching checksums.
+- **Changed after that block:** later orders are held back when the army did not enter its city; the `raise_army` line in the prompt; the two Codex fixes below.
+- **Codex hang:** in `compact_terra1` and `combined1` one front agent gave no answer for 300 s; the cause inside Codex is unknown. In `combined1` the replacement call then failed at once, because it tried to resume a conversation that existed only in the stopped process ("no rollout found"). Now the replacement starts a new conversation (checked with one real call: answer after 4.2 s) and a front agent may take at most 60 s (`FRONT_AGENT_TIMEOUT_S`; recorded answers took 2-18 s). The error text names the last event received.
+- **Game slower on 26 December:** the first End Turn from the same save took 40-42 s until East Rome's hold, 20-24 s on 25 December. A GPU miner (`kryptex_SRBMiner-MULTI`) has run since 25 December 22:39, after `pa_fronts1`. With the miner off, `combined2` took 23 s again. Do not compare End Turn times of the two days.
+- **Live block `combined2`** (same save, miner off, `claude-sonnet-5-6` low, `early`, 2 End Turns): 125.6 and 110.5 s, mean 118 s. The first two of `pa_fronts1` (same model and settings, before the prompt and order changes) took 134.3 and 101.0 s, also 118 s: **no measurable time gain**. 98 valid and 3 refused orders, no errors, files restored with matching checksums.
+  - 5 later orders, all carried out. New armies were ordered with three recruits at once, and no follow-up call was needed for a new army (2 such calls in the first two End Turns of `combined1`).
+  - Two of the three refused orders repeated an unfinished march; the rule against repeats worked as intended.
+  - All three checks of a draft had a new letter, so the front agents were skipped each time.
+  - The hold-back of orders when a city was not entered did not come up. It is covered by a unit test only.
+- **Short marches next to attacks, checked:** three western armies stopped early on turn 95 of `combined2` (21, 25 and 15 tiles). A probe with the same orders and no attack ended on exactly the same tiles, and a later attack changed nothing. So this was the limit of their movement there, not the packet problem.
+- **Unit tests** after the last change: later orders, AI clients, plan ahead, two-part turn, prompt format, faction AI: 247 OK. The whole suite was not run.
+
+## 26 December 2026: are the fixed pauses needed? (measurement only, no code changed)
+
+- **Method:** recorded orders replayed on disposable saves without a model (`settle_probe1`, `settle_probe2`: vanilla turn 95, both Romes; `settle_probe4`: MK 1212, England). Positions were read about every 30 ms. The full state was read as soon as the armies were quiet and again at the end of the window (1.5-5 s after the order). Miner idle.
+- **Result:** 26 order packets (8 marches, 7 stances, 11 attacks). The last position or stance change was seen at most 0.33 s after sending. The early and late full state were identical in all 26. In `settle_probe2` and `settle_probe4` battle events were compared too: none arrived late. Control: the state before the orders did differ from the late one.
+- **Trap:** an attacker still stood at its old place at 0.05-0.06 s and moved at 0.11-0.17 s. "Two equal reads" alone is therefore not proof that the game is done.
+- **Recordings:** 408 of 408 armies that got no new order stood at the same place in the next step, so today's pauses were never too short.
+- **Siege pause (3.5 s):** the follow-up was skipped with "not besieging" in all 42 recorded cases (vanilla, MK 1212, LotR). No LLM army was besieging in any of 749 recorded snapshots.
+- **One-second polling is not the problem:** see the poll-timing probe of 2 December (about every 2 ms during holds). A position read takes about 30 ms.
+- **Estimate from six recorded runs:** 4.3-5.5 s per End Turn, if the full pause is kept whenever an ordered army did not move.
+- **Not measured:** a siege that really starts, an assault on a walled city, a slow or busy computer. `settle_probe3` (LotR) stopped before any order: state_reader did not answer within 20 s after loading, cause unknown. In `settle_probe4` the save was one turn earlier than the orders and the army did not reach London.
+- Protected files were restored with matching checksums after every run.
+
+## 26 December 2026: fixed pauses replaced by a check (`settle.py`)
+
+- **Built:** after orders the code reads the ordered armies until each has left its old place (or shows its new stance), nothing changed for 0.2 s and no battle is pending. Otherwise the old pause (0.85 / 2 / 3.5 s) runs in full: army did not move, order refused, march in several legs, war or peace order, assault from a siege, attack that may involve the player, failed read. The siege pause ends early only when every attacker stands inside a city or is gone. The Muster check before recruiting reads every 0.1 s instead of 0.35 s. Switch: `SETTLE_CHECKS` in `config.py`.
+- **Check in the game, no model** (`settle_verify1`, `settle_verify2`; recorded orders of `combined2` and `pa_early1`): 5 of 6 waits ended early. After each the full state was read, the rest of the old pause was waited and the state read again: no difference, no late event. All 19 recruits accepted.
+- **Live block `settle_live1`** (settings and save of `combined2`: Sonnet 5.6 low, `early`, 2 End Turns): 103 valid, 4 refused orders, no errors, files restored. Pauses were about 4.0 s shorter per End Turn (settle 1.5, siege 1.6, Muster 0.9). End Turns took 137.0 and 104.3 s, mean 120.6 s (`combined2`: 118.1 s): the gain is smaller than the variation of the model calls, so it does not show in the total.
+- **Older bug found and fixed:** a new army with recruits added an extra receipt in the middle of the list, so a later attack in the same step was matched with the wrong packet. The battle result (East Rome, turn 95: a win) was missing for the model in `combined2` and `settle_live1`. The extra receipts now come last (`submit_batches`).
+- **Unit tests:** 359 in 14 related files; only the known F9 window test fails. The whole suite was not run.
+- **Still not seen in the game:** a siege that really starts, an assault on a walled city. Both keep the full pause.
+- **After the last code change** (`settle_verify3`, no model, orders of `combined2`): all 5 attacks matched with their receipts, 2 of 3 waits ended early, again without any difference. Files restored.
+
+## 26 December 2026: fewer command file reads on character events
+
+- **Before:** `state_writer/scripting.lua` opened two files (`tick_debug.flag`, `command.json`) on every character turn event: 2,822 events in 2 vanilla End Turns (recording of 25 December).
+- **Skipping these events completely would do harm:** in all four older recordings some commands were picked up on a character event, and the other events can pause for seconds.
+- **Built:** a character event reads the file only if it was not read in the last 10 ms (`polled_just_now`). Faction events and the timer read as before. `os.clock()` follows real time in Attila (982.1 s against 982.1 s in a recording).
+- **Game, no model:** `luapoll_verify` (vanilla, recorded orders of `combined2`, 1 End Turn, recorder on): 13 reads on character events, 52 command pickups, all 5 attacks matched with their receipts. `luapoll_mk` (MK 1212, 1 End Turn, 71.0 s): completed.
+- **End Turn time, no model, same save, 3 End Turns each:** old 24.2, 42.2, 48.7 s; new 36.1, 42.2, 26.8 s. The spread is larger than the difference, so no time gain is shown. This is a cleanup.
+- **`is_completed_on_disk` was left alone:** skipping its decode crashed Attila while loading (2 December).
+- **Install:** at first the change was patched into the five installed Lua copies, because the game held a newer bridge than this branch and `install.py` refused to run. See the next entry.
+- **Unit tests:** `test_state_writer`: 60 of 61 pass; the other one is the installer check that refused this unknown DLL. Protected files restored with matching checksums after every run.
+
+## 26 December 2026: bridge of the battle stash copied to this branch
+
+- **Why:** the game held a `state_writer.dll` and a Lua change that existed only in the git stash of `feature/llm-plays-battles`. The installer therefore refused to run from this branch.
+- **Copied from the stash (which was kept):** `state_writer/` only. Gold-only deals work (`state_writer.cpp` and the DLL, SHA-256 `6c3a6762...`), and `reveal_shroud` also calls `make_region_visible_in_shroud`. Both were tested live on 19 and 22 December; those notes are still in the stash.
+- **Not copied:** the rest of the stash, including the part of `memory.py` and `watch_turns.py` that tells the recipient that the gold was really paid.
+- **Check:** before installing, the DLL in the game was the same file as in the repo, and the Lua differed only in the folder path. `install.py --install --with-state-reader` runs again. `test_state_writer`: 61 of 61 pass. No new game run: the game files are the ones used in the runs above.
+
+## 26 December 2026: drafts start in time, answers to letters are read at once (mode `early`)
+
+- **Why:** East Rome's turns with a ready draft lasted 27.1 s on average (6 turns of `pa_fronts1`, `combined2`, `settle_live1`). In 3 of them the draft had written a letter, the answer came 31-47 s before the turn, but it was read only at the turn: 12.5-13.4 s of waiting. These turns took 31.8 s, the others 22.4 s. West Rome waited 20-30 s for its own draft.
+- **Letters:** the drafting session reads the answers as soon as they arrive and corrects the draft, buildings and deals included (`run_turn._read_answers`). Further letters are sent and answered the same way. At the turn start only letters it has not read count as new. If the AI app fails, the old way is used.
+- **Start of the draft:** `draft_timing.py` learns how long a draft takes and how much time the turns before it leave. A faction drafts while the LLM faction before it plays only if that was long enough in the last rounds; otherwise at the End Turn click. The first faction still drafts during the player's turn. In "early" Lua therefore takes a second snapshot at the player's turn end.
+- **Live block `start_live1`** (settings and save of `settle_live1`: vanilla, Sonnet 5.6 low, 60 s player turn, 3 End Turns): **131.3, 81.7, 81.0 s**. The first round has no order of play yet. Same rounds before: second round 101.0, 110.5, 104.2 s; mean of rounds 2-5 108.1 s in `pa_fronts1` and 167.3 s in normal play (`pa_shadow2`).
+- **Turns in rounds 2-3:** East 15.6 and 24.9 s, West 24.3 and 16.1 s. West waited 4.2 and 0 s for its draft. Front agents did all four checks. One draft of these rounds had a letter; its answer was read in 4.1 s during the player's turn.
+- **Orders per turn (rounds 2-3):** East 28.5 valid, 3.0 refused; West 25.0 valid, 0 refused. Similar to earlier blocks (East 26-32 valid, 0-3.8 refused). One drafted attack of the East was refused because the army had no movement left. Files restored with matching checksums.
+- **Unit tests:** 374 in 14 files pass, 9 new ones in `test_draft_timing.py`. The whole suite was not run.
+- **Not proven:** plan quality was not blind-scored; one block, two rounds that count; three or more LLM factions, other maps and models, and very short player turns were not played.
+
+## 26 December 2026: general multi-faction draft timing, fewer Step 2 follow-ups, and overlapped economy dispatch (`draft_timing_4fac_terra`)
+
+- **Draft timing (`draft_timing.py`, `watch_turns.py`):** unified `PLAYER_START`, `CLICK` (`FactionTurnEnd`), and earlier LLM factions into one timeline (`DraftTiming.start_for`). Any faction whose measured `CLICK -> turn` gap is shorter than `max(recent_draft_s) + 3.0 s` is promoted to `PLAYER_START`; later factions start on the latest earlier trigger that leaves enough time. Earlier factions' `draft_wait_s` is subtracted so Round 1 waits do not inflate gaps; Round 1 drafts all watched factions at `CLICK` before play order is known; `PLAN_AHEAD_FACTIONS = 2` cap removed for `early`; single-faction `early` arms both `FactionTurnStart` and `FactionTurnEnd`; all-Ollama setups serialize `spec_pool` (`max_workers=1`).
+- **Fewer Step 2 follow-ups (`run_turn.py`, `front_checks.py`, `planner.py`):** `movement_restored` no longer fires for armies that already acted in the same step (and no longer wakes unrelated fronts); `new_visible` ignores enemies beyond `max(THREAT_1TURN_RADIUS + 8, 45)` tiles; quiet holding fronts with no other trigger are not woken for `movement_left` alone; unfixable 0-MP `DEFAULT` rejections do not trigger Step 2.
+- **Overlapped dispatch & shorter waits (`run_turn.py`, `settle.py`, `executor.py`):** in `early` mode, drafted city orders (`construct_building`, `repair_building`, `dismantle_building`) dispatch while `early_check` is still running; final steps with no follow-up skip `_prepare_offline_retry_briefing`; consecutive attack gaps poll via `settle.attack_started()` instead of always sleeping 0.35 s.
+- **Unit tests:** 55/55 in `test_draft_timing`, `test_settle`, `test_later_orders`, `test_plan_ahead`, `test_two_part_turn` plus 174/174 in `test_faction_ai`.
+- **Live block `draft_timing_4fac_terra`:** vanilla `AI_VANILLA_AKSUM.save`, turns 1-4, **4 LLM factions** (`att_fact_franci`, `att_fact_sassanid_empire`, `att_fact_eastern_roman_empire`, `att_fact_western_roman_empire`), `codex / gpt-6.1-terra / low`, `--plan-ahead early`, 45 s player turn.
+  - **3 of 3 End Turns:** **82.50, 70.66, 94.94 s** (4 LLM factions; avg hold **13.3 s**/faction; 171 valid orders, 7 rejected, 0 errors; protected files restored with `sha256_ok=True`).
+  - **Learned schedule (Rounds 2-3):** `Franks` and `Sassanids` automatically promoted to `PLAYER_START`; `ERE` started on `Franks`'s turn; `WRE` started on `Sassanids`'s turn.
+  - **`draft_wait`:** `8.00 s` on Round 1 `Franks`, **`0.00 s` on all other 11 of 12 faction turns** (including 8/8 in Rounds 2-3).
+  - **Steps & overlap:** 9 of 12 turns finished in `steps=1` (only Sassanids ran Step 2 for `stuck_move`); `early_economy_dispatch` overlapped 2.28-3.41 s of city dispatch with `early_check` on 9 of 12 turns.
+  - **Not proven:** blind plan quality score, MK 1212 AD / LotR live blocks, or >4 factions.
+
+## 26 December 2026: shorter pause after war and peace, early buildings measured, a crash that can be repeated
+
+- **War and peace between AI factions** no longer force the full 2 s pause; the game is asked whether the armies are done (`settle.expected_changes`). The full pause stays when the player is the target, is human-targeted, unknown, or at war, allied or in a vassal bond with the target (`settle.player_has_ties`).
+- **Checked in the game** by replaying recorded orders without a model: a turn with `declare_war` was done after 0.53-0.55 s, turns with `offer_peace` after 0.91-0.94 s. The full state then and after 2.3 s was identical, with no late event, and no window opened in the up to 5 s that were watched. The last replay (`real_peace3`) used the shipped rule with the real relation data. No war or peace came up in the live blocks with a model.
+- **Drafted buildings sent before the army check ends: not built.** 7-12 buildings alone take 0.03-0.4 s. Over all recorded runs a packet took more than 0.7 s in 53 % of 328 packets with marches only, in 22 % of 249 with buildings and marches and in 20 % of 135 with buildings only. The gain would be small, and gold and receipts would become riskier.
+- **Slow first packet:** about 1 s in 5 of 8 step-1 turns of `start_live1` and `settle_live1`, 0.05-0.13 s in all 4 of `ping_live1`, where two empty commands were sent first. Four turns do not prove that the empty commands help. Cause unknown.
+- **Crash that can be repeated (open, older than this change):** `0xc0000005` at `Empire.Retail.dll+0x90df62`, the address of 25 December. Replaying the step 1 orders of `settle_live1` turn 96 from its checkpoint `turn_096.save` crashed in 4 of 4 runs, during the AI turns after both holds; one of them had no `declare_war`, and in two buildings and armies went out in one packet as in normal play. The same turn with no orders, or only with `declare_war`, passed once each. The original live block passed this turn with these orders plus its follow-ups. Replay script (local, gitignored): `campaign_data/live_test/runs/crash_90df62/replay.py`, orders chosen with the variable `KEEP`.
+- **Independent review** of all uncommitted code: no bug that breaks normal play. Two small gaps were fixed: a dropped draft (loaded save, draft too late) kept sending letters, and vassal ties to the player were missing after the first step of a turn. One missed speed-up is left for the draft-start task, see `faster-end-turns.md`.
+- **Live after the fixes:** `review_live1`, 1 End Turn, Sonnet 5.6 low, 141.6 s (first round, East had no draft yet), West's draft read its answer in 3.4 s, no errors. `ping_live1` before them: 145.7 and 100.7 s. The two fixed situations themselves were not played.
+- **Tests:** `test_settle` passed (13) before the review. A wider run without the Lua tests had one failure, `test_overlay_setwindowpos_handles_64bit_hwnd_topmost_and_notopmost`, in overlay code that was not changed; not looked into. After the review fixes no unit tests were run, at the user's request, so the new `test_a_dropped_draft_sends_no_letters` has never been run.
+- **Own mistake:** one replay (`real_peace`) never became ready, probably because unit tests ran at the same time. Do not run tests while the game is open. Another replay was stopped halfway; its files were restored by hand and compared byte for byte.
+
+## 26 December 2026: final check before merging pull request 2 (`final_vanilla`, `final_mk1212`, `final_lotr`)
+
+- **Setup:** two LLM factions per world, 10 campaign turns each. Turns 1-5 in normal play, then the save was reloaded (turn 5 or 6 is played again) for the rest. Vanilla and MK 1212 played the second half with `--plan-ahead early` and a 45 s player turn; Dawnless Days stayed in normal play. The fixes of the code review were in the working tree.
+- **Crash found and fixed:** in `early` mode a building repair that was sent early ended the whole faction turn (`'tuple' object has no attribute 'get'`, cost sum in `run_turn.py`). Western Rome lost turns 6 and 10. After the fix turns 5-10 were replayed: repairs went out early on turns 6 and 10, no errors.
+- **Also fixed:** later recruits that were refused did not trigger a second look when the attack before them was only queued. Seen working in the replay (turn 5).
+
+| World | Faction, model | First half: orders, mean hold | Second half: orders, mean hold | Cities |
+|---|---|---|---|---|
+| Vanilla | Visigoths, `gemini-helium-low` | 29 valid, 4 refused, 9.3 s | 30 valid, 0 refused, 4.6 s | 0 to 6 |
+| Vanilla | Western Rome, `gpt-6-luna` low | 64 valid, 8 refused, 14.4 s | 81 valid, 7 refused, 7.5 s | 68 to 64 |
+| MK 1212 | Nicaea, `gemini-helium-low` | 38 valid, 0 refused, 9.5 s | 38 valid, 0 refused, 4.9 s | 4, at most 7, then 5 |
+| MK 1212 | France, `gpt-6-luna` low | 36 valid, 3 refused, 12.9 s | 25 valid, 0 refused, 6.0 s | 4 to 4 |
+| Dawnless Days | Gondor, Ollama `qwen3.5:9b`, then Player2 | 7 valid, 9 refused, 24.1 s | 54 valid, 12 refused, 106.5 s | 19 to 18 |
+| Dawnless Days | Rohan, Ollama `qwen3.5:9b`, then Player2 | 16 valid, 12 refused, 22.6 s | 38 valid, 4 refused, 76.9 s | 14 to 14 |
+
+- **End Turns:** vanilla 5 of 5 (37-62 s) and 6 of 6 in the replay (37-43 s); MK 1212 11 of 11 (46-92 s); Dawnless Days with Ollama 6 of 6 (39-101 s), with Player2 5 of 5 (160-248 s). Protected files restored with matching checksums after every block.
+- **Player2** used 117 Joules (815 to 698) for 10 faction turns. Single calls took up to 128 s.
+- **Play quality (read by hand, not blind-scored):** Helium was the best: it took and held cities, avoided stronger armies and calmed unrest, but Nicaea fell to two Georgian armies. Luna low was cautious and spent too little; France parked two armies next to a 20-unit army at shown odds of 0.5-0.58 and lost both. Player2 gave full, sensible turns (built, recruited, raised armies) but was slow. `qwen3.5:9b` named the right dangers and then sent few or impossible orders: Gondor built nothing in 6 turns and went from 9,000 to 31,185 gold. No faction repeated the same failing order without end.
+- **Open, start of the game:** the first launch of Dawnless Days failed. The start snapshot was written, but the first `state_reader` request got no answer in 20 s. The next launch worked. That code is not changed by the pull request; cause unknown.
+- **Open, no movement at the turn start:** in 7 of 46 listed armies of `final_lotr` (none in vanilla and MK 1212). Older than this branch: 36 of 813 in the two Dawnless Days runs of 6 December. Cause unknown.
+- **Not tested:** Age of Justinian 555 (needs a start save), Haiku (Luna and Helium did not run out), `early` mode with Player2 or Ollama, the same turns on the old code. The unit tests were not run, so the new `CodexClosedSessionTests` has never been run.
+
+## 26 December 2026: recordings of the final check read once more, four fixes for mode `early` (`verify_vanilla`, `verify_mk1212`)
+
+- **How:** three read-only reviews, one per campaign (`final_vanilla`, `final_mk1212`, `final_lotr`). Age of Justinian was dropped by the user.
+- **Fixed, all new with `early`:**
+  - Our own early buildings were counted as spending of Attila's AI, so the next draft was shown too little gold (Nicaea turn 6: 3,925 shown, 11,807 real). `treasury_before` is now read before our first order, and `force_management.treasury` is projected as well.
+  - A new move or attack from a front agent deleted the drafted recruits of that army (Western Rome turn 6: 6 recruits). They now stay unless the agent orders other recruits or cancels the army.
+  - Front agents attacked neutral factions. Their rules now say that this is refused, and they see the strategist's `avoid`.
+  - The note to the ruler about skipped orders came from an older map and could name the wrong ones. It is now written from the orders that were really skipped.
+- **Live, `early`, turns 1-3 each, Luna low and Helium low:** vanilla 41.7, 29.4, 37.6 s; MK 1212 62.3, 44.7, 55.7 s. No errors, files restored. MK 1212: 3 to 5 early orders per faction on turn 1 and spending of Attila's AI logged as 0; the gold in all 6 drafts was equal to the gold at the hold. Vanilla turn 3: the agent changed the march of army 250 and its 3 drafted recruits were kept (then refused, the unit was not on offer). `avoid` was in all 4 agent prompts of that turn. The corrected note and a refused attack on a neutral did not come up. France's first army check found no matching snapshot and was made at the hold instead.
+- **Left as it is (`early`):** a draft does not wait for a strategy review that is still running (2-25 s late in three cases); a slot freed by a demolition is built on in a later turn.
+- **Older problems, open:**
+  - An attack or march that runs out of movement goes on in the next turn although the model wants something else and is not told. Rohan lost Theodred's army this way (`final_lotr` turn 7). Next-turn battles of this kind: 4 of about 219 recorded ones.
+  - All Rohan forces have no movement on turns 4 and 7, in the runs of 6 December too. Probably the Rohan script of the mod, not proven.
+  - `enter_settlement` into a city with an army inside merges the armies and is reported as `settlement_not_entered`.
+  - Odds can name an army that cannot reach the target this turn; `exposure_1t` leaves out enemy armies at sea; `outer_staging_retry` can give two armies the same tile; prices in MK 1212 are often shown too high; `raise_army` accepts units the city does not offer.
+  - A strategy review on Ollama blocks the turn calls of the same local model (all three slow calls of `final_lotr`).
+- **Unit tests:** not run. New: `test_drafted_recruits_survive_a_new_attack_but_not_new_recruits_or_a_cancel` (its cases were checked once by hand).
+
+## 26 December 2026: eight older problems fixed (`fix8_lotr`, `fix8_mk`, no-LLM probes)
+
+- **Unfinished orders:** an attack or march that stopped short is now shown to the model on the next turn, and `hold` really cancels it (a one-tile step). Control run: Rohan's army 28 attacked on turn 6, got no orders on turn 7 and was gone on turn 8. With the real `hold` code it was alive on turn 8. A `move_to` onto its own tile did not cancel the attack.
+- **No movement for all Rohan forces:** the reading is wrong. On such a turn army 28 marched from (416,356) to (394,346). When every force of a faction, at least two garrisons included, reads as spent, its armies now count as full and are marked `movement_estimated`. Seen in 8 of 769 recorded faction turns.
+- **MK 1212 building prices:** the DLL now reads the game's own price from the build list. The first version read the wrong field (offset 4 instead of 8) and gave nothing. After the correction 4 of 4 buildings cost exactly the price read (3375, 2250, 1500, 3375).
+- **Odds** prefer an army within about one turn and otherwise show the distance (`far=`). **`exposure_1t`** counts enemy armies at sea for port cities. **Staging retries** no longer give two armies one tile. **Entering an occupied city** is reported as `merged_into_city_army` or refused beforehand.
+- **Ollama:** turn calls now interrupt a strategy review of the same model. Shown with a stand-in server only (about 1 s per turn call while a review runs); not proven with a real model.
+- **Live:** `fix8_lotr` 3 End Turns, 24 valid and 11 refused orders, no errors. `fix8_mk` in mode `early`, Terra low, 57.7 and 69.5 s, 35 valid and 0 refused, no errors. Files restored.
+- **Unit tests:** all test files run in parallel, the bridge tests on Lua 5.1 (the version Attila uses): 61 of 61. One outdated test (it expected one session per turn, the default is three) was corrected and passes. Still failing: `test_falls_back_to_another_loopback_address`, because a real Ollama runs on this PC.
+
+## 26-27 December 2026: night test, part 1 (`cmd_*`, `probe_deals*`, `ab_*`, `ab2_*`)
+
+- **Every order type without a model** (scripted answers through the real pipeline): `cmd_mk`, `cmd_lotr`, `cmd_van2`, 14 End Turns, 320 valid orders, no errors, files restored. Not covered: siege orders. `cmd_van` sent no orders (mistake in the test script) and serves as a timing baseline: 32-34 s per End Turn.
+- **`military_access` and `make_tributary` had never worked** (0 of 7 and 0 of 9 proposals reached the other side). Both need extra deal terms that the DLL did not set: the length of the access (the game's own deals use -1 in both directions) and who becomes the tributary. Fixed in `state_writer.cpp`. `probe_deals5`: 125 of 200 proposals are now evaluated, the rest is not allowed by the game. `probe_deals6`: access accepted twice for gold and listed on both sides by `query_treaty`. No faction agreed to become a tributary. The opposite flag was tested on purpose and made us the vassal (`probe_deals4`), so the direction used is right by elimination, not seen in an accepted deal.
+- **Mode `early` dropped good attacks:** the draft expects MUSTER to be over at the next turn start. When Attila's AI had mustered the army again, the drafted march was refused. Nicaea lost an attack on a city with 4 weakened units this way (`ab_early_mk1212_helium` turn 3). The missing `set_stance` DEFAULT is now added when the draft is checked (`leave_muster_first`), no prompt change.
+
+## 27 December 2026: night test, part 2 (`cmd_siege*`, `edge_*`, `long_*`, `probe_mt`, `probe_muster*`)
+
+- **Attack on a city taken earlier in the same turn:** two armies were sent against Montpellier, the first took it and the second would have attacked its own faction's army. The bridge now refuses that order. Seen live in `cmd_siege2` turn 3. Attila fought both walled cities at once, so no lasting siege arose: siege equipment and `maintain_siege` orders could not be tested (see part 3).
+- **Armies in MUSTER cannot march to an attack while recruits are in training** (`probe_muster` to `probe_muster4`). Théodred had ordered three units and one had arrived. The game kept him in MUSTER, `set_stance` DEFAULT gave back only his movement, and `attack` answered "ok" without effect. Plain marches worked, a march right beside the enemy did not. One turn later the recruits had arrived and he was in DEFAULT. In 61 recorded resets the stance changed once. Attacks on an enemy at the gate do work (4 recorded victories). The prompt had promised a same-turn attack; that sentence is corrected, and so is the follow-up message.
+- **Minas Tirith (Dawnless Days) lets no field army in:** 11 of 11 entries failed, by both commands, from every side, with full movement and no siege (`probe_mt`). The model kept trying and planned as if the army were inside. A city that refused an army now shows `entry_refused` with the turns; the first successful entry clears it.
+- **Timeout errors** carried the whole command line with the system prompt (18 KB) into the log. They now name only the program. A temporary folder still in use no longer ends the Codex client with a traceback.
+- **Edge cases:** four LLM factions with a 3 s player turn (69.9 s per End Turn, no errors), model calls that all time out (turn goes back to the game, 2 of 2 End Turns completed), modes `economy`, `click`, `next`, and continuing a saved campaign in `early`: no turn errors.
+- **MK 1212, England as the player:** End Turn stays grey on turn 11 without a visible window. It also happens without any LLM code (`blk_native`), so it belongs to the campaign. Long MK 1212 runs are compared up to turn 10.
+- **Mode `early` often saw nobody to trade with:** a draft cannot ask the game who accepts trade, and every accepted deal, war or new city discarded the last list. The draft then read an empty `verified_trade_partners`. Over six pairs of runs `early` proposed 125 deals and the old version 200 (accepted: 24 and 50). Drafts now use the last list without present partners and enemies; what is not possible is still dropped at turn start. All `early` rounds up to and including `long_early_mk1212_helium` have this handicap.
+- **Orders carried out** over the same six pairs are otherwise similar (recruits 430 in `early`, 382 old). The count of "valid" orders is lower in `early` only because orders sent ahead are not in it.
+- **`mtfix`:** `entry_refused` seen in the prompt from the turn after the failure; the model stopped trying to enter Minas Tirith and fought in the open instead.
+
+## 27 December 2026: night test, part 3 (`long_*_vanilla_terra`, `long2_early_lotr_helium`, `probe_horde*`, `probe_siege_leo`)
+
+- **Factions that began as a horde could not recruit after taking their first city** (old version too). The game keeps "may open a horde camp" set for them, so our DLL gave the army a camp, which ended its MUSTER, and the game refused every unit; the recruit list was empty as well. In `long_early_vanilla_terra` the Visigoths sat on 12,000 gold and were wiped out. The DLL now uses the recruitment of the province when the faction owns land there and the camp only otherwise. Same saved turn before and after (`probe_horde4`, `probe_horde5`): all recruits refused, then all accepted in MUSTER, and the army had 3 units instead of 1 on the next turn. An army raised this turn still cannot recruit before the next one.
+- **Shortened turns hid what the ruler can build.** With one conversation over three turns, turns 2 and 3 left out `build_options` and `adjacent` of a city when they had not changed. Over all recorded runs of this branch the model built in 20-41 % of the cities with a visible list and in 4-5 % of those that only said "same as last turn"; small factions ordered 1.14 instead of 1.82 buildings a turn. These two and the repair list of an unchanged city are now always listed, `slots` and the rest are still left out. No instruction was added.
+- **Vanilla, Terra low, 20 turns, before these two fixes:** `early` 61.9 s, old 92.3 s, Attila's AI alone 44.4 s per End Turn. Western Rome 68 -> 54, 59 and 43 cities; Visigoths 0, 2 and 5.
+- **Dawnless Days, Helium low, 20 turns, `early` with the trade fix (`long2_early_lotr_helium`):** 32.9 s, Gondor 19 -> 20, Rohan 14 -> 14 cities, no errors.
+- **Sieges:** of 74 recorded city attacks from within 10 tiles, 72 started with movement left and 69 of those led to a battle at once, walled or not, so for LLM factions no lasting siege forms and the siege equipment orders have nothing to act on. Isengard never started a battle when attacked by Leofwine (`probe_siege_leo`), like Minas Tirith a matter of that map.
+- **Unit tests:** `test_rolling_session`, `test_plan_ahead`, `test_unfinished_orders` 24 of 24, `test_faction_ai` 175 of 175.
+- **Second round, Helium low:** Dawnless Days, 20 turns: `early` 32.9 s (Gondor 19 -> 20, Rohan 14 -> 14), old 42.5 s (16, 13). MK 1212, 10 turns: `early` 66.2 s (France 4 -> 5, Nicaea 4 -> 6), old 79.1 s (4, 7). The MK 1212 `early` run is the first with the lists always shown; none was hidden in its 20 drafts. Nicaea crossed the sea with two armies and took Constantinople on turn 10. No turn errors.
+
+## 27 December 2026: night test, part 4 (`long3_*`, `long4_*`, `quota_early_vanilla_terra`)
+
+First pairs with every fix of the night. Same saves, Legend prompt, 20 turns each. "Median" is per End Turn. "Old" is `a84fa15` with the same installed bridge.
+
+| Pair | `early` mean / median | Old mean / median | Cities at the end, `early` | Cities at the end, old |
+|---|---|---|---|---|
+| `long3` Dawnless Days, Helium low | 37.8 / 35.4 s | 48.9 / 43.8 s | Gondor 20, Rohan 13 | Gondor 20, Rohan 13 |
+| `long3` vanilla, Terra low, turns 1-14 only | 61.0 / 54.8 s | 79.2 / 82.3 s | West Rome 55, Visigoths 6 | West Rome 55, Visigoths 4 |
+| `long4` vanilla, Terra low | 77.3 / 56.1 s | 123.0 / 87.4 s | West Rome 59, Visigoths 6 | West Rome 60, Visigoths 8 |
+
+- **`long3_old_vanilla_terra` counts only until turn 14:** the Terra quota ran out and every call failed from turn 15 on.
+- **Codex stalls:** in `long4` single calls hung for 318 and 323 s (old) and a draft wait lasted 252 s (`early`); follow-ups of 60 and 65 s in `early`. They make the means unreliable, so compare medians. The cause is not known; one log names an error event of the Codex app-server.
+- **Building gap closed:** West Rome's accepted buildings `early` / old: 70 / 64 (`long3`, 14 turns) and 85 / 94 (`long4`, 20 turns). The Visigoths now recruit (23 and 24 units in `early`, none in `long_early_vanilla_terra`).
+- **Fixed: repairs on a slot where Attila already works.** Only `early` had these refusals (7 in `long3_early_vanilla_terra`, 10 in `long_early_vanilla_terra`, none in ten old runs), because a draft is written before Attila starts its own repairs. They are now dropped when the draft is settled. `long4_early_vanilla_terra`: none in 20 turns.
+- **Quota used up (`quota_early_vanilla_terra`):** both End Turns completed in 42 and 43 s, the LLM factions got no orders, and the log names the usage limit and its reset time. The old version showed "no rollout found for thread id" instead.
+- **Won city attacks without a capture** happen in both versions (old 5, `early` 6 over all comparison runs), when several enemy forces stand at the city and are beaten one after another.
+- **Time of the first MK 1212 pair over 10 turns:** `early` 68.2 s, old 80.2 s. (The blocked turn 11 is not counted.)
+- **Tests with the game closed:** `test_faction_ai` 175 of 175, and the full suite by file afterwards: 714 of 715. The one failure, `test_falls_back_to_another_loopback_address`, also fails in `a84fa15` here, because a real Ollama is running on this computer. `test_state_writer` needed a `lupa` for Python 3.12; the copy in `gpt_tools/runtime` is for 3.13.
+- **Quota at the end:** Terra 55 % of the 5-hour window; stopped there because another campaign would have passed the agreed 70 %. Sonnet was not needed.
+- **Tokens, `early` against old, per LLM turn over all eight long pairs:** new input 10-39 % more, output 8 % less to 12 % more, and 15-46 % more input when a cached token counts as a tenth (an assumption, not a measured price). The drafts themselves need fewer new tokens than the old plan (15,000-16,000 against 18,000-20,000); the front agents add 6,000-11,000. Strategic reviews are left out on both sides, because the old version does not log theirs.
+- **`PLAN_AHEAD` is now `"early"` by default** (the user's decision). All tests pass with it, apart from the Ollama one above.
+
+## 27 December 2026: when front agents are asked, and with which gold (`fr6_early_vanilla_helium`)
+
+- **Recorded calls:** 324 front agents in eight long `early` campaigns, 119 changed the orders. With an order that had become impossible 69 of 84 did; with only soft news (others moved, a city threatened) 41 of 205.
+- **Fewer calls (`change_filter.worth_a_call`):** a garrison, odds or strength of others that stand still and that no drafted order targets, and an own army that only recovered, no longer wake an agent or cause the late call to the drafting session. In the recorded runs about 30 calls had no other reason; 2 of them changed an order. An agent that is asked still sees everything. Skipped news is in the audit (`early_check.left_alone`).
+- **Gold per front (`front_checks.front_gold`):** it was the gold divided by armies, so 46 of 160 fronts with drafted recruits read too little although the realm could pay. Now the cost of the front's own drafted recruits plus a share of the rest. Offline, 12 such cases asked again with Helium low: 42 of 48 drafted recruits kept with the old figure, 45 with the new one. A small effect, one case.
+- **Live, vanilla, Helium low, 6 turns:** 44.6 s per End Turn, no errors, 12 of 12 army checks worked, 24 agents asked, 6 changed orders, **1 front left alone**. So the saving is small; no repeat with the old trigger was played. One 20-turn comparison was started and stopped after a turn (`fr_early_lotr_helium`, no result).
+- **Looked at and left as it is:** the agents' rules (11,300 characters) and news of threatened cities, which led to good corrections.
+- **Tests:** all pass except `test_overlay_setwindowpos_handles_64bit_hwnd_topmost_and_notopmost`: Windows refuses the topmost window on this desktop at the moment. It passed earlier the same day and neither the overlay nor the test changed.
+
+## 27 December 2026: the slow first packet, hung calls and conversation length (`fx7_`, `roll1_early_vanilla_terra`)
+
+Ideas came from two read-only subagents (tokens, speed) and were checked against the recordings.
+
+- **Slow first packet, cause found:** before every command Attila's Lua decodes the last `result.json`. After `watch_prep` / `watch_click_prep` it held the prepared briefing (20-88 KB). File size against the first packet's wait: r = 0.92 over 192 turns. `write.write_command` now removes `prepared` from that file first (`drop_prepared_from_last_result`); the full receipt stays in `results/<id>.json`, all other fields and the file time stay. Only Python changed. **Live: 2.1-2.7 s before, 0.03-0.05 s in all 16 held turns after.**
+- **Hung calls:** a draft gets three times the faction's usual time (at least 75 s), then a new session with the normal limit; a front agent gets the time of the draft, 25-60 s. A Codex timeout now names the last error event. Unit tests only: nothing hung in these runs.
+- **Old follow-up text in new drafts:** after a front follow-up the next draft began with that whole message, including "return only new orders" (11 of 40 drafts of `long4_early_vanilla_terra`). Now only the orders are carried over. 0 of 16 drafts had it.
+- **Conversation over three turns, Terra (recorded):** West Rome turn 1 / 2 / 3 needed 23,000 / 24,000 / 23,300 new and 2,700 / 26,700 / 50,700 cached tokens; Visigoths 11,300 / 9,400 / 9,300 new and 1,600 / 13,500 / 22,400 cached. Drafts were not faster (22 / 24 / 24 s and 13 / 13 / 14 s).
+- **Helium (recorded, 21 conversations without late calls):** 45,500 new and 65,900 cached for three turns, against 48,100 for three first drafts. Drafts of turns 2-3 took 6-7 s instead of 10 s. A tie in tokens, so it stays on. Claude was not measured and keeps 3 turns.
+- **Live, Terra, new conversation every turn, 6 turns:**
+
+| Turns 1-6, vanilla | long3 (3 turns) | long4 (3 turns) | roll1 (new each turn) |
+|---|---|---|---|
+| Mean End Turn | 57.4 s | 54.0 s | **33.1 s** |
+| Held per faction turn | 14.2 s | 13.0 s | 4.9 s |
+| New / cached input per faction turn | 24,000 / 38,500 | 23,100 / 31,300 | 18,700 / 16,800 |
+| Cities at turn 6, West Rome / Visigoths | 64 / 6 | 67 / 5 | 64 / 4 |
+
+- **How to read it:** without an LLM the same six turns took 32.6 and 36.1 s. Not all of the gain comes from these changes: about 9-10 s is the freeze (estimate), the rest is fewer follow-ups and Codex answering faster at that time of day (West Rome's draft 16 s instead of 25-34 s). One run of six turns does not prove equal play in the long run.
+- `ROLLING_SESSION_TURNS` no longer applies to Codex (`rolling_session.rolling_window_for`). No turn errors in either run; saves and mod list restored.
+
+## 27 December 2026: Claude's conversation length and code cleanup (`cl3_early_vanilla_sonnet`, `cl3_roll1_vanilla_sonnet`)
+
+- **Claude Sonnet low, vanilla, 3 turns, one conversation over three turns against a new one each turn.** Cost in input tokens, with cache writes counted 1.25 and cache reads 0.1. Turn 1 is left out: the second run found the first run's prompts in the cache.
+
+| Drafts of turns 2 and 3 | One conversation | New each turn |
+|---|---|---|
+| West Rome | 90,300 | 72,600 |
+| Visigoths | 31,900 | 28,800 |
+| Sum of draft times | 101 s | 97 s |
+
+  Claude now starts a new conversation every turn, like Codex. Mean End Turn 59.0 s and 53.3 s; three turns each, too few to compare play (West Rome 68 / 68 cities, Visigoths 4 / 5).
+- **The second run was played with the cleaned code:** no turn errors, saves and mod list restored.
+- **Bug fixed:** `run_turn.py` used `copy.deepcopy` without importing `copy` (in the uncommitted review fixes): a session that died in the middle of a turn would have raised a `NameError` instead of planning again.
+- **Removed:** plan-ahead modes `next`, `click`, `economy`, the shadow mode (`--shadow`), and the switches `PLAN_AHEAD_SHADOW`, `PLAN_AHEAD_SHORT_CHANGES`, `ECONOMY_GOLD_SHARE`, `EARLY_ARMY_CHECK`, `FRONT_AGENTS`, `FRONT_FOLLOWUPS`, `COMPACT_NOTABLE_FACTIONS`, `COMPACT_OUR_FACTION`, `TERRAIN_MAP_MODE` with the code behind their other value; tools `compare_drafts.py`, `replay_two_part.py`, `replay_helpers.py` and the `review` action of `replay_models.py`; functions and imports nothing used. `two_part_turn.py` is now `early_turn.py`.
+- **Kept on purpose:** the Tkinter window in `launcher/app.py` (fallback when the web window cannot start), `SETTLE_CHECKS` and `COMPACT_PROMPT_TEXT` (new, a way back if a mod causes trouble), `split_turn` and `building_shortlist` (offered in the app).
+
+## 27 December 2026: old planning options removed (`cut2_early_vanilla_terra`)
+
+- **Removed at the user's request, without a fallback:** the app options "Turn planning" (`building_shortlist`, `split_turn`) and "Pre-plan while others play", with `split_turn.py`, `TURN_PLANNING_MODES`, `SPECULATIVE_PREPLAN_ENABLED`, `--pre-plan`, the check whether an old draft still fits, and its re-plan prompt. Unknown settings in a saved profile are ignored. `speculative_plan_step1` is now `draft_turn`; `test_opt_in_turn_planning.py` is now `test_directed_movement.py`.
+- The prompts of the normal mode are unchanged (same checksum over 64 prompts). The guard `expected_held_turn` stays in the bridge's Lua; Python no longer uses it.
+- **Live, Terra low, 3 vanilla turns:** no errors, all 6 drafts used, saves restored. End Turns 45 / 47 / 43 s; `roll1_early_vanilla_terra` had 37 / 29 / 35 s on the same turns. Attila's own part was the same (about 24 s). The LLM turns took longer: more follow-up checks, slower calls, and a late call to the drafting session on 3 of 3 West Rome turns (1 of 3 there; 2 to 4 of 6 in other runs) for reasons the rules already had, such as too little gold for a drafted recruit. So 33 s is a good run, not the usual value.
+
+## 27 December 2026: last unused code removed (`final_early_vanilla_helium`)
+
+- One read-only review of the whole repository; every claim was checked before anything was removed: statistics of the shared conversation that nobody read, unused constants and parameters, the never offered `new_plan` answer, and `ai_agent/faction_ai/HOW_IT_WORKS.md` (described Scotland prompts that do not exist; `docs/agents/architecture.md` covers it). The report key `speculative` is now `draft_status`. `build_release.py` names nine newer modules; no release was built to test it.
+- **Live, Gemini Helium low, 2 vanilla turns:** no errors, all 4 drafts used, the shared conversation continued on turn 2, 42 of 42 game actions accepted, saves restored. End Turns 52 / 35 s.
+- **Left for later:** the diplomacy offer prompt is written twice in `planner.py` (65 equal lines), likewise part of the strategy prompt; the switches `AGY_JSON_SCHEMA`, `WAR_MODEL` / `WAR_THINKING` and `PEACEFUL_OBSERVER_FACTION` never leave their default.
+
+## 27 December 2026: the first faction did not draft during the player's turn (user's playtest of the release build)
+
+- **Setup:** Simple mode, vanilla, player `att_fact_iuti`, Franks, Saxons and Geats on Claude Sonnet low, `early` mode.
+- **Seen:** End Turns of 74.7 s (turn 1) and 63.2 s (turn 2). The Franks, who act first, were held 46.3 and 35.8 s, of which 21.3 and 19.6 s were spent waiting for their draft. Saxons and Geats were held 1.5-4.8 s.
+- **Cause in turn 2:** the turn-start snapshot was ready, but the app's check for destroyed rivals (`on_player_turn_fn`) replaced `state.json` before the watcher used it, so the draft only started at the End Turn click. `run_live_test.py` has no such check, so the test runs did not show it. In turn 1 drafts start at the click by design, because the play order is not known yet.
+- **Fix:** `watch_turns._poll_until_hold` uses the snapshot before it calls `on_player_turn_fn`. Checked with a simulated game (old code loses the draft, new code starts it). Not yet checked in a live game.
+- **Second playtest, same setup, new campaign on a build made after that fix:** first End Turn 65.1 s, Franks held 39.1 s, 22.6 s of it waiting for their draft. The fix does not cover the first round: the watcher had been connected for 54 s, but drafts of that round started at the click.
+- **Change:** when the watcher connects during the player's turn, it takes one snapshot at once and drafts all factions of that round (`draft_on_connect`). What the player does later in that turn is only seen by the army check. Simulated only, not yet live.
+- **Turn 2 of the same game: the first fix did not work.** Franks held 30.2 s, 24.4 s of it waiting for their draft (about 375 s of player time unused). The bridge files show why: Attila reported the player's turn at 14:03:57.30 and took the turn-start snapshot at 14:03:57.43, so the rival check still ran first. It now waits until the snapshot was used, 5 s at most (`TURN_START_SNAPSHOT_WAIT_S`). A simulated game with this order fails with the old code and the first fix and works now. Not yet live.
+- **Live check of both changes (`first_faction_fix`):** disposable vanilla T1 save, observer `att_fact_axum`, Franks, Saxons and Geats on `gpt-6.1-terra` low, 45 s in each player turn, `run_live_test.py` wrapped so that the app's real `_rivals_need_change` ran at every player turn. 4 of 4 End Turns, no errors. All 12 drafts started in the player's turn (first round: 4 s after the watcher armed its holds), no faction waited for its draft (0.0 s, before 20-24 s for the Franks). Franks held 5.5 / 0.8 / 0.9 / 3.0 s; End Turns 33.7 / 48.0 / 33.3 / 36.8 s. The rival check still ran once per turn. Protected files restored with matching checksums. Not tested: the rebuilt app itself, Claude Sonnet, other mods.

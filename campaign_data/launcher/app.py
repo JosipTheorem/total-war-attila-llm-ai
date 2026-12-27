@@ -8,7 +8,6 @@ import os
 from pathlib import Path
 import queue
 import subprocess
-import sys
 import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
@@ -67,15 +66,13 @@ def describe_event(record: dict[str, Any]) -> str:
         timing = record.get("held_seconds")
         model = [
             item["seconds"] for item in record.get("planning") or []
-            if isinstance(item.get("seconds"), (int, float)) and not item.get("speculative_hit")
+            if isinstance(item.get("seconds"), (int, float))
         ]
         details = [f"{record.get('valid_count', 0)} valid", f"{record.get('rejected_count', 0)} rejected"]
         if isinstance(timing, (int, float)):
             details.append(f"{timing:.1f}s held")
         if model:
             details.append(f"{sum(model):.1f}s total model calls")
-        if record.get("speculative_hit"):
-            details.append("speculative hit")
         spans = [
             span for span in record.get("timing") or []
             if isinstance(span.get("duration_ms"), (float, int)) and span.get("phase")
@@ -119,6 +116,9 @@ def describe_event(record: dict[str, Any]) -> str:
         message = "Freed GPU memory · unloaded " + ", ".join(str(m) for m in record.get("models") or [])
     elif event in ("pruned_dead_factions", "courts_eliminated"):
         message = "Eliminated faction(s) · " + ", ".join(str(k) for k in record.get("factions") or [])
+    elif event == "rivals_changed":
+        message = (f"AI rivals changed · destroyed: {', '.join(record.get('lost') or []) or 'none'}"
+                   f" · new: {', '.join(record.get('joined') or []) or 'none'}")
     elif event == "ai_unavailable":
         message = f"{record.get('agent')} unavailable · Attila plays {len(record.get('factions') or [])} faction(s) until {record.get('until')} · {record.get('reason')}"
     elif event == "turn_skipped":
@@ -196,6 +196,13 @@ INFO_MARK = " ⓘ"
 SETTING_HELP: dict[str, str] = {
     "game_root": "Your Total War: ATTILA folder (where Attila.exe is). The bridge is installed here.",
     "save_dir": "Folder with your Attila save games. Used to pick the save for 'Play (Launch Attila)'.",
+    "save_name": (
+        "Only chooses which save file to open when launching Attila from here. "
+        "Ignored if Attila is already open (Attach).\n"
+        "AI memories are tracked automatically per campaign using a hidden ID inside each save: "
+        "starting a new campaign creates fresh memory, switching saves swaps memories automatically, "
+        "and reloading an earlier turn rolls future memories back."
+    ),
     "campaign_folder": "Campaign the bridge scripts are installed into. MK1212 and vanilla Grand Campaign use main_attila.",
     "player": "Your (human) faction key. Leave blank and it is detected from the open campaign.",
     "quick_pick": "Pick a provider + model + thinking level in one step from the models your CLIs reported.",
@@ -220,7 +227,6 @@ SETTING_HELP: dict[str, str] = {
         "for big empires, plus room for the reply). 16K only fits small factions. 64K/128K need much more "
         "VRAM — Attila shares your GPU. If a prompt does not fit, the turn reports it instead of cutting it."
     ),
-    "emperor_preset": "Model for the periodic strategic review (a deeper big-picture plan). 'Off' disables it.",
     "imperial_mode": (
         "How a growing empire is handled.\n"
         "auto (recommended): one AI controls everything; from 12 regions it switches to hybrid.\n"
@@ -236,11 +242,6 @@ SETTING_HELP: dict[str, str] = {
     ),
     "auto_battle": "When the AI attacks you: Off = you decide in Attila, autoresolve = fight automatically, retreat = always retreat.",
     "auto_diplomacy": "When an AI faction sends you an offer popup: Off = you decide, accept or decline automatically.",
-    "turn_planning": (
-        "current (recommended): each faction plans its whole turn live when its turn starts.\n"
-        "building_shortlist: same, but the model only sees a short list of sensible buildings (fewer tokens).\n"
-        "split_turn: while one faction plays, the next one prepares a short draft; its own turn then finishes faster."
-    ),
     "strategic_plan_interval": "How often each faction makes a deeper big-picture plan (goals, wars, alliances).",
     "strategic_thinking": "Thinking level for that strategic plan. 'Match faction' uses the faction's own level.",
     "max_steps": "How many times the AI may look at the result of its orders and re-plan within one turn. More = smarter reactions, more tokens.",
@@ -254,10 +255,6 @@ SETTING_HELP: dict[str, str] = {
     "lock_native_diplomacy": "Stops Attila's built-in AI from sending treaties for LLM factions, so the LLM alone decides their diplomacy.",
     "include_faction_lore": "Adds the faction's in-game description and ruler traits to the prompt so the AI stays in character.",
     "directed_movement": "Lets the AI give armies multi-turn goals (march to a city, join another army, stage a siege).",
-    "parallel_fanout": (
-        "While earlier factions play, fully pre-plan the next faction's turn and re-plan when its turn starts. "
-        "Shorter waits, but the draft rarely matches the final state, so it mostly costs extra tokens."
-    ),
     "fast_policy_diplomacy": "Free routine offers (trade, non-aggression, military access) are answered instantly by rules, without calling the AI.",
     "strategic_plan_async": "Compute the strategic plan in the background while you play your turn, so it does not slow AI turns.",
     "borderless_attila": "Switch Attila to borderless window mode when a session starts, so the F9 overlay can appear on top.",
@@ -360,24 +357,24 @@ class WorkerClient:
             self.commands.put_nowait(None)
 
 
-# Built-in starter profiles: vanilla ATTILA, one LLM faction (Western Roman Empire), one per AI app.
+# Built-in starter profiles: vanilla ATTILA with automatic rivals, one per AI app.
 # name -> (label, hint, (agent, model, thinking)). Users can save their own profiles next to these.
 BUILTIN_PROFILES: dict[str, tuple[str, str, tuple[str, str | None, str | None]]] = {
     "vanilla-agy": ("Vanilla · agy (Gemini)",
-                    "Vanilla ATTILA · Western Roman Empire on agy / gemini-4-hydrogen-low (low thinking).",
-                    ("agy", "gemini-4-hydrogen-low", "low")),
+                    "Vanilla ATTILA · agy / gemini-helium-low (low thinking).",
+                    ("agy", "gemini-helium-low", "low")),
     "vanilla-codex": ("Vanilla · Codex",
-                      "Vanilla ATTILA · Western Roman Empire on codex / gpt-6.1-terra (medium thinking).",
-                      ("codex", "gpt-6.1-terra", "medium")),
+                      "Vanilla ATTILA · codex / gpt-6.1-terra (low thinking).",
+                      ("codex", "gpt-6.1-terra", "low")),
     "vanilla-claude": ("Vanilla · Claude",
-                       "Vanilla ATTILA · Western Roman Empire on claude / sonnet (medium thinking).",
-                       ("claude", "sonnet", "medium")),
+                       "Vanilla ATTILA · claude / sonnet (low thinking).",
+                       ("claude", "sonnet", "low")),
     "vanilla-ollama": ("Vanilla · Ollama (local)",
-                       "Vanilla ATTILA · Western Roman Empire on a free local model via Ollama (no thinking). "
+                       "Vanilla ATTILA · a free local model via Ollama (no thinking). "
                        "Pick one of your installed models in Settings if this one is missing.",
                        ("ollama", "qwen3.5:9b", "none")),
     "vanilla-player2": ("Vanilla · Player2 (free account)",
-                        "Vanilla ATTILA · Western Roman Empire on your free Player2 account "
+                        "Vanilla ATTILA · your free Player2 account "
                         "(the Player2 app must be running and signed in).",
                         ("player2", None, None)),
 }
@@ -403,8 +400,9 @@ def rebuild_ai_levels(catalog: dict[str, Any]) -> None:
 PERSONALITIES = {
     "archetype_legend_of_total_war.txt": "Legend of Total War",
     "archetype_trickster_schemer.txt": "Cunning Trickster",
-    "austria_alpine_survivor.txt": "Austria Alpine Survivor",
-    "lotr_erebor.txt": "Erebor",
+    "archetype_iron_bastion.txt": "Iron Bastion",
+    "archetype_grand_diplomat.txt": "Grand Diplomat",
+    "archetype_relentless_warlord.txt": "Relentless Warlord",
 }
 BRIDGE_CHECKS = {"TWASE and auto-load", "Reader and writer campaign scripts", "Writer DLL"}
 BG, PANEL, INSET, EDGE = "#181e25", "#222a33", "#191f27", "#36424e"
@@ -590,7 +588,6 @@ class Launcher:
         self.attila_running = False
         self.active_mod_info: dict[str, Any] = {"mod_family": "custom", "is_vanilla": False, "packs": [], "summary": "—"}
         self._env_poll_inflight = False
-        self.custom_emperor_label: str | None = None
         self.model_catalog: dict[str, Any] = model_catalog.load_cache(MODEL_CACHE_FILE)
         rebuild_ai_levels(self.model_catalog)
         self.model_status = tk.StringVar(value=self._model_status_text())
@@ -866,14 +863,14 @@ class Launcher:
         for name in (
             "game_root", "save_dir", "save_name", "campaign_folder", "player", "agent",
             "model", "thinking", "imperial_mode", "construction", "auto_battle", "auto_diplomacy", "prompt",
-            "emperor_preset", "turn_planning", "strategic_plan_interval", "strategic_thinking", "max_steps",
+            "strategic_plan_interval", "strategic_thinking", "max_steps",
             "overlay_hotkey", "ollama_num_ctx",
         ):
             self.vars[name] = tk.StringVar()
         for name in (
             "backup", "interactive", "allow_vanilla", "lock_native_diplomacy",
             "include_faction_lore", "directed_movement",
-            "parallel_fanout", "fast_policy_diplomacy",
+            "fast_policy_diplomacy",
             "strategic_plan_async",
             "debug_order_reasons", "debug_keep_bridge_results",
             "borderless_attila",
@@ -956,6 +953,12 @@ class Launcher:
         self.roster.bind("<Double-1>", lambda _: self._edit_faction())
         self.roster.bind("<Return>", lambda _: self._edit_faction())
         self.roster.bind("<<TreeviewSelect>>", lambda _: self._update_assign_prompt_label())
+
+        self.auto_rivals_var = tk.BooleanVar()
+        self.auto_rivals_box = ttk.Checkbutton(
+            roster_add, variable=self.auto_rivals_var, command=self._on_auto_rivals_toggle,
+        )
+        self.auto_rivals_box.grid(row=1, column=0, columnspan=5, sticky="w", pady=(6, 0))
 
         # Row 1: Search & add / Discover / Auto-pick factions
         roster_add.columnconfigure(1, weight=1)
@@ -1404,9 +1407,9 @@ class Launcher:
         profile_id = self.profile_name.get().strip()
         if not profile_id:
             return
-        watched = list(self.raw.get("watched") or [])
+        watched = profiles.memory_factions(self.raw, profile_id, self.active_courts)
         if not watched:
-            self.status.set("Add at least one watched faction first.")
+            self.status.set("No AI memory yet: no AI factions are chosen.")
             return
         dialog, frame = self._dialog(f"AI Memory · {self.profile_display.get()}", 700)
         ttk.Label(frame, text=f"Saved AI Memory · {self.profile_display.get()}", style="Heading.TLabel").pack(anchor="w")
@@ -1418,7 +1421,9 @@ class Launcher:
 
         pick_row = ttk.Frame(frame)
         pick_row.pack(fill="x", pady=(0, 6))
-        sel_key = self._selected_faction() or watched[0]
+        sel_key = self._selected_faction()
+        if sel_key not in watched:
+            sel_key = watched[0]
         label_map: dict[str, str] = {}
         key_to_label: dict[str, str] = {}
 
@@ -1612,27 +1617,16 @@ class Launcher:
         personality = tk.StringVar(value=self._prompt_label(options, self.vars["prompt"].get()))
         prompts = self._field(defaults, 5, 0, "Personality", personality, tuple(options), info=SETTING_HELP["prompt"])
         prompts.bind("<<ComboboxSelected>>", lambda _: self.vars["prompt"].set(options[personality.get()]))
-        emp_choices = ["Profile default", "Off", *AI_LEVELS]
-        if self.custom_emperor_label and self.custom_emperor_label not in emp_choices:
-            emp_choices.append(self.custom_emperor_label)
         self._field(defaults, 4, 0, "Ollama context", self.vars["ollama_num_ctx"],
                     tuple(profiles.OLLAMA_CONTEXT_CHOICES), info=SETTING_HELP["ollama_num_ctx"])
-        emperor_combo = self._field(defaults, 6, 0, "Strategy model", self.vars["emperor_preset"], tuple(emp_choices),
-                                    info=SETTING_HELP["emperor_preset"])
-
-        def emperor_values(*_: Any) -> None:
-            extra = [self.custom_emperor_label] if self.custom_emperor_label and self.custom_emperor_label not in AI_LEVELS else []
-            emperor_combo.configure(values=("Profile default", "Off", *AI_LEVELS, *extra))
-
-        self._model_picker_refreshers.append(emperor_values)
         model_bar = ttk.Frame(defaults)
-        model_bar.grid(row=7, columnspan=2, sticky="ew", pady=(4, 0))
+        model_bar.grid(row=6, columnspan=2, sticky="ew", pady=(4, 0))
         ttk.Button(model_bar, text="Refresh models", command=self._refresh_models).pack(side="left")
         ttk.Button(model_bar, text="Why missing?",
                    command=lambda: messagebox.showinfo("Model discovery", self._model_errors() or "Every CLI answered.",
                                                        parent=self.advanced)).pack(side="left", padx=(6, 0))
         ttk.Label(defaults, textvariable=self.model_status, style="Muted.TLabel", wraplength=330).grid(
-            row=8, columnspan=2, sticky="w", pady=(2, 0),
+            row=7, columnspan=2, sticky="w", pady=(2, 0),
         )
 
         rule_fields = (
@@ -1640,7 +1634,6 @@ class Launcher:
             ("construction", "Construction", config.CONSTRUCTION_MODES),
             ("auto_battle", "Battles vs you", ("Off", "autoresolve", "retreat")),
             ("auto_diplomacy", "Offers to you", ("Off", "accept", "decline")),
-            ("turn_planning", "Turn planning", config.TURN_PLANNING_MODES),
             ("strategic_plan_interval", "Strategic plan", ("Off", "Every 3 turns", "Every 5 turns", "Every 7 turns")),
             ("strategic_thinking", "Strategy thinking", ("Match faction", "low", "medium", "high")),
             ("max_steps", "Re-plans per turn", ("1", "2", "3", "4", "5")),
@@ -1658,7 +1651,6 @@ class Launcher:
             ("allow_vanilla", "Allow launch with no mods"), ("lock_native_diplomacy", "LLM decides diplomacy"),
             ("include_faction_lore", "Faction lore & ruler in prompt"),
             ("directed_movement", "Multi-turn army goals"),
-            ("parallel_fanout", "Pre-plan while others play"),
             ("fast_policy_diplomacy", "Auto-answer simple offers"),
             ("strategic_plan_async", "Plan strategy during my turn"),
             ("borderless_attila", "Borderless Attila (for overlay)"),
@@ -1846,28 +1838,9 @@ class Launcher:
             self.profile_display.set(self.profile_labels.get(self.profile_name.get(), self.profile_name.get()))
             self._set_status(str(exc), tone="error")
 
-    def _emperor_preset_label(self, raw: dict[str, Any]) -> str:
-        self.custom_emperor_label = None
-        if "emperor_ai" not in raw:
-            return "Profile default"
-        val = raw["emperor_ai"]
-        if val is None:
-            return "Off"
-        if isinstance(val, dict):
-            triple = (val.get("agent"), val.get("model"), val.get("thinking"))
-            for label, values in AI_LEVELS.items():
-                if values == triple:
-                    return label
-            try:
-                ai = config.AISettings(val.get("agent") or config.AGENT, val.get("model"), val.get("thinking"))
-                self.custom_emperor_label = f"Custom ({format_ai_assignment(ai)})"
-                return self.custom_emperor_label
-            except Exception:  # noqa: BLE001
-                return "Profile default"
-        return "Profile default"
-
     def _fill_profile(self, raw: dict[str, Any]) -> None:
         self.raw = {**profiles.builtin_profile(raw.get("preset", "custom")), **raw}
+        self._show_auto_rivals()
         name = self.raw["name"]
         self.profile_name.set(name)
         self.profile_display.set(self.profile_labels.get(name, name))
@@ -1876,8 +1849,6 @@ class Launcher:
         for key, var in self.vars.items():
             if key in ("agent", "model", "thinking"):
                 var.set(ai.get(key) or (CLI_DEFAULT if key == "thinking" else ""))
-            elif key == "emperor_preset":
-                var.set(self._emperor_preset_label(raw))
             elif key == "strategic_plan_interval":
                 iv = self.raw.get(key, config.STRATEGIC_PLAN_INTERVAL)
                 var.set("Off" if not iv else f"Every {int(iv)} turns")
@@ -1908,7 +1879,6 @@ class Launcher:
         ai = {key: values.pop(key) for key in ("agent", "model", "thinking")}
         ai["model"] = None if ai["model"].strip() in ("", CLI_DEFAULT) else ai["model"].strip()
         ai["thinking"] = None if ai["thinking"] == CLI_DEFAULT else ai["thinking"]
-        emp_choice = values.pop("emperor_preset", "Profile default")
         for key in ("player", "save_name", "prompt"):
             values[key] = values[key].strip() or None
         for key in ("auto_battle", "auto_diplomacy"):
@@ -1928,14 +1898,6 @@ class Launcher:
             ctx_raw, int(ctx_raw) if ctx_raw.isdigit() else config.OLLAMA_NUM_CTX
         )
         out = {**self.raw, **values, "name": self.profile_name.get().strip(), "ai": ai}
-        if emp_choice == "Profile default":
-            out.pop("emperor_ai", None)
-        elif emp_choice == "Off":
-            out["emperor_ai"] = None
-        elif emp_choice in AI_LEVELS:
-            out["emperor_ai"] = dict(zip(("agent", "model", "thinking"), AI_LEVELS[emp_choice]))
-        elif self.custom_emperor_label and emp_choice == self.custom_emperor_label and "emperor_ai" in self.raw:
-            out["emperor_ai"] = self.raw["emperor_ai"]
         return out
 
     def _mark_profile_dirty(self) -> None:
@@ -2063,6 +2025,20 @@ class Launcher:
         self.vars["allow_vanilla"].set(True)
         self._mark_profile_dirty()
         self._request_check(force=True)
+
+    def _show_auto_rivals(self) -> None:
+        count = self.raw.get("auto_rivals") or 0
+        self.auto_rivals_var.set(bool(count))
+        self.auto_rivals_box.configure(text=(
+            f"Play the {count or profiles.AUTO_RIVALS} biggest factions near me instead of this list "
+            "(the next biggest replaces a destroyed one)"
+        ))
+
+    def _on_auto_rivals_toggle(self) -> None:
+        self.raw["auto_rivals"] = profiles.AUTO_RIVALS if self.auto_rivals_var.get() else 0
+        self._show_auto_rivals()
+        self._mark_profile_dirty()
+        self._request_check()
 
     def _on_lore_toggle(self) -> None:
         self._mark_profile_dirty()

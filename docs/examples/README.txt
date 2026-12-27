@@ -4,6 +4,11 @@ REAL EXAMPLES: WHAT THE AI SEES AND WHAT IT ANSWERS
 These are real model inputs and outputs from actual Total War: ATTILA
 campaigns (MK 1212 AD), recorded by the launcher's logs during play.
 
+SNAPSHOT IN TIME: These examples were recorded in late Nov / early Dec 2026.
+Current builds use compact prompt formatting, early background drafting with
+parallel front agents, 3-turn rolling sessions, and skip deal-only follow-up
+calls, so live prompts and step counts differ from these historical recordings.
+
 TURNS (campaign of 2 Dec 2026, three AI factions, each on a different AI app):
 
   01_england_codex_turn2_three_steps   England  · codex  (gpt-6.1-terra, medium)  · 3 steps
