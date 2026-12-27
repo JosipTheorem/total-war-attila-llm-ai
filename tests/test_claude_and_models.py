@@ -265,19 +265,19 @@ class NewestMediumModelTests(unittest.TestCase):
         return model_catalog.newest_medium({"providers": {agent: {"models": rows}}}, agent)
 
     def test_newest_version_of_the_medium_family_wins(self) -> None:
-        self.assertEqual(self._pick("codex", "gpt-6.2-sol", "gpt-5.6-terra", "gpt-6.1-terra", "gpt-6-luna"), ("gpt-6.1-terra", "medium"))
-        self.assertEqual(self._pick("codex", "gpt-9.9-terra", "gpt-10-terra"), ("gpt-10-terra", "medium"))
-        self.assertEqual(self._pick("claude", "opus", "haiku", "sonnet"), ("sonnet", "medium"))
+        self.assertEqual(self._pick("codex", "gpt-6.2-sol", "gpt-5.6-terra", "gpt-6.1-terra", "gpt-6-luna"), ("gpt-6.1-terra", "low"))
+        self.assertEqual(self._pick("codex", "gpt-9.9-terra", "gpt-10-terra"), ("gpt-10-terra", "low"))
+        self.assertEqual(self._pick("claude", "opus", "haiku", "sonnet"), ("sonnet", "low"))
         self.assertEqual(
             self._pick("agy", "gemini-pro-orchestrator-neon", "gemini-4-carbon-medium", "gemini-4-neon-high",
-                       "gemini-4-neon-medium", "gemini-4-hydrogen-medium", "claude-sonnet-5-5-medium"),
-            ("gemini-4-neon-medium", "medium"),
+                       "gemini-4-neon-low", "gemini-helium-medium", "gemini-helium-low", "gemini-4-hydrogen-low", "claude-sonnet-5-5-medium"),
+            ("gemini-helium-low", "low"),
         )
 
     def test_accounts_and_families_without_a_known_medium_model(self) -> None:
-        self.assertEqual(self._pick("agy", "gemini-4-hydrogen-low", "gemini-4-hydrogen-medium"), ("gemini-4-hydrogen-medium", "medium"))
-        self.assertEqual(self._pick("codex", "gpt-7-new", "gpt-7-other", default="gpt-7-other"), ("gpt-7-other", "medium"))
-        self.assertEqual(self._pick("codex"), (None, "medium"))
+        self.assertEqual(self._pick("agy", "gemini-4-hydrogen-low", "gemini-4-hydrogen-medium"), ("gemini-4-hydrogen-low", "low"))
+        self.assertEqual(self._pick("codex", "gpt-7-new", "gpt-7-other", default="gpt-7-other"), ("gpt-7-other", "low"))
+        self.assertEqual(self._pick("codex"), (None, "low"))
 
     def test_ollama_uses_the_middle_installed_model_without_thinking(self) -> None:
         self.assertEqual(self._pick("ollama", "big:70b", "tiny:500m", "mid:9b"), ("mid:9b", "none"))

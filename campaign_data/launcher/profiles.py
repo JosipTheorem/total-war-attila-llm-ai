@@ -34,11 +34,11 @@ OPTION1_FACTIONS: tuple[str, ...] = (
 )
 
 OPTION1_AI: dict[str, config.AISettings] = {
-    "mk_fact_venice": config.AISettings("codex", "gpt-6-luna", "medium"),
-    "mk_fact_milan": config.AISettings("agy", "gemini-4-hydrogen-low", "low"),
-    "mk_fact_austria": config.AISettings("agy", "gemini-4-hydrogen-low", "low"),
-    "mk_fact_bulgaria": config.AISettings("agy", "gemini-4-hydrogen-low", "low"),
-    "mk_fact_nicaea": config.AISettings("agy", "gemini-4-hydrogen-low", "low"),
+    "mk_fact_venice": config.AISettings("agy", "gemini-helium-low", "low"),
+    "mk_fact_milan": config.AISettings("agy", "gemini-helium-low", "low"),
+    "mk_fact_austria": config.AISettings("agy", "gemini-helium-low", "low"),
+    "mk_fact_bulgaria": config.AISettings("agy", "gemini-helium-low", "low"),
+    "mk_fact_nicaea": config.AISettings("agy", "gemini-helium-low", "low"),
 }
 
 DATA_DIR = app_paths.launcher_data_dir()
@@ -59,10 +59,12 @@ MAX_SAVE_BACKUPS = 5
 RANDOM_PROMPT_POOL = (
     "archetype_legend_of_total_war.txt",
     "archetype_trickster_schemer.txt",
+    "archetype_iron_bastion.txt",
+    "archetype_grand_diplomat.txt",
+    "archetype_relentless_warlord.txt",
 )
 PROTECTED_PROMPTS = frozenset({
-    "archetype_legend_of_total_war.txt",
-    "archetype_trickster_schemer.txt",
+    *RANDOM_PROMPT_POOL,
     config.PROMPT_NAME,
     config.UNIVERSAL_PROMPT_NAME,
     *config.FACTION_PROMPTS.values(),
@@ -150,7 +152,6 @@ class Profile:
     auto_battle: str | None
     auto_diplomacy: str | None
     lock_native_diplomacy: bool
-    emperor_ai: config.AISettings | None
     include_faction_lore: bool = True
     directed_movement: bool = config.DIRECTED_MOVEMENT_ENABLED
     fast_policy_diplomacy: bool = True
@@ -233,10 +234,10 @@ def builtin_profile(preset: str = "mk1212") -> dict[str, Any]:
         "allow_vanilla": False,
         "player": None,
         "watched": list(OPTION1_FACTIONS) if mk else [config.FACTION_KEY],
-        "auto_rivals": 0 if mk else AUTO_RIVALS,
+        "auto_rivals": 0,
         "ai": asdict(config.AISettings(config.AGENT, config.MODEL, config.THINKING)),
         "factions": {key: asdict(ai) for key, ai in (OPTION1_AI if mk else config.FACTION_AI).items()},
-        "imperial_mode": "auto" if mk else config.IMPERIAL_MODE,
+        "imperial_mode": config.IMPERIAL_MODE,
         "construction": config.CONSTRUCTION_MODE,
         "interactive": True,
         "auto_battle": None,
@@ -308,13 +309,6 @@ def resolve_profile(raw: dict[str, Any]) -> Profile:
         or any(char in save for char in '/\\:*?"<>|') or Path(save).name != save
     ):
         raise ValueError("Choose a .save filename in the Attila saves folder.")
-    emperor_raw = values.get("emperor_ai", "__default__")
-    if emperor_raw == "__default__":
-        emperor_ai = config.AISettings("codex", "gpt-6-luna", "medium") if preset == "mk1212" else None
-    elif emperor_raw is None:
-        emperor_ai = None
-    else:
-        emperor_ai = _ai(_object(emperor_raw, "Strategic review AI"), inherited)
     strat_interval_raw = values.get("strategic_plan_interval", config.STRATEGIC_PLAN_INTERVAL)
     if type(strat_interval_raw) is not int or not 0 <= strat_interval_raw <= 20:
         raise ValueError("Strategic review interval must be an integer between 0 (Off) and 20.")
@@ -335,7 +329,6 @@ def resolve_profile(raw: dict[str, Any]) -> Profile:
         _choice(values["auto_battle"], "automatic battle", (None, "autoresolve", "retreat")),
         _choice(values["auto_diplomacy"], "automatic diplomacy", (None, "accept", "decline")),
         _bool(values["lock_native_diplomacy"], "Native diplomacy lock"),
-        emperor_ai,
         _bool(values.get("include_faction_lore", True), "Include faction lore"),
         _bool(values["directed_movement"], "City and army movement goals"),
         _bool(values.get("fast_policy_diplomacy", config.FAST_POLICY_DIPLOMACY_ENABLED), "Fast policy diplomacy"),
@@ -565,6 +558,9 @@ RIVAL_STYLES: dict[str, tuple[str, ...]] = {
     "mixed": RANDOM_PROMPT_POOL,
     "conqueror": ("archetype_legend_of_total_war.txt",),
     "schemer": ("archetype_trickster_schemer.txt",),
+    "bastion": ("archetype_iron_bastion.txt",),
+    "diplomat": ("archetype_grand_diplomat.txt",),
+    "warlord": ("archetype_relentless_warlord.txt",),
 }
 
 

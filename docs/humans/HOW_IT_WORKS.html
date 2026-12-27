@@ -211,7 +211,7 @@ const EDGES = [
   ["e_cmds", "validator", "command", "legal orders", "h"],
   ["e_receipts", "result", "validator", "what happened", "h"],
   ["e_remember", "validator", "memory", "memory update", "remember"],
-  ["e_strat", "strategy", "providers", "deep-thinking call", "v"],
+  ["e_strat", "strategy", "providers", "big-picture call", "v"],
   ["e_stratmem", "strategy", "memory", "plan stored", "v"],
   ["e_dipask", "diplomacy", "providers", "decide / reply", "v"],
   ["e_dipfiles", "dipfiles", "diplomacy", "requests & replies", "h"],
@@ -298,16 +298,16 @@ const DETAILS = {
   },
   strategy: {
     lane: "brain", title: "Strategic plan", files: ["ai_agent/faction_ai/planner.py (strategic review)"],
-    what: "Every few turns the faction stops to think about the big picture — goals, which wars to fight, whom to befriend — with a deeper-thinking model.",
+    what: "Every few turns the faction stops to think about the big picture — goals, which wars to fight, whom to befriend.",
     hood: ["Runs every 3 turns by default (or after big shocks), usually in the background while you play your turn.",
-           "Uses its own model and thinking level (Strategy model / Strategy thinking in Settings).",
+           "Uses the faction's own model, with its own thinking level (Strategy thinking in Settings).",
            "The resulting plan is stored in memory and steers the quick turn-by-turn decisions."],
     analogy: "A quarterly strategy meeting versus the daily stand-up.",
   },
   providers: {
     lane: "brain", title: "AI model", files: ["ai_agent/agy_agent", "ai_agent/codex_agent", "ai_agent/claude_agent", "ai_agent/ollama_agent", "ai_agent/player2_agent"],
     what: "Where the thinking happens. Each faction can use a different AI app and model. Click a chip to see how that app is used.",
-    hood: ["Cloud CLIs (agy, codex, claude) and single-faction Ollama keep a rolling session warm for up to 3 consecutive turns (diff briefings reuse prompt cache); Player2 and multi-faction Ollama start fresh each turn.",
+    hood: ["agy and single-faction Ollama keep a rolling session warm for up to 3 consecutive turns (diff briefings reuse prompt cache); codex, claude, Player2 and multi-faction Ollama start fresh each turn.",
            "The app's coding tools are switched off — the model only reads and answers.",
            "Model output is treated as data (JSON orders), never as code to run."],
     analogy: "The commander's mind — you choose which mind each faction gets.",
@@ -475,7 +475,7 @@ const FLOWS = [
   { title: "Strategic plan", blurb: "The big picture every few turns.",
     steps: [
       { nodes: ["briefing", "memory", "strategy"], edges: ["e_stratmem"], text: "Every 3 turns (or after a shock) the faction steps back to plan its goals." },
-      { nodes: ["strategy", "providers"], edges: ["e_strat"], text: "A deeper-thinking call — usually in the background while you play your own turn." },
+      { nodes: ["strategy", "providers"], edges: ["e_strat"], text: "A separate big-picture call — usually in the background while you play your own turn." },
       { nodes: ["strategy", "memory", "planner"], edges: ["e_stratmem", "e_mem2plan"], text: "The plan is stored in memory and guides every normal turn until the next review." },
     ] },
 ];
@@ -580,11 +580,12 @@ function render() {
     if (n.chips) {
       const sub = el("text", { class: "sub", x: n.x + 120, y: n.y + 26 }, g);
       sub.textContent = "click an app to look inside";
+      const side = 14, gap = 8, chipW = (n.w - 2 * side - gap * (n.chips.length - 1)) / n.chips.length;
       n.chips.forEach((chip, i) => {
         const cg = el("g", { class: "chip", id: "chip_" + chip, tabindex: "0", role: "button", "aria-label": chip }, g);
-        const cx = n.x + 42 + i * 98;
-        el("rect", { x: cx, y: n.y + 40, width: 88, height: 30, rx: 8 }, cg);
-        const ct = el("text", { x: cx + 44, y: n.y + 60, "text-anchor": "middle" }, cg);
+        const cx = n.x + side + i * (chipW + gap);
+        el("rect", { x: cx, y: n.y + 40, width: chipW, height: 30, rx: 8 }, cg);
+        const ct = el("text", { x: cx + chipW / 2, y: n.y + 60, "text-anchor": "middle" }, cg);
         ct.textContent = chip;
         cg.addEventListener("click", ev => { ev.stopPropagation(); showDetails("chip_" + chip); });
         cg.addEventListener("keydown", ev => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); ev.stopPropagation(); showDetails("chip_" + chip); } });

@@ -14,18 +14,18 @@ from pathlib import Path
 # or "player2" (free Player2 desktop app)
 AGENT: str = "agy"
 
-# Model name passed to the CLI (e.g. "gemini-4-hydrogen-low", "gpt-5.4-mini", or None for CLI default)
-MODEL: str | None = "gemini-4-hydrogen-low"
+# Model name passed to the CLI (e.g. "gemini-helium-low", "gpt-5.4-mini", or None for CLI default)
+MODEL: str | None = "gemini-helium-low"
 
 # Thinking / reasoning effort ("low", "medium", "high", or None for CLI default)
 THINKING: str | None = "low"
 # Optional thinking/model upgrade when at war (None keeps fast THINKING/MODEL defaults).
 WAR_THINKING: str | None = None
 WAR_MODEL: str | None = None
-# Periodic higher-thinking grand strategy review cadence (Feature #34).
+# Periodic grand strategy review cadence (Feature #34).
 STRATEGIC_PLAN_INTERVAL: int = 3
 STRATEGIC_PLAN_SHOCK_COOLDOWN: int = 2
-STRATEGIC_THINKING: str | None = "high"
+STRATEGIC_THINKING: str | None = "low"
 # None auto-aligns agy -low/-medium/-high suffix from active MODEL to STRATEGIC_THINKING.
 # You can also pin an explicit model here (e.g. "gemini-4-argon-high" or "gemini-3.8-flash-high").
 STRATEGIC_MODEL: str | None = None
@@ -47,10 +47,7 @@ UNIVERSAL_PROMPT_NAME: str = "archetype_legend_of_total_war.txt"
 INCLUDE_FACTION_LORE: bool = True
 
 # Additional factions are opt-in. Use --also-watch mk_fact_wales with the watcher.
-FACTION_PROMPTS: dict[str, str] = {
-    "mk_fact_austria": "austria_alpine_survivor.txt",
-    "rom_fact_erebor": "lotr_erebor.txt",
-}
+FACTION_PROMPTS: dict[str, str] = {}
 
 
 # Every supported provider: three official CLIs, a local Ollama server and the Player2 app.

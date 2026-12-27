@@ -40,11 +40,10 @@ class ProfileTests(unittest.TestCase):
         resolved = profiles.resolve_profile(raw)
         venice, milan, *_ = resolved.factions
         self.assertEqual(tuple(faction.key for faction in resolved.factions), profiles.OPTION1_FACTIONS)
-        self.assertEqual(venice.ai, config.AISettings("codex", None, "medium"))
+        self.assertEqual(venice.ai, config.AISettings("agy", None, "low"))
         self.assertEqual(milan.ai, config.AISettings("agy", "global-model", "high"))
         self.assertEqual(venice.prompt, config.default_prompt_path(venice.key))
         self.assertEqual(config.FACTION_AI, original)
-        self.assertEqual(resolved.emperor_ai, config.AISettings("codex", "gpt-6-luna", "medium"))
 
     def test_round_trip_saves_backup_and_fresh_roster_validation(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
@@ -745,17 +744,7 @@ class LauncherPresentationTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 profiles.delete_profile("mk1212", base=root)
 
-    def test_emperor_ai_override_and_model_label_formatting(self) -> None:
-        raw_off = {**profiles.builtin_profile("mk1212"), "emperor_ai": None}
-        self.assertIsNone(profiles.resolve_profile(raw_off).emperor_ai)
-        raw_fast = {
-            **profiles.builtin_profile("custom"),
-            "emperor_ai": {"agent": "agy", "model": "gemini-3.8-flash-low", "thinking": "low"},
-        }
-        self.assertEqual(
-            profiles.resolve_profile(raw_fast).emperor_ai,
-            config.AISettings("agy", "gemini-3.8-flash-low", "low"),
-        )
+    def test_model_label_formatting(self) -> None:
         self.assertEqual(
             app.format_ai_assignment(config.AISettings("agy", "gemini-3.8-flash-low", "low")),
             "gemini-3.8-flash-low (agy · low)",
@@ -845,11 +834,6 @@ class LauncherPresentationTests(unittest.TestCase):
                 ui.prompt_filter_var.set("")
                 ui._revert_current_prompt()
                 self.assertFalse(ui._prompt_is_dirty())
-
-                # Custom emperor_ai dict not in AI_LEVELS is preserved across load -> _profile()
-                custom_emp = {"agent": "codex", "model": "gpt-5.4-custom", "thinking": "high"}
-                ui._fill_profile({**profiles.builtin_profile("custom"), "emperor_ai": custom_emp})
-                self.assertEqual(ui._profile().get("emperor_ai"), custom_emp)
 
                 # Allow Vanilla quick button shows on custom preset, NOT on mk1212 preset
                 ui.active_mod_info = {"is_vanilla": True, "mod_family": "vanilla", "packs": [], "summary": "Vanilla"}
@@ -1275,7 +1259,7 @@ class LauncherPresentationTests(unittest.TestCase):
             path = profiles.profile_path("old", Path(tmp))
             path.write_text(json.dumps({k: v for k, v in raw.items() if k != "auto_rivals"}), encoding="utf-8")
             self.assertEqual(profiles.load_profile("old", Path(tmp))["auto_rivals"], 0)
-        self.assertEqual(profiles.builtin_profile("custom")["auto_rivals"], 3)
+        self.assertEqual(profiles.builtin_profile("custom")["auto_rivals"], 0)
 
     def test_worker_chooses_rivals_from_the_loaded_campaign(self) -> None:
         emitted: list[dict] = []
@@ -1395,9 +1379,9 @@ class PackagingAndPathsTests(unittest.TestCase):
         self.assertEqual(list(app.BUILTIN_PROFILES), ["vanilla-agy", "vanilla-codex", "vanilla-claude", "vanilla-ollama", "vanilla-player2"])
         self.assertEqual(app.DEFAULT_PROFILE, "vanilla-agy")
         expected = {
-            "vanilla-agy": ("agy", "gemini-4-hydrogen-low", "low"),
-            "vanilla-codex": ("codex", "gpt-6.1-terra", "medium"),
-            "vanilla-claude": ("claude", "sonnet", "medium"),
+            "vanilla-agy": ("agy", "gemini-helium-low", "low"),
+            "vanilla-codex": ("codex", "gpt-6.1-terra", "low"),
+            "vanilla-claude": ("claude", "sonnet", "low"),
             "vanilla-ollama": ("ollama", "qwen3.5:9b", "none"),
             "vanilla-player2": ("player2", None, None),
         }

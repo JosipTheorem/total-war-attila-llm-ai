@@ -574,54 +574,6 @@ class HighPriorityChaosTests(unittest.TestCase):
                 f"parse_used_mods failed on relative working dir / UTF-16 used_mods.txt: {parsed}",
             )
 
-    def test_preflight_in_auto_mode_does_not_require_emperor_codex_cli(self) -> None:
-        with tempfile.TemporaryDirectory() as td:
-            root = Path(td)
-            game = root / "Attila"
-            (game / "data").mkdir(parents=True)
-            (game / "Attila.exe").write_bytes(b"MZ")
-            (game / "steam_appid.txt").write_text("325610", encoding="utf-8")
-            (game / "used_mods.txt").write_text("", encoding="utf-8")
-            prof = profiles.Profile(
-                name="test",
-                preset="vanilla",
-                game_root=game,
-                save_dir=root,
-                save_name=None,
-                campaign_folder="main_attila",
-                backup=True,
-                allow_vanilla=True,
-                player="att_fact_axum",
-                factions=(
-                    profiles.Faction(
-                        key="att_fact_western_roman_empire",
-                        prompt=ROOT / "ai_agent" / "faction_ai" / "prompts" / "austria_alpine_survivor.txt",
-                        ai=cfg.AISettings(agent="claude", model="claude-sonnet", thinking="low"),
-                    ),
-                ),
-                imperial_mode="auto",
-                interactive=True,
-                auto_battle=None,
-                auto_diplomacy=None,
-                lock_native_diplomacy=True,
-                emperor_ai=cfg.AISettings(agent="codex", model="gpt-6-luna", thinking="low"),
-            )
-            with (
-                mock.patch.object(launcher_worker, "find_claude", return_value="claude.exe"),
-                mock.patch.object(launcher_worker, "find_codex", side_effect=RuntimeError("codex not found")),
-                mock.patch.object(sw_install, "inspect_environment", return_value={"engine_sha256_ok": True, "engine_dll": game / "empire.retail.dll", "twase_present": True, "twase_auto_load_mods": True}),
-                mock.patch.object(sw_install, "discover_active_mod_campaigns", return_value=[]),
-                mock.patch.object(sw_install, "inspect_campaign_bridge", return_value={"ok": True, "detail": "ok"}),
-                mock.patch.object(sw_install, "parse_pe_exports", return_value={"is_x86": True, "exports": ["luaopen_state_writer"]}),
-            ):
-                _env, checks = launcher_worker.preflight(prof, starting=False)
-            codex_checks = [c for c in checks if c["label"] == "codex CLI"]
-            self.assertEqual(
-                codex_checks,
-                [],
-                f"Preflight checked codex CLI for emperor_ai in imperial_mode='auto' even though auto never runs Council: {codex_checks}",
-            )
-
     def test_player_chat_reply_falls_back_on_turn_json_without_leaking_secret(self) -> None:
         class BadTurnSession:
             is_alive = True

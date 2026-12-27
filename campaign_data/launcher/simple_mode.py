@@ -30,9 +30,12 @@ AI_NAMES = {
     "player2": ("Player2", "Player2 app"),
 }
 STYLE_NAMES = {
-    "mixed": ("Mixed", "A bit of both"),
-    "conqueror": ("Conquerors", "Attack and expand"),
-    "schemer": ("Schemers", "Cunning and patient"),
+    "mixed": ("Mixed", "Variety of styles"),
+    "conqueror": ("Conquerors", "Relentless domination"),
+    "schemer": ("Tricksters", "Cunning and treacherous"),
+    "bastion": ("Bastions", "Wealthy and fortified"),
+    "diplomat": ("Diplomats", "Alliances and vassals"),
+    "warlord": ("Warlords", "Audacious and battle-hungry"),
 }
 # Checks a player can fix, in plain words. Anything else shows the check's own name and detail.
 CHECK_HELP = {

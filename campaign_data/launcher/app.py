@@ -196,6 +196,13 @@ INFO_MARK = " ⓘ"
 SETTING_HELP: dict[str, str] = {
     "game_root": "Your Total War: ATTILA folder (where Attila.exe is). The bridge is installed here.",
     "save_dir": "Folder with your Attila save games. Used to pick the save for 'Play (Launch Attila)'.",
+    "save_name": (
+        "Only chooses which save file to open when launching Attila from here. "
+        "Ignored if Attila is already open (Attach).\n"
+        "AI memories are tracked automatically per campaign using a hidden ID inside each save: "
+        "starting a new campaign creates fresh memory, switching saves swaps memories automatically, "
+        "and reloading an earlier turn rolls future memories back."
+    ),
     "campaign_folder": "Campaign the bridge scripts are installed into. MK1212 and vanilla Grand Campaign use main_attila.",
     "player": "Your (human) faction key. Leave blank and it is detected from the open campaign.",
     "quick_pick": "Pick a provider + model + thinking level in one step from the models your CLIs reported.",
@@ -220,7 +227,6 @@ SETTING_HELP: dict[str, str] = {
         "for big empires, plus room for the reply). 16K only fits small factions. 64K/128K need much more "
         "VRAM — Attila shares your GPU. If a prompt does not fit, the turn reports it instead of cutting it."
     ),
-    "emperor_preset": "Model for the periodic strategic review (a deeper big-picture plan). 'Off' disables it.",
     "imperial_mode": (
         "How a growing empire is handled.\n"
         "auto (recommended): one AI controls everything; from 12 regions it switches to hybrid.\n"
@@ -355,14 +361,14 @@ class WorkerClient:
 # name -> (label, hint, (agent, model, thinking)). Users can save their own profiles next to these.
 BUILTIN_PROFILES: dict[str, tuple[str, str, tuple[str, str | None, str | None]]] = {
     "vanilla-agy": ("Vanilla · agy (Gemini)",
-                    "Vanilla ATTILA · agy / gemini-4-hydrogen-low (low thinking).",
-                    ("agy", "gemini-4-hydrogen-low", "low")),
+                    "Vanilla ATTILA · agy / gemini-helium-low (low thinking).",
+                    ("agy", "gemini-helium-low", "low")),
     "vanilla-codex": ("Vanilla · Codex",
-                      "Vanilla ATTILA · codex / gpt-6.1-terra (medium thinking).",
-                      ("codex", "gpt-6.1-terra", "medium")),
+                      "Vanilla ATTILA · codex / gpt-6.1-terra (low thinking).",
+                      ("codex", "gpt-6.1-terra", "low")),
     "vanilla-claude": ("Vanilla · Claude",
-                       "Vanilla ATTILA · claude / sonnet (medium thinking).",
-                       ("claude", "sonnet", "medium")),
+                       "Vanilla ATTILA · claude / sonnet (low thinking).",
+                       ("claude", "sonnet", "low")),
     "vanilla-ollama": ("Vanilla · Ollama (local)",
                        "Vanilla ATTILA · a free local model via Ollama (no thinking). "
                        "Pick one of your installed models in Settings if this one is missing.",
@@ -394,8 +400,9 @@ def rebuild_ai_levels(catalog: dict[str, Any]) -> None:
 PERSONALITIES = {
     "archetype_legend_of_total_war.txt": "Legend of Total War",
     "archetype_trickster_schemer.txt": "Cunning Trickster",
-    "austria_alpine_survivor.txt": "Austria Alpine Survivor",
-    "lotr_erebor.txt": "Erebor",
+    "archetype_iron_bastion.txt": "Iron Bastion",
+    "archetype_grand_diplomat.txt": "Grand Diplomat",
+    "archetype_relentless_warlord.txt": "Relentless Warlord",
 }
 BRIDGE_CHECKS = {"TWASE and auto-load", "Reader and writer campaign scripts", "Writer DLL"}
 BG, PANEL, INSET, EDGE = "#181e25", "#222a33", "#191f27", "#36424e"
@@ -581,7 +588,6 @@ class Launcher:
         self.attila_running = False
         self.active_mod_info: dict[str, Any] = {"mod_family": "custom", "is_vanilla": False, "packs": [], "summary": "—"}
         self._env_poll_inflight = False
-        self.custom_emperor_label: str | None = None
         self.model_catalog: dict[str, Any] = model_catalog.load_cache(MODEL_CACHE_FILE)
         rebuild_ai_levels(self.model_catalog)
         self.model_status = tk.StringVar(value=self._model_status_text())
@@ -857,7 +863,7 @@ class Launcher:
         for name in (
             "game_root", "save_dir", "save_name", "campaign_folder", "player", "agent",
             "model", "thinking", "imperial_mode", "construction", "auto_battle", "auto_diplomacy", "prompt",
-            "emperor_preset", "strategic_plan_interval", "strategic_thinking", "max_steps",
+            "strategic_plan_interval", "strategic_thinking", "max_steps",
             "overlay_hotkey", "ollama_num_ctx",
         ):
             self.vars[name] = tk.StringVar()
@@ -1611,27 +1617,16 @@ class Launcher:
         personality = tk.StringVar(value=self._prompt_label(options, self.vars["prompt"].get()))
         prompts = self._field(defaults, 5, 0, "Personality", personality, tuple(options), info=SETTING_HELP["prompt"])
         prompts.bind("<<ComboboxSelected>>", lambda _: self.vars["prompt"].set(options[personality.get()]))
-        emp_choices = ["Profile default", "Off", *AI_LEVELS]
-        if self.custom_emperor_label and self.custom_emperor_label not in emp_choices:
-            emp_choices.append(self.custom_emperor_label)
         self._field(defaults, 4, 0, "Ollama context", self.vars["ollama_num_ctx"],
                     tuple(profiles.OLLAMA_CONTEXT_CHOICES), info=SETTING_HELP["ollama_num_ctx"])
-        emperor_combo = self._field(defaults, 6, 0, "Strategy model", self.vars["emperor_preset"], tuple(emp_choices),
-                                    info=SETTING_HELP["emperor_preset"])
-
-        def emperor_values(*_: Any) -> None:
-            extra = [self.custom_emperor_label] if self.custom_emperor_label and self.custom_emperor_label not in AI_LEVELS else []
-            emperor_combo.configure(values=("Profile default", "Off", *AI_LEVELS, *extra))
-
-        self._model_picker_refreshers.append(emperor_values)
         model_bar = ttk.Frame(defaults)
-        model_bar.grid(row=7, columnspan=2, sticky="ew", pady=(4, 0))
+        model_bar.grid(row=6, columnspan=2, sticky="ew", pady=(4, 0))
         ttk.Button(model_bar, text="Refresh models", command=self._refresh_models).pack(side="left")
         ttk.Button(model_bar, text="Why missing?",
                    command=lambda: messagebox.showinfo("Model discovery", self._model_errors() or "Every CLI answered.",
                                                        parent=self.advanced)).pack(side="left", padx=(6, 0))
         ttk.Label(defaults, textvariable=self.model_status, style="Muted.TLabel", wraplength=330).grid(
-            row=8, columnspan=2, sticky="w", pady=(2, 0),
+            row=7, columnspan=2, sticky="w", pady=(2, 0),
         )
 
         rule_fields = (
@@ -1843,26 +1838,6 @@ class Launcher:
             self.profile_display.set(self.profile_labels.get(self.profile_name.get(), self.profile_name.get()))
             self._set_status(str(exc), tone="error")
 
-    def _emperor_preset_label(self, raw: dict[str, Any]) -> str:
-        self.custom_emperor_label = None
-        if "emperor_ai" not in raw:
-            return "Profile default"
-        val = raw["emperor_ai"]
-        if val is None:
-            return "Off"
-        if isinstance(val, dict):
-            triple = (val.get("agent"), val.get("model"), val.get("thinking"))
-            for label, values in AI_LEVELS.items():
-                if values == triple:
-                    return label
-            try:
-                ai = config.AISettings(val.get("agent") or config.AGENT, val.get("model"), val.get("thinking"))
-                self.custom_emperor_label = f"Custom ({format_ai_assignment(ai)})"
-                return self.custom_emperor_label
-            except Exception:  # noqa: BLE001
-                return "Profile default"
-        return "Profile default"
-
     def _fill_profile(self, raw: dict[str, Any]) -> None:
         self.raw = {**profiles.builtin_profile(raw.get("preset", "custom")), **raw}
         self._show_auto_rivals()
@@ -1874,8 +1849,6 @@ class Launcher:
         for key, var in self.vars.items():
             if key in ("agent", "model", "thinking"):
                 var.set(ai.get(key) or (CLI_DEFAULT if key == "thinking" else ""))
-            elif key == "emperor_preset":
-                var.set(self._emperor_preset_label(raw))
             elif key == "strategic_plan_interval":
                 iv = self.raw.get(key, config.STRATEGIC_PLAN_INTERVAL)
                 var.set("Off" if not iv else f"Every {int(iv)} turns")
@@ -1906,7 +1879,6 @@ class Launcher:
         ai = {key: values.pop(key) for key in ("agent", "model", "thinking")}
         ai["model"] = None if ai["model"].strip() in ("", CLI_DEFAULT) else ai["model"].strip()
         ai["thinking"] = None if ai["thinking"] == CLI_DEFAULT else ai["thinking"]
-        emp_choice = values.pop("emperor_preset", "Profile default")
         for key in ("player", "save_name", "prompt"):
             values[key] = values[key].strip() or None
         for key in ("auto_battle", "auto_diplomacy"):
@@ -1926,14 +1898,6 @@ class Launcher:
             ctx_raw, int(ctx_raw) if ctx_raw.isdigit() else config.OLLAMA_NUM_CTX
         )
         out = {**self.raw, **values, "name": self.profile_name.get().strip(), "ai": ai}
-        if emp_choice == "Profile default":
-            out.pop("emperor_ai", None)
-        elif emp_choice == "Off":
-            out["emperor_ai"] = None
-        elif emp_choice in AI_LEVELS:
-            out["emperor_ai"] = dict(zip(("agent", "model", "thinking"), AI_LEVELS[emp_choice]))
-        elif self.custom_emperor_label and emp_choice == self.custom_emperor_label and "emperor_ai" in self.raw:
-            out["emperor_ai"] = self.raw["emperor_ai"]
         return out
 
     def _mark_profile_dirty(self) -> None:

@@ -465,7 +465,7 @@ class WebLauncherControllerTests(unittest.TestCase):
         ctrl = self._simple("codex", "claude")
         self.assertEqual(ctrl.vars["agent"], "codex")
         self.assertTrue(ctrl.set_simple_options({"ai": "claude", "count": 5, "style": "schemer"})["ok"])
-        self.assertEqual((ctrl.vars["agent"], ctrl.vars["model"], ctrl.vars["thinking"]), ("claude", "sonnet", "medium"))
+        self.assertEqual((ctrl.vars["agent"], ctrl.vars["model"], ctrl.vars["thinking"]), ("claude", "sonnet", "low"))
         # Choices are saved at once and survive a restart, and closing never asks about unsaved changes.
         self.assertEqual(ctrl.close_guard()["action"], "close")
         again = self._simple("codex", "claude")
@@ -505,13 +505,13 @@ class WebLauncherControllerTests(unittest.TestCase):
         roster = profiles.automatic_roster({}, self._CAMPAIGN, {"count": 2, "style": "conqueror", "remembered": remembered})
         self.assertEqual(roster["watched"], ["att_fact_franci", "att_fact_huns"])
 
-    def test_automatic_rivals_are_the_default_and_never_change_the_own_list(self) -> None:
+    def test_automatic_rivals_are_opt_in_in_advanced_and_never_change_the_own_list(self) -> None:
         ctrl = self.ctrl
         own = list(ctrl.raw["watched"])
-        self.assertEqual(ctrl.get_state()["auto_rivals"], profiles.AUTO_RIVALS)
-        self.assertEqual(ctrl.get_state()["courts"], [])  # they are not known before the campaign is read
+        self.assertEqual(ctrl.get_state()["auto_rivals"], 0)
         self.assertFalse(ctrl.set_auto_rivals(True)["ok"])
         self.assertEqual(ctrl.set_auto_rivals(2)["state"]["auto_rivals"], 2)
+        self.assertEqual(ctrl.get_state()["courts"], [])  # they are not known before the campaign is read
         ctrl.phase = "starting"
         ctrl.handle_event({"event": "rivals_chosen", "factions": ["att_fact_franci"], "campaign": "c", "player": "p"})
         ctrl.handle_event({"event": "session", "phase": "watching", "faction_keys": ["att_fact_franci"]})

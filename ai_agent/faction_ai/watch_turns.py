@@ -1629,6 +1629,7 @@ def _probe(
 
 
 PANEL_LESS_BATTLE_INTERACTIVE_WAIT_S = 9.0
+TURN_START_SNAPSHOT_WAIT_S = 5.0
 
 
 def _is_panel_less_pending_battle(snap: dict[str, Any] | None) -> bool:
@@ -2348,7 +2349,7 @@ def watch_turns(
         return True
 
     # Player's turn as last seen by the poll below, and when it was first seen over.
-    player_turn: dict[str, Any] = {"turn": None, "last_seen": None, "over_at": None}
+    player_turn: dict[str, Any] = {"turn": None, "since": None, "last_seen": None, "over_at": None}
 
     def _note_player_turn_over() -> None:
         if player_turn["last_seen"] is not None and player_turn["over_at"] is None:
@@ -2362,6 +2363,8 @@ def watch_turns(
             # Counted from the last poll that still saw the player's turn, so up to margin_s too long.
             emit_audit("end_turn_finished", turn=player_turn["turn"], seconds=round(now - last_seen, 1),
                        margin_s=round(over_at - last_seen + poll_step, 1))
+        if turn != player_turn["turn"]:
+            player_turn["since"] = now
         player_turn.update(turn=turn, last_seen=now, over_at=None)
 
     def _poll_until_hold() -> None:
@@ -2435,7 +2438,17 @@ def watch_turns(
             raise InterruptedError(f"lua_vm_reset_turn_{vm_reset_turn}")
         if snap_mid.get("is_player_turn") is True:
             _note_player_turn(mid_turn_num, idle_step)
-            if on_player_turn_fn is not None and isinstance(mid_turn_num, int) and on_player_turn_fn(mid_turn_num):
+            # on_player_turn_fn asks Attila for a new state.json, which replaces the turn-start snapshot for the drafts.
+            # Attila reports the player's turn about 0.1 s before it takes that snapshot: use it first. The limit is
+            # for turns without one (just connected, save loaded).
+            _draft_after_click()
+            snapshot_due = (
+                "FactionTurnStart" in click_prep and time.monotonic() - player_turn["since"] < TURN_START_SNAPSHOT_WAIT_S
+            )
+            if (
+                on_player_turn_fn is not None and not snapshot_due
+                and isinstance(mid_turn_num, int) and on_player_turn_fn(mid_turn_num)
+            ):
                 raise _WatchInterrupted("roster_changed")
         elif snap_mid.get("is_player_turn") is False:
             _note_player_turn_over()
@@ -2499,7 +2512,9 @@ def watch_turns(
     check_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="watch_check") if start_briefing is not None else None
     # Snapshots for drafts, by the event of the player's turn that takes them -> id of the queued command. "early" takes
     # one when the turn starts (faction that plays first) and one at its end (later factions that need the time).
+    # The first round has no turn start to wait for: "immediate" takes one as soon as the watcher connects.
     click_prep: dict[str, str] = {}
+    draft_on_connect = snap_init.get("is_player_turn") is True
     draft_timing = DraftTiming()
     hold_order: list[str] = []  # LLM factions in the order they were last held
     late_offers: dict[str, list[dict[str, Any]]] = {}  # came with a turn that only took army orders; for the next draft
@@ -2660,10 +2675,13 @@ def watch_turns(
 
     def _arm_click_prep() -> None:
         """Ask Lua to describe every LLM faction when the player's turn starts and when it ends. Reads only."""
+        nonlocal draft_on_connect
         turns = [t for t in min_turns.values() if isinstance(t, int)]
         if not turns or not player_faction_key:
             return
-        for phase in ("FactionTurnStart", "FactionTurnEnd"):
+        phases = ("FactionTurnStart", "FactionTurnEnd", *(("immediate",) if draft_on_connect else ()))
+        draft_on_connect = False
+        for phase in phases:
             if phase in click_prep:
                 continue
             command = sw_write.build_command(
@@ -2712,9 +2730,12 @@ def watch_turns(
                     raise ValueError("no matching campaign snapshot")
             order = [k for k in hold_order if min_turns.get(k) == turn and k not in ai_paused]
             if not order:
-                # First round before play order is known: draft at End Turn click so even Round 1 is fast.
-                targets = [k for k in profiles if min_turns.get(k) == turn and k not in ai_paused] if phase == "FactionTurnEnd" else []
-            elif phase == "FactionTurnStart":
+                # The play order is not known in the first round: draft everyone as soon as the watcher connects
+                # (or at the End Turn click, if that comes first).
+                targets = [
+                    k for k in profiles if min_turns.get(k) == turn and k not in ai_paused
+                ] if phase in ("immediate", "FactionTurnEnd") else []
+            elif phase in ("immediate", "FactionTurnStart"):
                 targets = [k for i, k in enumerate(order) if draft_timing.start_for(k, order[:i]) == PLAYER_START]
             else:
                 # End Turn click: launch factions scheduled for CLICK (plus any PLAYER_START ones not started yet).

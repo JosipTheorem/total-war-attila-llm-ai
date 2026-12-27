@@ -30,9 +30,9 @@ The native helper runs in ATTILA and checks the engine version before enabling h
 
 ### Turns feel slow — how do I make them faster?
 - Watch **1–5 key neighbors** instead of dozens of factions.
-- Use a fast model with **`low`** thinking (`gemini-4-hydrogen-low`, `gemini-helium-low`, or `gpt-6.1-terra`) for turn execution.
+- Use a fast model with **`low`** thinking (`gemini-helium-low` or `gpt-6.1-terra`) for turn execution.
 - Keep **Auto-answer simple offers** and **Plan strategy during my turn** **ON** in Settings.
-- **Early planning (`PLAN_AHEAD = "early"`) is now on by default:** AI factions draft their turns in the background while you play and while earlier factions move, cutting End Turn wait times by roughly 15–37% (at the cost of ~10–39% more new input tokens).
+- **Take about 30 seconds or more for your own turn.** AI factions plan in the background while you play, so the first one is usually ready when you click End Turn. This uses ~10–39% more new input tokens than planning at their own turn.
 
 ### What happens when my AI plan reaches its usage limit?
 Attila's own AI plays those factions until the limit resets. The launcher shows until when, and the LLM then takes over again by itself. In the one turn where the limit is reached, the faction may stand still.

@@ -91,7 +91,7 @@ Before `start_live1` WRE waited about 22 s per turn for its own draft. Now 4.2 a
 | `ROLLING_SESSION_TURNS` | `3` | keep a faction's main planning session warm across 3 consecutive turns (Antigravity and one-faction Ollama only) |
 | `COMPACT_PROMPT_TEXT` | `True` | compact prompt records (~10 % fewer input tokens) |
 | `SETTLE_CHECKS` | `True` | poll character state instead of fixed post-order pauses |
-| `STRATEGIC_THINKING` | `"high"` | the test runs used `low`; scored like medium on 4 prompts |
+| `STRATEGIC_THINKING` | `"low"` | as in the test runs; scored like medium on 4 prompts |
 
 ## Not proven
 - Holding back later orders when a city was not entered: unit test only, it did not come up in the game.

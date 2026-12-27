@@ -1183,7 +1183,6 @@
       state.prompt_options.map((p) => ({ value: p.filename, label: p.label })),
       st.prompt || ""
     );
-    setSelectOptions($("set-emperor_preset"), state.emperor_choices, st.emperor_preset || "Profile default");
 
     $("settings-model-status").textContent = state.model_status || "";
     $("btn-refresh-models").disabled = Boolean(state.models_refreshing);
@@ -1838,7 +1837,7 @@
     });
 
     for (const k of [
-      "thinking", "ollama_num_ctx", "prompt", "emperor_preset",
+      "thinking", "ollama_num_ctx", "prompt",
       "auto_battle", "auto_diplomacy", "construction",
       "strategic_plan_interval", "strategic_thinking", "max_steps", "overlay_hotkey",
     ]) {

@@ -99,8 +99,11 @@ TWASE_HASHES = {
     "TWASE_LICENSE.txt": "ad0c6d5a4dbce70065297ed050f4d7cc00ccf57a91a0a598774616ab09f7566a",
 }
 RELEASE_PROMPTS = (
-    "archetype_legend_of_total_war.txt", "archetype_trickster_schemer.txt",
-    "austria_alpine_survivor.txt", "lotr_erebor.txt",
+    "archetype_legend_of_total_war.txt",
+    "archetype_trickster_schemer.txt",
+    "archetype_iron_bastion.txt",
+    "archetype_grand_diplomat.txt",
+    "archetype_relentless_warlord.txt",
 )
 
 

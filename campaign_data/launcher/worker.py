@@ -208,8 +208,6 @@ def preflight(profile: profiles.Profile, *, starting: bool) -> tuple[dict[str, A
     if starting and env.get("steam_running") is False:
         add("Steam client", False, "Start Steam before clicking 'Play (Launch Attila)'.")
     agents = [faction.ai.agent for faction in profile.factions]
-    if profile.emperor_ai is not None and profile.imperial_mode == "council":
-        agents.append(profile.emperor_ai.agent)
     for agent in dict.fromkeys(agents):
         if agent == "ollama":
             continue
@@ -226,9 +224,6 @@ def preflight(profile: profiles.Profile, *, starting: bool) -> tuple[dict[str, A
         else:
             add(f"{agent} CLI", True, str(program))
     ollama_ais = [faction.ai for faction in profile.factions if faction.ai.agent == "ollama"]
-    if (profile.emperor_ai is not None and profile.emperor_ai.agent == "ollama"
-            and profile.imperial_mode == "council"):
-        ollama_ais.append(profile.emperor_ai)
     if ollama_ais:
         _check_ollama(add, ollama_ais)
     return env, checks
@@ -942,7 +937,7 @@ class SessionWorker:
                 memory_file=memory / f"{main.key}.json",
                 additional_factions={faction.key: (faction.prompt, memory / f"{faction.key}.json") for faction in others},
                 ai_settings_by_faction={faction.key: faction.ai for faction in profile.factions},
-                emperor_ai_override=profile.emperor_ai, imperial_mode=profile.imperial_mode, chat_dir=chat,
+                imperial_mode=profile.imperial_mode, chat_dir=chat,
                 lock_native_diplomacy=profile.lock_native_diplomacy, interactive=profile.interactive,
                 auto_battle=profile.auto_battle, auto_diplomacy=profile.auto_diplomacy,
                 stop_event=self.stop, pause_event=self.pause, is_running_fn=self.process.running,
@@ -970,8 +965,6 @@ class SessionWorker:
         need nothing here because their sessions are processes that close with the watcher.
         """
         ais = [faction.ai for faction in profile.factions]
-        if profile.emperor_ai is not None:
-            ais.append(profile.emperor_ai)
         if any(ai.agent == "player2" for ai in ais):
             stop_player2_heartbeat()  # Player2 counts /health pings as play time: stop when play stops
         models = [ai.model for ai in ais if ai.agent == "ollama" and ai.model]

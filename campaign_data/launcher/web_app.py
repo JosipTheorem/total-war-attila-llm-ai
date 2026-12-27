@@ -61,7 +61,6 @@ STRING_SETTING_KEYS: tuple[str, ...] = (
     "auto_battle",
     "auto_diplomacy",
     "prompt",
-    "emperor_preset",
     "strategic_plan_interval",
     "strategic_thinking",
     "max_steps",
@@ -263,7 +262,6 @@ class WebLauncherController(simple_mode.SimpleModeMixin):
         self.saves: list[str] = []
         self.current_save_dir = ""
 
-        self.custom_emperor_label: str | None = None
         self.model_catalog: dict[str, Any] = model_catalog.load_cache(_model_cache_file())
         tk_app.rebuild_ai_levels(self.model_catalog)
         self.model_status = self._model_status_text()
@@ -445,32 +443,11 @@ class WebLauncherController(simple_mode.SimpleModeMixin):
             labels[name] = f"{label} ({name})" if label in labels.values() else label
         self.profile_labels = labels
 
-    def _emperor_preset_label(self, raw: dict[str, Any]) -> str:
-        self.custom_emperor_label = None
-        if "emperor_ai" not in raw:
-            return "Profile default"
-        val = raw["emperor_ai"]
-        if val is None:
-            return "Off"
-        if isinstance(val, dict):
-            triple = (val.get("agent"), val.get("model"), val.get("thinking"))
-            for label, values in tk_app.AI_LEVELS.items():
-                if values == triple:
-                    return label
-            try:
-                ai = config.AISettings(val.get("agent") or config.AGENT, val.get("model"), val.get("thinking"))
-                self.custom_emperor_label = f"Custom ({tk_app.format_ai_assignment(ai)})"
-                return self.custom_emperor_label
-            except Exception:  # noqa: BLE001
-                return "Profile default"
-        return "Profile default"
-
     def _profile_unlocked(self) -> dict[str, Any]:
         values = dict(self.vars)
         ai = {key: values.pop(key) for key in ("agent", "model", "thinking")}
         ai["model"] = None if str(ai["model"]).strip() in ("", CLI_DEFAULT) else str(ai["model"]).strip()
         ai["thinking"] = None if ai["thinking"] == CLI_DEFAULT else (str(ai["thinking"]).strip() or None)
-        emp_choice = values.pop("emperor_preset", "Profile default")
         for key in ("player", "save_name", "prompt"):
             values[key] = str(values[key]).strip() or None
         if self._simple() and self.attila_running:
@@ -492,14 +469,6 @@ class WebLauncherController(simple_mode.SimpleModeMixin):
             ctx_raw, int(ctx_raw) if ctx_raw.isdigit() else config.OLLAMA_NUM_CTX
         )
         out = {**self.raw, **values, "name": self.profile_name.strip(), "ai": ai}
-        if emp_choice == "Profile default":
-            out.pop("emperor_ai", None)
-        elif emp_choice == "Off":
-            out["emperor_ai"] = None
-        elif emp_choice in tk_app.AI_LEVELS:
-            out["emperor_ai"] = dict(zip(("agent", "model", "thinking"), tk_app.AI_LEVELS[emp_choice]))
-        elif self.custom_emperor_label and emp_choice == self.custom_emperor_label and "emperor_ai" in self.raw:
-            out["emperor_ai"] = self.raw["emperor_ai"]
         return out
 
     def _check_signature_unlocked(self) -> str:
@@ -531,8 +500,6 @@ class WebLauncherController(simple_mode.SimpleModeMixin):
         for key in STRING_SETTING_KEYS:
             if key in ("agent", "model", "thinking"):
                 self.vars[key] = ai.get(key) or (CLI_DEFAULT if key == "thinking" else "")
-            elif key == "emperor_preset":
-                self.vars[key] = self._emperor_preset_label(raw)
             elif key == "strategic_plan_interval":
                 iv = self.raw.get(key, config.STRATEGIC_PLAN_INTERVAL)
                 self.vars[key] = "Off" if not iv else f"Every {int(iv)} turns"
@@ -2468,9 +2435,6 @@ class WebLauncherController(simple_mode.SimpleModeMixin):
             {"label": lbl, "agent": ag, "model": mod, "thinking": thk}
             for lbl, (ag, mod, thk) in tk_app.AI_LEVELS.items()
         ]
-        emp_choices = ["Profile default", "Off", *tk_app.AI_LEVELS.keys()]
-        if self.custom_emperor_label and self.custom_emperor_label not in emp_choices:
-            emp_choices.append(self.custom_emperor_label)
 
         cur_default_triple = (
             self.vars["agent"].strip(),
@@ -2581,7 +2545,6 @@ class WebLauncherController(simple_mode.SimpleModeMixin):
             "models_refreshing": self._models_refreshing,
             "models_by_agent": models_by_agent,
             "ai_levels": ai_levels,
-            "emperor_choices": emp_choices,
             "prompts": prompt_items,
             "prompt_options": self._prompt_options(self.vars["prompt"]),
             "assign_prompt_label": assign_label,

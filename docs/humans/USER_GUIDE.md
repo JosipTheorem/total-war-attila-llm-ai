@@ -31,7 +31,7 @@ Hover any **ⓘ** in Settings for a one-line explanation. The defaults are good 
 
 | Setting | What It Does | Default |
 |---|---|---|
-| **Default AI for factions** (AI app, Model, Thinking) | Speed vs. smartness. Fast models + `low` thinking keep turns quick. `ollama` runs free local models (pick an installed model; thinking `none` is fastest). `player2` uses the free Player2 desktop app (`CLI default` uses the model selected in the Player2 app). | `agy` · `gemini-4-hydrogen-low` · `low` |
+| **Default AI for factions** (AI app, Model, Thinking) | Speed vs. smartness. Fast models + `low` thinking keep turns quick. `ollama` runs free local models (pick an installed model; thinking `none` is fastest). `player2` uses the free Player2 desktop app (`CLI default` uses the model selected in the Player2 app). | `agy` · `gemini-helium-low` · `low` |
 | **Ollama context** | Ollama only: how many tokens the local model reads at once (fixed, so the model is not reloaded between turns). 32K fits every measured turn prompt; 64K/128K need more VRAM. | 32K |
 | **Strategic plan** + **Plan strategy during my turn** | A deeper big-picture plan every few turns, computed while *you* play. | `Every 3 turns` · ON |
 | **Large empires** | `auto`: one AI runs everything, from 12 regions it switches to `hybrid` (AI runs border/crisis provinces, Attila the calm interior). `council` runs an Emperor + governors and uses **many** more tokens — only when picked explicitly. | `auto` |

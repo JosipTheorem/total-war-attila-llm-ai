@@ -7567,19 +7567,18 @@ class TestCompassInitiativeAndPrewarm(unittest.TestCase):
     def test_open_assault_guidance_accounts_for_defending_reinforcements(self) -> None:
         prompt_root = Path(br.__file__).parent / "prompts"
         briefing = br.build_briefing(_sample_state(), "mk_fact_scotland", include_map=False)
-        cue = (
-            "At WINNABLE odds, stage support before a direct fight "
-            "if the target lists defending armies or garrisons in reinf."
-        )
-        for archetype in ("trickster_schemer",):
+        for archetype in (
+            "legend_of_total_war",
+            "trickster_schemer",
+            "iron_bastion",
+            "grand_diplomat",
+            "relentless_warlord",
+        ):
             path = prompt_root / f"archetype_{archetype}.txt"
-            if not path.is_file():
-                continue
+            self.assertTrue(path.is_file(), f"Missing default personality prompt: {path}")
             with self.subTest(archetype=archetype):
                 personality = path.read_text(encoding="utf-8")
                 prompt = pl.build_turn_prompt(personality, mem.default_memory("mk_fact_scotland"), briefing)
-                self.assertIn(cue, personality)
-                self.assertIn(cue, prompt)
                 self.assertIn("first stage supporting armies within ~5-6 tiles of the target", prompt)
 
     def test_siege_viable_rally_odds_and_peacetime_anti_hoarding_expansion_cues(self) -> None:
