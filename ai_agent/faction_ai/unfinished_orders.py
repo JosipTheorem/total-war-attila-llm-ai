@@ -8,6 +8,7 @@ from typing import Any
 MOVES = ("move_army", "enter_settlement")
 ATTACKS = ("attack_army", "attack_settlement")
 REPLACING_ORDERS = (*MOVES, *ATTACKS, "hold")
+RESTING_STANCES = frozenset({"MUSTER", "SET_CAMP", "AMBUSH", "RAIDING"})
 MAX_AGE_TURNS = 2
 REFUSED_ENTRY_MEMORY_TURNS = 20
 
@@ -23,6 +24,9 @@ def unfinished_orders(
     attacked = {f.get("army_cqi"): f for f in attack_facts}
     for order in orders:
         cqi, kind = order.get("cqi"), order.get("type")
+        if kind == "disband_army" or (kind == "set_stance" and str(order.get("stance") or "").upper() in RESTING_STANCES):
+            pending.pop(str(cqi), None)
+            continue
         if kind not in REPLACING_ORDERS:
             continue
         pending.pop(str(cqi), None)
@@ -30,7 +34,12 @@ def unfinished_orders(
             continue
         if kind in MOVES and _march_continues(moved.get(cqi) or {}):
             goal = list(moved[cqi]["requested_xy"])
-            entry = {"turn": turn, "xy": goal, "what": f"march to {order.get('target_region_key') or tuple(goal)}"}
+            entry = {
+                "turn": turn,
+                "xy": goal,
+                "what": f"march to {order.get('target_region_key') or tuple(goal)}",
+                "enter_settlement": bool(order.get("target_region_key")),
+            }
         elif kind in ATTACKS and _attack_continues(attacked.get(cqi) or {}):
             fact = attacked[cqi]
             target = order.get("target_region_key") or f"cqi{order.get('target_cqi')}"
@@ -49,7 +58,7 @@ def _march_continues(outcome: dict[str, Any]) -> bool:
         "moved", "approaching_settlement", "blocked", "settlement_not_entered",
     ):
         return False
-    if outcome["status"] == "blocked" and outcome.get("movement_left_pct"):
+    if outcome["status"] in ("blocked", "settlement_not_entered") and outcome.get("movement_left_pct"):
         return False  # refused by the game, not cut short
     return not sent or tuple(sent[-1]) != tuple(here)
 
@@ -93,7 +102,7 @@ def show_unfinished_orders(memory: dict[str, Any], briefing: dict[str, Any], *, 
         return
     fought = {
         (f.get("army_cqi"), f.get("target_region"), f.get("target_cqi")) for f in memory.get("combat_history") or []
-        if f.get("captured") or f.get("battle_result") != "unconfirmed"
+        if (f.get("captured") or f.get("battle_result") != "unconfirmed")
         and f.get("resolved_turn", f.get("turn", 0)) >= (pending.get(str(f.get("army_cqi"))) or {}).get("turn", 0)
     }
     for army in (briefing.get("our_faction") or {}).get("armies") or []:
@@ -101,7 +110,12 @@ def show_unfinished_orders(memory: dict[str, Any], briefing: dict[str, Any], *, 
         if entry is None or army.get("cqi") in replaced:
             continue
         xy = entry.get("xy")
-        there = xy and None not in (army.get("x"), army.get("y")) and math.dist(xy, (army["x"], army["y"])) < 1.5
+        there = (
+            bool(xy)
+            and None not in (army.get("x"), army.get("y"))
+            and math.dist(xy, (army["x"], army["y"])) < 1.5
+            and (not entry.get("enter_settlement") or bool(army.get("in_settlement")))
+        )
         if (there or army.get("is_besieging")
                 or not xy and (army["cqi"], entry.get("target_region"), entry.get("target_cqi")) in fought):
             del pending[key]

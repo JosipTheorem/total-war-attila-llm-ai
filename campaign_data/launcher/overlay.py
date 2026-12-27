@@ -26,9 +26,6 @@ MOD_ALT = 0x0001
 MOD_CONTROL = 0x0002
 MOD_SHIFT = 0x0004
 MOD_NOREPEAT = 0x4000
-WM_HOTKEY = 0x0312
-WM_QUIT = 0x0012
-HOTKEY_ID = 0x5457  # 'TW'
 
 _VK_MAP: dict[str, int] = {
     **{f"F{n}": 0x70 + (n - 1) for n in range(1, 13)},
@@ -272,12 +269,7 @@ class GlobalHotkey:
         self._lock = threading.Lock()
         self._thread: threading.Thread | None = None
         self._stop_event = threading.Event()
-        self._active_spec: str | None = None
         self._registered = False
-
-    @property
-    def active_spec(self) -> str | None:
-        return self._active_spec
 
     @property
     def registered(self) -> bool:
@@ -287,7 +279,6 @@ class GlobalHotkey:
         """(Re)start listening for a global hotkey. Returns True if active or cleanly disabled."""
         self.stop()
         parsed = parse_hotkey(spec)
-        self._active_spec = spec if parsed is not None else "Off"
         if parsed is None or sys.platform != "win32":
             return True
         mods, vk = parsed
@@ -370,7 +361,6 @@ class DiplomacyOverlay:
         self.window: tk.Toplevel | None = None
         self.court_var = tk.StringVar()
         self.hint_var = tk.StringVar(value="Launch or attach to a campaign to open court chat.")
-        self.input_var = tk.StringVar()
         self._label_to_key: dict[str, str] = {}
         self._key_to_label: dict[str, str] = {}
         self._drag_offset = (0, 0)

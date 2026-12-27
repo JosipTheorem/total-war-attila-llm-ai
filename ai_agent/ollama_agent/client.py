@@ -289,11 +289,22 @@ class _Review:
                 if review.interrupted:
                     review.interrupt()
 
+        class SslConnection(http.client.HTTPSConnection):
+            def connect(self) -> None:
+                super().connect()
+                review.sock = self.sock
+                if review.interrupted:
+                    review.interrupt()
+
         class Handler(urllib.request.HTTPHandler):
             def http_open(self, req: urllib.request.Request) -> Any:
                 return self.do_open(Connection, req)
 
-        self.open = urllib.request.build_opener(Handler).open
+        class SslHandler(urllib.request.HTTPSHandler):
+            def https_open(self, req: urllib.request.Request) -> Any:
+                return self.do_open(SslConnection, req)
+
+        self.open = urllib.request.build_opener(Handler, SslHandler).open
 
     def interrupt(self) -> None:
         self.interrupted = True
@@ -305,11 +316,12 @@ class _Review:
 @contextlib.contextmanager
 def background_calls() -> Any:
     """Calls made by this thread inside the block give way to turn calls."""
+    prev = getattr(_this_thread, "background", False)
     _this_thread.background = True
     try:
         yield
     finally:
-        _this_thread.background = False
+        _this_thread.background = prev
 
 
 def stream_chat(

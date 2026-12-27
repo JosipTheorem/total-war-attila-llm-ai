@@ -13,14 +13,14 @@ Give rival factions in **Total War: ATTILA** real AI brains — and talk directl
    - **or Ollama** with a downloaded model (free, runs on your own GPU — see the FAQ)
    - **or Player2**: the Player2 app from player2.game, signed in with a free account with daily credits (no GPU needed — see the FAQ)
 
-*(TWASE `rfuzzo/TWASE` is bundled in the release and installed automatically when you click **Install Bridge**. If running from Python source without the release zip, install Python 3.11+ and extract `rfuzzo/TWASE` into your Attila folder with `auto_load_mods = true`.)*
+*(TWASE `rfuzzo/TWASE` is bundled in the release and installed automatically when you click **Set up** (or **Fix / Install Bridge** in Advanced). If running from Python source without the release zip, install Python 3.11+ and extract `rfuzzo/TWASE` into your Attila folder with `auto_load_mods = true`.)*
 
 ---
 
 ## 3-Minute Setup
 
 1. **Open the App:** Start Steam, sign in and wait for your library to load. Back up your campaign, unzip into a new dedicated folder and double-click **`ATTILA LLM AI.exe`**
-   *(Running from source? Run `python -m campaign_data.launcher.app`.)*
+   *(Running from source? Run `python -m campaign_data.launcher.web_app` — or `python -m campaign_data.launcher.app` for the classic Tk window.)*
 2. **Set up once:** Close Attila if it is open, then click **Set up** (installs missing TWASE files and bridge scripts and enables auto_load_mods in TWASE/config.ini). In Advanced mode the same button is called **Fix / Install Bridge**.
 
 ---
@@ -32,7 +32,7 @@ Give rival factions in **Total War: ATTILA** real AI brains — and talk directl
 2. Click the big button. If Attila is closed it opens your newest save. If your campaign is already open it joins it, on any mod.
 3. Play. Press **F9** in the game to write to your rivals.
 
-The AI plays the biggest factions near you (3 unless you change it). It keeps each one until it is destroyed, then the next biggest nearby takes its place at the start of your turn. They stay the same when you continue that campaign. **I choose…** lets you pick the exact factions yourself; those are not replaced. The AI app always uses its newest mid-size model on medium thinking; change that in Advanced. **Refresh** checks everything again: the game, mods, saves, the connection and your AI apps.
+The AI plays the biggest factions near you (3 unless you change it). It keeps each one until it is destroyed, then the next biggest nearby takes its place at the start of your turn. They stay the same when you continue that campaign. **I choose…** lets you pick the exact factions yourself; those are not replaced. Each AI app picks a sensible fast default (newest mid-size model on medium thinking for cloud CLIs, no thinking for Ollama, or the model chosen in the Player2 app); change that in Advanced. **Refresh** checks everything again: the game, mods, saves, the connection and your AI apps.
 
 ### Advanced mode
 Click **Advanced** at the top right for profiles, a model and personality per faction, prompts and all settings.

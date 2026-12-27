@@ -137,6 +137,7 @@ class OllamaClientTests(unittest.TestCase):
         port = self.fake.url.rsplit(":", 1)[1]
         live = f"http://localhost:{port}"
         with mock.patch.object(config, "OLLAMA_HOST", None), mock.patch.dict("os.environ"), \
+             mock.patch.object(oc, "DEFAULT_HOST", "http://127.0.0.1:9"), \
              mock.patch.object(oc, "_LOCAL_CANDIDATES", ("http://127.0.0.1:9", live)):
             os.environ.pop("OLLAMA_HOST", None)  # keep the rest: Windows needs SYSTEMROOT to resolve "localhost"
             self.assertIn("0.35.1", oc.find_ollama())

@@ -14,7 +14,7 @@ for folder in (ROOT, ROOT / "tests", ROOT / "campaign_data" / "live_test"):
 
 from ai_agent.faction_ai import briefing as br
 from ai_agent.faction_ai import config, executor, front_checks, plan_ahead, planner, prompt_format
-from ai_agent.faction_ai import two_part_turn as two
+from ai_agent.faction_ai import early_turn as two
 from read_compact_prompt import expand_facts
 from test_faction_ai import _sample_state
 
@@ -211,8 +211,7 @@ class PromptTests(unittest.TestCase):
     def test_every_mode_explains_the_short_fields_once(self) -> None:
         brief = br.build_briefing(_sample_state(), config.FACTION_KEY)
         system, user = planner.build_turn_messages("Persona", {}, brief)
-        split, split_user = planner.build_turn_messages("Persona", {}, {**brief, "split_tactical_mode": True})
-        for text in (planner.build_turn_prompt("Persona", {}, brief), system + user, split + split_user):
+        for text in (planner.build_turn_prompt("Persona", {}, brief), system + user):
             self.assertEqual(text.count("- Compact fields"), 1)
         native_system, native_user = planner.build_turn_messages("Persona", {}, br.hand_construction_to_native_ai(brief))
         self.assertEqual((native_system + native_user).count("- Compact fields"), 1)
@@ -224,13 +223,11 @@ class PromptTests(unittest.TestCase):
         changes = {"notable_factions": {"changed": [{"key": "england", "rel": "at_war"}]}}
         late = two.build_late_changes_prompt(changes, invalid=[], gold=1, letters=[])
         self.assertIn(prompt_format.CHANGES_NOTE, late)
-        self.assertIn(prompt_format.CHANGES_NOTE, plan_ahead.build_review_prompt(changes, []))
         self.assertNotIn(prompt_format.CHANGES_NOTE, two.build_late_changes_prompt({}, invalid=[], gold=1, letters=[]))
         with mock.patch.object(config, "COMPACT_PROMPT_TEXT", False):
             self.assertNotIn(prompt_format.CHANGES_NOTE, two.build_late_changes_prompt(changes, invalid=[], gold=1, letters=[]))
 
-    def test_two_part_turn_and_front_agents_get_the_legend(self) -> None:
-        self.assertIn("- Compact fields", two._SHARED_RULES)
+    def test_front_agents_get_the_legend(self) -> None:
         self.assertTrue(prompt_format.LEGEND.startswith("- Compact fields"))
         self.assertNotIn("\n", prompt_format.LEGEND)
         self.assertIn("- Compact fields", front_checks.build_front_system_prompt())

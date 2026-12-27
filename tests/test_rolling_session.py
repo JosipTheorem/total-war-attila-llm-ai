@@ -39,10 +39,7 @@ def _briefing(treasury: int = 5000, *, reg1_po: int = 10, map_text: str = "MAP_A
             ],
             "armies": [{"cqi": 1, "x": 10, "y": 20}],
         },
-        "notable_factions": {
-            "tactical": [{"key": "huns", "rel": "at_war"}],
-            "distant": [{"key": "franks", "rank": 5}],
-        },
+        "notable_factions": [{"key": "huns", "relation": "at_war"}, {"key": "franks", "rank": 5}],
         "ascii_map": map_text,
     }
 
@@ -50,22 +47,22 @@ def _briefing(treasury: int = 5000, *, reg1_po: int = 10, map_text: str = "MAP_A
 class RollingPolicyTests(unittest.TestCase):
     def test_provider_windows(self):
         with mock.patch.object(config, "ROLLING_SESSION_TURNS", 3):
-            self.assertEqual(rolling_session.rolling_window_for("claude", faction_count=4), (3, 270.0))
-            self.assertEqual(rolling_session.rolling_window_for("codex", faction_count=4), (3, 270.0))
+            self.assertEqual(rolling_session.rolling_window_for("claude", faction_count=4), (1, 0.0))
+            self.assertEqual(rolling_session.rolling_window_for("codex", faction_count=4), (1, 0.0))
             self.assertEqual(rolling_session.rolling_window_for("agy", faction_count=4), (3, 270.0))
             self.assertEqual(rolling_session.rolling_window_for("ollama", faction_count=1), (3, 1500.0))
             self.assertEqual(rolling_session.rolling_window_for("ollama", faction_count=2), (1, 0.0))
             self.assertEqual(rolling_session.rolling_window_for("player2", faction_count=1), (1, 0.0))
         with mock.patch.object(config, "ROLLING_SESSION_TURNS", 1):
-            self.assertEqual(rolling_session.rolling_window_for("claude", faction_count=1), (1, 0.0))
+            self.assertEqual(rolling_session.rolling_window_for("agy", faction_count=1), (1, 0.0))
 
     def test_can_reuse_checks_window_idle_consecutive_turn_and_config(self):
         sess = _FakeSess()
         state = rolling_session.RollingSessionState(
-            session=sess, agent="claude", model="sonnet", thinking="low",
+            session=sess, agent="agy", model="gemini", thinking="low",
             system_prompt="SYS", turn_num=5, turns_used=1, last_used_at=100.0,
         )
-        kw = dict(agent="claude", model="sonnet", thinking="low", system_prompt="SYS", turn_num=6, faction_count=2)
+        kw = dict(agent="agy", model="gemini", thinking="low", system_prompt="SYS", turn_num=6, faction_count=2)
         self.assertTrue(rolling_session.can_reuse(state, now=200.0, **kw))
         # Idle > 270s -> reset before 5m cache expires
         self.assertFalse(rolling_session.can_reuse(state, now=371.0, **kw))
@@ -85,12 +82,12 @@ class RollingPolicyTests(unittest.TestCase):
         b1 = _briefing(treasury=5000, reg1_po=10, map_text="MAP_A")
         regs, distant, amap = rolling_session.capture_snapshot(b1)
         state = rolling_session.RollingSessionState(
-            session=_FakeSess(), agent="claude", model="sonnet", thinking="low",
+            session=_FakeSess(), agent="agy", model="gemini", thinking="low",
             system_prompt="SYS", turn_num=1, prev_regions=regs, prev_distant=distant, prev_ascii_map=amap,
         )
         # Turn 2: r1 changed (public_order 10 -> 8) but its slots/build_options are unchanged; r2 identical
         b2 = _briefing(treasury=6200, reg1_po=8, map_text="MAP_A")
-        diff, stats = rolling_session.apply_rolling_diff(b2, state)
+        diff = rolling_session.apply_rolling_diff(b2, state)
         r1, r2 = diff["our_faction"]["regions"]
         # What the ruler can build is always listed, also for the identical region
         self.assertEqual(r2, {"key": "r2", "build_options": b2["our_faction"]["regions"][1]["build_options"]})
@@ -100,14 +97,10 @@ class RollingPolicyTests(unittest.TestCase):
         self.assertEqual(r1["same_as_last_turn"], ["slots"])
         self.assertEqual(diff["our_faction"]["unchanged_regions"], ["r2"])
         self.assertEqual(diff["our_faction"]["treasury"], 6200)
-        self.assertNotIn("distant", diff["notable_factions"])
-        self.assertTrue(diff["notable_factions"]["distant_unchanged"])
+        self.assertEqual([f["key"] for f in diff["notable_factions"]], ["huns"])
+        self.assertTrue(diff["_distant_unchanged"])
         self.assertNotIn("ascii_map", diff)
         self.assertTrue(diff["ascii_map_unchanged"])
-        self.assertEqual(stats["regions_omitted"], 1)
-        self.assertEqual(stats["region_fields_omitted"], 1)
-        self.assertEqual(stats["map_omitted"], 1)
-        self.assertGreater(stats["chars_saved"], 0)
         # Input briefing was not mutated
         self.assertEqual(len(b2["our_faction"]["regions"]), 2)
         self.assertIn("slots", b2["our_faction"]["regions"][0])

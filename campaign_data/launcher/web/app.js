@@ -49,15 +49,6 @@
     return window.pywebview.api;
   }
 
-  function escapeHtml(str) {
-    return String(str ?? "")
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;")
-      .replace(/'/g, "&#39;");
-  }
-
   function setSelectOptions(selectEl, items, currentValue) {
     // items: [{value, label}] or [string]
     const normalized = items.map((it) =>
@@ -1202,7 +1193,6 @@
     setSelectOptions($("set-construction"), CFG.construction_modes, st.construction || "llm");
     $("set-auto_battle").value = st.auto_battle || "Off";
     $("set-auto_diplomacy").value = st.auto_diplomacy || "Off";
-    setSelectOptions($("set-turn_planning"), CFG.turn_planning_modes, st.turn_planning);
     $("set-strategic_plan_interval").value = st.strategic_plan_interval || "Off";
     $("set-strategic_thinking").value = st.strategic_thinking || "Match faction";
     $("set-max_steps").value = st.max_steps || "3";
@@ -1210,7 +1200,7 @@
 
     const boolKeys = [
       "backup", "interactive", "allow_vanilla", "lock_native_diplomacy",
-      "include_faction_lore", "directed_movement", "parallel_fanout",
+      "include_faction_lore", "directed_movement",
       "fast_policy_diplomacy", "strategic_plan_async", "borderless_attila",
       "debug_order_reasons", "debug_keep_bridge_results",
     ];
@@ -1849,7 +1839,7 @@
 
     for (const k of [
       "thinking", "ollama_num_ctx", "prompt", "emperor_preset",
-      "auto_battle", "auto_diplomacy", "turn_planning", "construction",
+      "auto_battle", "auto_diplomacy", "construction",
       "strategic_plan_interval", "strategic_thinking", "max_steps", "overlay_hotkey",
     ]) {
       $(`set-${k}`).addEventListener("change", async (e) => {
@@ -1881,7 +1871,7 @@
 
     for (const k of [
       "backup", "interactive", "allow_vanilla", "lock_native_diplomacy",
-      "include_faction_lore", "directed_movement", "parallel_fanout",
+      "include_faction_lore", "directed_movement",
       "fast_policy_diplomacy", "strategic_plan_async", "borderless_attila",
       "debug_order_reasons", "debug_keep_bridge_results",
     ]) {

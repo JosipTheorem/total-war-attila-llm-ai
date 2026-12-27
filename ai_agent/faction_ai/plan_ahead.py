@@ -1,22 +1,19 @@
-"""Draft a faction's turn early, then let the same model session review it when the turn really starts.
+"""Draft a faction's turn early, then correct its army orders when the turn really starts.
 
 The draft is written while other factions still move. At the faction's own hold, Python lists everything
-that differs between the prompt the draft was written from and the prompt it would get now. The model either
-keeps the draft or returns only what it wants to change. Nothing reaches the game before that review.
+that differs between the prompt the draft was written from and the prompt it would get now. Small front agents
+(front_checks.py) or the drafting session keep the army orders or return only what they want to change. Buildings and
+diplomacy are sent as drafted; impossible ones are skipped.
 
 Pure functions: no game, disk or model access.
 """
 
 from __future__ import annotations
 
-import json
 import re
 from collections.abc import Callable
 from typing import Any
 
-from . import config, prompt_format
-
-_COMPACT_JSON: dict[str, Any] = {"ensure_ascii": True, "separators": (",", ":")}
 _ID_FIELDS = ("cqi", "key")
 # Stances the engine ends at the faction's next turn start (movement is refilled as well).
 _ENDS_AT_TURN_START = ("DEFAULT", "MUSTER")
@@ -54,14 +51,15 @@ def leave_muster_first(orders: list[dict[str, Any]], briefing: dict[str, Any]) -
         a.get("cqi") for a in (briefing.get("our_faction") or {}).get("armies") or []
         if isinstance(a, dict) and a.get("stance") == "MUSTER" and a.get("can_restore_move_via_default")
     }
-    marching = {o.get("cqi") for o in orders if o.get("type") in _MARCHES}
-    has_stance = {o.get("cqi") for o in orders if o.get("type") == "set_stance"}
-    todo = (mustering & marching) - has_stance
+    seen_stance: set[Any] = set()
     out: list[dict[str, Any]] = []
     for order in orders:
-        if order.get("cqi") in todo:
-            todo.discard(order["cqi"])
-            out.append({"type": "set_stance", "cqi": order["cqi"], "stance": "DEFAULT"})
+        cqi = order.get("cqi")
+        if order.get("type") == "set_stance":
+            seen_stance.add(cqi)
+        elif order.get("type") in _MARCHES and cqi in mustering and cqi not in seen_stance:
+            seen_stance.add(cqi)
+            out.append({"type": "set_stance", "cqi": cqi, "stance": "DEFAULT"})
         out.append(order)
     return out
 
@@ -146,7 +144,12 @@ def diff_view(
             continue
         if isinstance(a, dict) and isinstance(b, dict):
             nested: Any = diff_view(a, b, ignore)
-        elif isinstance(a, list) and isinstance(b, list) and a and b and (field := _identity(a)) and _identity(b) == field:
+        elif (
+            isinstance(a, list) and isinstance(b, list) and (a or b)
+            and (field := _identity(a or b))
+            and (not a or _identity(a) == field)
+            and (not b or _identity(b) == field)
+        ):
             nested = _diff_records(a, b, field, ignore)
         elif isinstance(a, list) and isinstance(b, list) and all(isinstance(i, str) for i in a + b) \
                 and len(set(a)) == len(a) and len(set(b)) == len(b):
@@ -184,38 +187,6 @@ def idle_armies(orders: list[dict[str, Any]], briefing: dict[str, Any]) -> list[
     ]
 
 
-def build_review_prompt(
-    changes: dict[str, Any], invalid_orders: list[dict[str, Any]], idle: list[dict[str, Any]] | None = None,
-) -> str:
-    """Prompt for the session that wrote the draft: what changed, and how to keep or change the draft."""
-    lines = [
-        "=== YOUR TURN HAS STARTED: REVIEW YOUR DRAFT ===",
-        "You planned this turn a little early, while other factions were still moving. None of your orders has been "
-        "sent yet. What differs from the briefing you last saw is below, with the same field names. "
-        "In lists, `new` entries are newly listed, `gone` are no longer listed, `changed` shows only the fields with a "
-        "new value (null = no longer set). Anything not shown is as it was, apart from small drift (attitude within its "
-        "tier, a few men, slightly different odds). The map was not redrawn: use coordinates. Only the changes need "
-        "thought: check which of them affect a drafted order or call for a new one, and leave the rest of the draft alone.",
-        "If the draft still fits, return {\"keep_draft\":true}. Otherwise return only your changes in the usual JSON shape:",
-        "- `orders`: new or replacement orders. A new order for an army replaces its draft orders; its drafted "
-        "recruits stay unless you order other recruits for it or cancel the army. For a building slot and for diplomacy "
-        "with one faction a new order replaces everything.",
-        "- `cancel`: army cqis, region keys (building and raise_army orders there) or faction keys (diplomacy) whose "
-        "draft orders should not be sent.",
-        "- Draft orders you do not mention are sent as they are. Add \"new_plan\":true if `orders` replaces the whole draft.",
-        "Include `thought_summary`, `memory_update` or `diplomatic_messages` only if they change.",
-    ]
-    if invalid_orders:
-        lines += ["", "=== DRAFT ORDERS THAT ARE NOT POSSIBLE NOW (dropped unless you replace them) ===",
-                  json.dumps(invalid_orders, **_COMPACT_JSON)]
-    if idle:
-        lines += ["", "=== ARMIES THAT CAN MOVE BUT HAVE NO DRAFT ORDER ===", json.dumps(idle, **_COMPACT_JSON)]
-    if config.COMPACT_PROMPT_TEXT and changes:
-        lines.append(prompt_format.CHANGES_NOTE)
-    lines += ["", "=== CHANGES SINCE YOUR DRAFT ===", json.dumps(changes, **_COMPACT_JSON)]
-    return "\n".join(lines)
-
-
 def _subject(order: dict[str, Any]) -> tuple[Any, ...] | None:
     """What an order is about: one army, one building slot, one recruitment city or one foreign faction."""
     if order.get("cqi") is not None:
@@ -236,23 +207,19 @@ def apply_review(draft: dict[str, Any], review: dict[str, Any]) -> dict[str, Any
     """
     changes = [o for o in review.get("orders") or [] if isinstance(o, dict)]
     drafted = [o for o in draft.get("orders") or [] if isinstance(o, dict)]
-    recruits: list[dict[str, Any]] = []
-    if review.get("new_plan") is True and changes:
-        kept: list[dict[str, Any]] = []
-    else:
-        cancel = {str(c) for c in review.get("cancel") or [] if isinstance(c, (int, str))} \
-            if isinstance(review.get("cancel"), list) else set()
-        replaced = {_subject(o) for o in changes} - {None}
-        kept = [
-            o for o in drafted
-            if (subject := _subject(o)) not in replaced and not (subject and str(subject[1]) in cancel)
-        ]
-        recruiting = {_subject(o) for o in changes if o.get("type") == "recruit_unit"}
-        recruits = [
-            o for o in drafted
-            if o.get("type") == "recruit_unit" and (subject := _subject(o)) in replaced
-            and subject not in recruiting and str(subject[1]) not in cancel
-        ]
+    cancel = {str(c) for c in review.get("cancel") or [] if isinstance(c, (int, str))} \
+        if isinstance(review.get("cancel"), list) else set()
+    replaced = {_subject(o) for o in changes} - {None}
+    kept = [
+        o for o in drafted
+        if (subject := _subject(o)) not in replaced and not (subject and str(subject[1]) in cancel)
+    ]
+    recruiting = {_subject(o) for o in changes if o.get("type") == "recruit_unit"}
+    recruits = [
+        o for o in drafted
+        if o.get("type") == "recruit_unit" and (subject := _subject(o)) in replaced
+        and subject not in recruiting and str(subject[1]) not in cancel
+    ]
     memory = {**(draft.get("memory_update") or {}), **(review.get("memory_update") or {})}
     out = {
         **draft,

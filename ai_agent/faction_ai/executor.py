@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from contextlib import nullcontext
 import math
-import sys
 import time
 from pathlib import Path
 from typing import Any
@@ -372,8 +371,10 @@ def recruit_cost(orders: list[dict[str, Any]], briefing: dict[str, Any]) -> int:
 
 
 def _step_aside(army: dict[str, Any], briefing: dict[str, Any], terrain_map: TerrainMap | None) -> tuple[int, int] | None:
-    """A free land tile next to a field army, or None when it stands in a city, at sea or in a siege."""
+    """A free land tile next to a field army, or None when it stands in a city, at sea, in a siege, or cannot move."""
     if (army.get("in_settlement") or army.get("is_navy") or army.get("is_at_sea") or army.get("is_besieging")
+            or not army.get("can_move")
+            or str(army.get("stance") or "").upper() in ("MUSTER", "SET_CAMP", "AMBUSH", "RAIDING")
             or not (_is_number(army.get("x")) and _is_number(army.get("y")))):
         return None
     x, y = int(round(army["x"])), int(round(army["y"]))
@@ -461,6 +462,13 @@ def validate_orders(
         if isinstance(o, dict) and o.get("type") == "declare_war" and isinstance(o.get("target_faction_key"), str)
     }
 
+    # A city holds one army: a second one entering has its units moved into the first by the game.
+    city_holder = {
+        str(a["region_key"]): c for c, a in own_armies.items()
+        if a.get("in_settlement") and a.get("region_key") in own_regions and not a.get("is_navy")
+    }
+    holder_cqis = set(city_holder.values())
+
     def _order_priority(item: tuple[int, Any]) -> tuple[int, int, int]:
         idx, raw = item
         if isinstance(raw, dict):
@@ -478,7 +486,12 @@ def validate_orders(
             # same batch can use the army-cap slot the disband frees, in validation and in game.
             if ot == "disband_army":
                 return (3, 0, idx)
-        return (3, 1, idx)
+            # Validate city-holder departures before another army attempts to enter that city.
+            if raw.get("cqi") in holder_cqis and ot in ("move_army", "attack_army", "attack_settlement"):
+                return (3, 1, idx)
+            if ot == "enter_settlement":
+                return (3, 3, idx)
+        return (3, 2, idx)
 
     ordered = sorted(enumerate(orders), key=_order_priority)
 
@@ -491,15 +504,6 @@ def validate_orders(
     roster_mutated_cqis: set[int] = set()
     moved_or_attacked_cqis: set[int] = set()
     transfer_dst_cqis: set[int] = set()
-    # A city holds one army: a second one entering has its units moved into the first by the game.
-    city_holder = {
-        str(a["region_key"]): c for c, a in own_armies.items()
-        if a.get("in_settlement") and a.get("region_key") in own_regions and not a.get("is_navy")
-    }
-    leaving_cqis = {
-        o.get("cqi") for o in orders
-        if isinstance(o, dict) and o.get("type") in ("move_army", "enter_settlement", "attack_army", "attack_settlement")
-    }
     recruit_counts: dict[int, int] = {}
     muster_cqis: set[int] = set()
     stance_reset_to_default: set[int] = set()
@@ -1133,7 +1137,7 @@ def validate_orders(
                 "is_besieging": bool(army.get("is_besieging") or army.get("is_blockading")),
                 "reason": order.get("reason", ""),
             }
-            if army.get("unfinished_order") and (step := _step_aside(army, briefing, terrain_map)):
+            if army.get("unfinished_order") and cqi not in muster_cqis and (step := _step_aside(army, briefing, terrain_map)):
                 held["step_to"] = list(step)
             valid.append(held)
             continue
@@ -1454,7 +1458,7 @@ def validate_orders(
                     rejected.append({"order": order, "reason": f"cannot enter {target_city} while it is besieged. Stage nearby or lift the siege."})
                     continue
                 holder = city_holder.get(target_city)
-                if holder is not None and holder != cqi and holder not in leaving_cqis:
+                if holder is not None and holder != cqi:
                     rejected.append({"order": order, "reason": (
                         f"army {holder} is already inside {target_city} and a city holds one army; entering would move your "
                         "units into it. Use move_army to a tile beside the city, or merge_units/transfer_units when close.")})
@@ -1485,6 +1489,8 @@ def validate_orders(
                     continue
             moved_cqis.add(cqi)
             moved_or_attacked_cqis.add(cqi)
+            if city_holder.get(str(army.get("region_key") or "")) == cqi:
+                city_holder.pop(str(army["region_key"]), None)
             if recruit_counts.get(cqi, 0) > 0:
                 for prev_ord in valid:
                     if prev_ord.get("type") == "recruit_unit" and prev_ord.get("cqi") == cqi and not prev_ord.get("instant"):
@@ -1504,7 +1510,6 @@ def validate_orders(
                 # beside the city and can jump from one side to the other every turn (Salona, WRE/ERE run T13-25).
                 valid_move["target_region_key"] = target_city
                 city_holder[target_city] = cqi
-                leaving_cqis.discard(cqi)
                 valid_move["join_settlement"] = True
             if routed_waypoints and routed_waypoints != [(ix, iy)]:
                 valid_move["requested_xy"] = [ix, iy]
@@ -1624,6 +1629,8 @@ def validate_orders(
 
             seen_cqis.add(cqi)
             moved_or_attacked_cqis.add(cqi)
+            if city_holder.get(str(army.get("region_key") or "")) == cqi:
+                city_holder.pop(str(army["region_key"]), None)
             valid.append(
                 {
                     "type": "attack_settlement",
@@ -1702,6 +1709,8 @@ def validate_orders(
                     continue
             seen_cqis.add(cqi)
             moved_or_attacked_cqis.add(cqi)
+            if city_holder.get(str(army.get("region_key") or "")) == cqi:
+                city_holder.pop(str(army["region_key"]), None)
             valid.append(
                 {
                     "type": "attack_army",

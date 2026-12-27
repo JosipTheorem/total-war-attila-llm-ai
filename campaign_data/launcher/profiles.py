@@ -46,9 +46,8 @@ PROMPT_DIR = app_paths.prompt_dir()
 STATE_FILE = STATE_READER_DIR / "state.json"
 MODES = ("auto", "full", "hybrid", "council")
 AGENTS = config.AGENTS
-# Common thinking levels. Providers report their own levels (see ai_agent/model_catalog.py),
-# so validation accepts any short lowercase level name rather than only these.
-EFFORTS = ("low", "medium", "high", "xhigh")
+# Providers report their own levels (see ai_agent/model_catalog.py),
+# so validation accepts any short lowercase level name.
 _EFFORT_NAME = re.compile(r"^[a-z][a-z0-9_-]{0,30}$")
 MAX_FACTIONS = 100
 # "Biggest rivals nearby": the AI always plays this many of the biggest factions around the player, and
@@ -153,9 +152,7 @@ class Profile:
     lock_native_diplomacy: bool
     emperor_ai: config.AISettings | None
     include_faction_lore: bool = True
-    turn_planning: str = "current"
     directed_movement: bool = config.DIRECTED_MOVEMENT_ENABLED
-    parallel_fanout: bool = config.SPECULATIVE_PREPLAN_ENABLED
     fast_policy_diplomacy: bool = True
     strategic_plan_interval: int = config.STRATEGIC_PLAN_INTERVAL
     strategic_thinking: str | None = config.STRATEGIC_THINKING
@@ -246,9 +243,7 @@ def builtin_profile(preset: str = "mk1212") -> dict[str, Any]:
         "auto_diplomacy": None,
         "lock_native_diplomacy": True,
         "include_faction_lore": True,
-        "turn_planning": "current",
         "directed_movement": config.DIRECTED_MOVEMENT_ENABLED,
-        "parallel_fanout": config.SPECULATIVE_PREPLAN_ENABLED,
         "fast_policy_diplomacy": config.FAST_POLICY_DIPLOMACY_ENABLED,
         "strategic_plan_interval": config.STRATEGIC_PLAN_INTERVAL,
         "strategic_thinking": config.STRATEGIC_THINKING,
@@ -342,9 +337,7 @@ def resolve_profile(raw: dict[str, Any]) -> Profile:
         _bool(values["lock_native_diplomacy"], "Native diplomacy lock"),
         emperor_ai,
         _bool(values.get("include_faction_lore", True), "Include faction lore"),
-        _choice(values["turn_planning"], "Turn planning", config.TURN_PLANNING_MODES),
         _bool(values["directed_movement"], "City and army movement goals"),
-        _bool(values.get("parallel_fanout", config.SPECULATIVE_PREPLAN_ENABLED), "Speculative pre-planning"),
         _bool(values.get("fast_policy_diplomacy", config.FAST_POLICY_DIPLOMACY_ENABLED), "Fast policy diplomacy"),
         strat_interval_raw,
         strat_thinking_raw,

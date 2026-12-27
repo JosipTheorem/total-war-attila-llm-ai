@@ -146,6 +146,8 @@ def recovery_order(
     goal = observed["requested_xy"]
     sent = observed["dispatched_xy"]
     own_key = str((briefing.get("our_faction") or {}).get("key") or "")
+    if observed.get("status") == "merged_into_city_army":
+        return None
     if order.get("join_settlement") and start != goal:
         if start != observed["from_xy"]:
             return None  # on its way: the order is repeated next turn

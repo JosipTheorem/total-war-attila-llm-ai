@@ -45,6 +45,12 @@ class DraftTiming:
             with self._lock:
                 self._draft_seconds[faction].append(float(seconds))
 
+    def usual_seconds(self, faction: str) -> float | None:
+        """Median of the faction's last five drafts, so that one hanging call does not count."""
+        with self._lock:
+            recent = sorted((self._draft_seconds.get(faction) or [])[-5:])
+        return recent[len(recent) // 2] if recent else None
+
     def end_turn_clicked(self, turn: int, now: float) -> None:
         """The player ended turn `turn` at `now`. Anchors the `CLICK -> faction` gap measurements."""
         with self._lock:
@@ -102,8 +108,3 @@ class DraftTiming:
             if click_gaps:
                 return CLICK if min(click_gaps) >= threshold else PLAYER_START
             return PLAYER_START if not before else CLICK
-
-    def start_with(self, faction: str, before: list[str]) -> str | None:
-        """Legacy helper: returns the latest earlier LLM faction key that leaves enough time, else None."""
-        trigger = self.start_for(faction, before)
-        return trigger if trigger in before else None

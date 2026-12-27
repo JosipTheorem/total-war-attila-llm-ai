@@ -10,10 +10,8 @@ import json
 import os
 from pathlib import Path
 import queue
-import shutil
 import struct
 import sys
-import tempfile
 import threading
 import time
 from typing import Any, TextIO
@@ -33,7 +31,6 @@ launch = watcher.lc_mod
 writer = watcher.sw_write
 MAX_LINE = 65_536
 MAX_CHAT_TEXT = 2_000
-MAX_CAMPAIGN_ARCHIVES = 3
 
 
 def _confirm_writer_backup(dll: Path, backup: Path) -> bool:
@@ -265,10 +262,9 @@ def _bounded_turn(report: dict[str, Any]) -> dict[str, Any]:
         "held_seconds": report.get("held_seconds"),
         "timing": report.get("timing") or [],
         "planning": [
-            {key: item[key] for key in ("role", "seconds", "speculative_hit", "speculative_saved_seconds") if key in item}
+            {key: item[key] for key in ("role", "seconds") if key in item}
             for item in planning[:30]
         ],
-        "speculative_hit": bool(report.get("speculative_hit")),
         "valid_count": len(report.get("valid_orders") or []),
         "rejected_count": len(report.get("rejected_orders") or []),
         "orders": [
@@ -277,68 +273,6 @@ def _bounded_turn(report: dict[str, Any]) -> dict[str, Any]:
             if isinstance(order, dict)
         ],
     }
-
-
-def bind_campaign_memory(
-    folder: Path,
-    state: dict[str, Any],
-    process_identity: str,
-    *,
-    keep_archives: int = MAX_CAMPAIGN_ARCHIVES,
-) -> Path | None:
-    """Archive prior profile data when the launcher sees a fresh campaign."""
-    binding_path = folder / "campaign_memory.json"
-    try:
-        previous = json.loads(binding_path.read_text(encoding="utf-8"))
-    except (FileNotFoundError, ValueError):
-        previous = {}
-    if not isinstance(previous, dict):
-        previous = {}
-    binding = {
-        "campaign": state.get("campaign_name"),
-        "player": state.get("player_faction"),
-        "process": process_identity,
-    }
-    changed_campaign = any(previous.get(key) and previous[key] != binding[key] for key in ("campaign", "player"))
-    turn_one = state.get("turn") == 1
-    new_start = turn_one and previous.get("process") != process_identity
-    if turn_one and not new_start:
-        for path in (folder / "memory").glob("*.json"):
-            try:
-                memory = json.loads(path.read_text(encoding="utf-8"))
-            except (FileNotFoundError, ValueError):
-                continue
-            last_turn = memory.get("last_turn") if isinstance(memory, dict) else None
-            if isinstance(last_turn, int) and last_turn > 1:
-                new_start = True
-                break
-
-    archived = None
-    campaign_data = [folder / name for name in ("memory", "chat", "turn-audit.jsonl", "turn-timing.jsonl")
-                     if (folder / name).exists()]
-    if (changed_campaign or new_start) and campaign_data:
-        archive_root = folder / "campaign_archive"
-        archive_root.mkdir(parents=True, exist_ok=True)
-        archived = Path(tempfile.mkdtemp(prefix=time.strftime("%Y%m%d-%H%M%S-"), dir=archive_root))
-        for path in campaign_data:
-            path.rename(archived / path.name)
-        if binding_path.is_file():
-            binding_path.rename(archived / binding_path.name)
-        if keep_archives > 0:
-            archives = sorted(
-                (p for p in archive_root.iterdir() if p.is_dir()),
-                key=lambda p: (p.stat().st_mtime_ns, p.name),
-                reverse=True,
-            )
-            for old in archives[keep_archives:]:
-                if old != archived:
-                    shutil.rmtree(old, ignore_errors=True)
-    if archived is not None or binding != previous:
-        folder.mkdir(parents=True, exist_ok=True)
-        temp = binding_path.with_suffix(".tmp")
-        temp.write_text(json.dumps(binding, ensure_ascii=False) + "\n", encoding="utf-8")
-        temp.replace(binding_path)
-    return archived
 
 
 class SessionWorker:
@@ -925,8 +859,8 @@ class SessionWorker:
             row = {
                 key: report[key] for key in (
                     "turn", "faction_key", "status", "agent", "model", "thinking", "held_seconds",
-                    "steps_executed", "speculative_hit", "release_status", "trigger", "timing",
-                    "hold_command_id", "speculative", "ai_build", "usage",
+                    "steps_executed", "release_status", "trigger", "timing",
+                    "hold_command_id", "draft_status", "ai_build", "usage",
                 ) if key in report
             }
             row["recorded_at_unix"] = time.time()
@@ -935,7 +869,7 @@ class SessionWorker:
             if report.get("planning"):
                 row["model_calls"] = [
                     {key: item[key] for key in (
-                        "role", "seconds", "speculative_hit", "speculative_saved_seconds", "ai_build", "usage",
+                        "role", "seconds", "ai_build", "usage",
                     ) if key in item}
                     for item in report["planning"] if isinstance(item, dict)
                 ]
@@ -971,8 +905,7 @@ class SessionWorker:
             "event": "watch_started", "player": self.player, "preset": profile.preset,
             "imperial_mode": profile.imperial_mode, "construction": profile.construction,
             "include_faction_lore": profile.include_faction_lore,
-            "turn_planning": profile.turn_planning, "directed_movement": profile.directed_movement,
-            "parallel_fanout": profile.parallel_fanout,
+            "directed_movement": profile.directed_movement,
             "fast_policy_diplomacy": profile.fast_policy_diplomacy,
             "strategic_plan_interval": profile.strategic_plan_interval,
             "strategic_thinking": profile.strategic_thinking,
@@ -990,7 +923,6 @@ class SessionWorker:
         self._phase("watching", player=self.player, restarted=restarted,
                     faction_keys=[faction.key for faction in profile.factions])
         cfg_overrides = {
-            "SPECULATIVE_PREPLAN_ENABLED": profile.parallel_fanout,
             "FAST_POLICY_DIPLOMACY_ENABLED": profile.fast_policy_diplomacy,
             "STRATEGIC_PLAN_INTERVAL": profile.strategic_plan_interval,
             "STRATEGIC_THINKING": profile.strategic_thinking,
@@ -1017,9 +949,9 @@ class SessionWorker:
                 on_event_fn=on_event, on_turn_fn=on_turn,
                 on_audit_fn=record_audit, on_player_turn_fn=self._rivals_need_change,
                 include_faction_lore=profile.include_faction_lore, game_root=profile.game_root,
-                turn_planning=profile.turn_planning, directed_movement=profile.directed_movement,
+                directed_movement=profile.directed_movement,
                 native_construction=profile.construction == "native",
-                parallel_fanout=profile.parallel_fanout, max_steps=profile.max_steps,
+                max_steps=profile.max_steps,
                 debug_reasons=profile.debug_order_reasons,
                 native_ai_fallback=True,
             )

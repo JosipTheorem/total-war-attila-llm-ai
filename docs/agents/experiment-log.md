@@ -1784,3 +1784,61 @@ First pairs with every fix of the night. Same saves, Legend prompt, 20 turns eac
 - **Quota at the end:** Terra 55 % of the 5-hour window; stopped there because another campaign would have passed the agreed 70 %. Sonnet was not needed.
 - **Tokens, `early` against old, per LLM turn over all eight long pairs:** new input 10-39 % more, output 8 % less to 12 % more, and 15-46 % more input when a cached token counts as a tenth (an assumption, not a measured price). The drafts themselves need fewer new tokens than the old plan (15,000-16,000 against 18,000-20,000); the front agents add 6,000-11,000. Strategic reviews are left out on both sides, because the old version does not log theirs.
 - **`PLAN_AHEAD` is now `"early"` by default** (the user's decision). All tests pass with it, apart from the Ollama one above.
+
+## 27 December 2026: when front agents are asked, and with which gold (`fr6_early_vanilla_helium`)
+
+- **Recorded calls:** 324 front agents in eight long `early` campaigns, 119 changed the orders. With an order that had become impossible 69 of 84 did; with only soft news (others moved, a city threatened) 41 of 205.
+- **Fewer calls (`change_filter.worth_a_call`):** a garrison, odds or strength of others that stand still and that no drafted order targets, and an own army that only recovered, no longer wake an agent or cause the late call to the drafting session. In the recorded runs about 30 calls had no other reason; 2 of them changed an order. An agent that is asked still sees everything. Skipped news is in the audit (`early_check.left_alone`).
+- **Gold per front (`front_checks.front_gold`):** it was the gold divided by armies, so 46 of 160 fronts with drafted recruits read too little although the realm could pay. Now the cost of the front's own drafted recruits plus a share of the rest. Offline, 12 such cases asked again with Helium low: 42 of 48 drafted recruits kept with the old figure, 45 with the new one. A small effect, one case.
+- **Live, vanilla, Helium low, 6 turns:** 44.6 s per End Turn, no errors, 12 of 12 army checks worked, 24 agents asked, 6 changed orders, **1 front left alone**. So the saving is small; no repeat with the old trigger was played. One 20-turn comparison was started and stopped after a turn (`fr_early_lotr_helium`, no result).
+- **Looked at and left as it is:** the agents' rules (11,300 characters) and news of threatened cities, which led to good corrections.
+- **Tests:** all pass except `test_overlay_setwindowpos_handles_64bit_hwnd_topmost_and_notopmost`: Windows refuses the topmost window on this desktop at the moment. It passed earlier the same day and neither the overlay nor the test changed.
+
+## 27 December 2026: the slow first packet, hung calls and conversation length (`fx7_`, `roll1_early_vanilla_terra`)
+
+Ideas came from two read-only subagents (tokens, speed) and were checked against the recordings.
+
+- **Slow first packet, cause found:** before every command Attila's Lua decodes the last `result.json`. After `watch_prep` / `watch_click_prep` it held the prepared briefing (20-88 KB). File size against the first packet's wait: r = 0.92 over 192 turns. `write.write_command` now removes `prepared` from that file first (`drop_prepared_from_last_result`); the full receipt stays in `results/<id>.json`, all other fields and the file time stay. Only Python changed. **Live: 2.1-2.7 s before, 0.03-0.05 s in all 16 held turns after.**
+- **Hung calls:** a draft gets three times the faction's usual time (at least 75 s), then a new session with the normal limit; a front agent gets the time of the draft, 25-60 s. A Codex timeout now names the last error event. Unit tests only: nothing hung in these runs.
+- **Old follow-up text in new drafts:** after a front follow-up the next draft began with that whole message, including "return only new orders" (11 of 40 drafts of `long4_early_vanilla_terra`). Now only the orders are carried over. 0 of 16 drafts had it.
+- **Conversation over three turns, Terra (recorded):** West Rome turn 1 / 2 / 3 needed 23,000 / 24,000 / 23,300 new and 2,700 / 26,700 / 50,700 cached tokens; Visigoths 11,300 / 9,400 / 9,300 new and 1,600 / 13,500 / 22,400 cached. Drafts were not faster (22 / 24 / 24 s and 13 / 13 / 14 s).
+- **Helium (recorded, 21 conversations without late calls):** 45,500 new and 65,900 cached for three turns, against 48,100 for three first drafts. Drafts of turns 2-3 took 6-7 s instead of 10 s. A tie in tokens, so it stays on. Claude was not measured and keeps 3 turns.
+- **Live, Terra, new conversation every turn, 6 turns:**
+
+| Turns 1-6, vanilla | long3 (3 turns) | long4 (3 turns) | roll1 (new each turn) |
+|---|---|---|---|
+| Mean End Turn | 57.4 s | 54.0 s | **33.1 s** |
+| Held per faction turn | 14.2 s | 13.0 s | 4.9 s |
+| New / cached input per faction turn | 24,000 / 38,500 | 23,100 / 31,300 | 18,700 / 16,800 |
+| Cities at turn 6, West Rome / Visigoths | 64 / 6 | 67 / 5 | 64 / 4 |
+
+- **How to read it:** without an LLM the same six turns took 32.6 and 36.1 s. Not all of the gain comes from these changes: about 9-10 s is the freeze (estimate), the rest is fewer follow-ups and Codex answering faster at that time of day (West Rome's draft 16 s instead of 25-34 s). One run of six turns does not prove equal play in the long run.
+- `ROLLING_SESSION_TURNS` no longer applies to Codex (`rolling_session.rolling_window_for`). No turn errors in either run; saves and mod list restored.
+
+## 27 December 2026: Claude's conversation length and code cleanup (`cl3_early_vanilla_sonnet`, `cl3_roll1_vanilla_sonnet`)
+
+- **Claude Sonnet low, vanilla, 3 turns, one conversation over three turns against a new one each turn.** Cost in input tokens, with cache writes counted 1.25 and cache reads 0.1. Turn 1 is left out: the second run found the first run's prompts in the cache.
+
+| Drafts of turns 2 and 3 | One conversation | New each turn |
+|---|---|---|
+| West Rome | 90,300 | 72,600 |
+| Visigoths | 31,900 | 28,800 |
+| Sum of draft times | 101 s | 97 s |
+
+  Claude now starts a new conversation every turn, like Codex. Mean End Turn 59.0 s and 53.3 s; three turns each, too few to compare play (West Rome 68 / 68 cities, Visigoths 4 / 5).
+- **The second run was played with the cleaned code:** no turn errors, saves and mod list restored.
+- **Bug fixed:** `run_turn.py` used `copy.deepcopy` without importing `copy` (in the uncommitted review fixes): a session that died in the middle of a turn would have raised a `NameError` instead of planning again.
+- **Removed:** plan-ahead modes `next`, `click`, `economy`, the shadow mode (`--shadow`), and the switches `PLAN_AHEAD_SHADOW`, `PLAN_AHEAD_SHORT_CHANGES`, `ECONOMY_GOLD_SHARE`, `EARLY_ARMY_CHECK`, `FRONT_AGENTS`, `FRONT_FOLLOWUPS`, `COMPACT_NOTABLE_FACTIONS`, `COMPACT_OUR_FACTION`, `TERRAIN_MAP_MODE` with the code behind their other value; tools `compare_drafts.py`, `replay_two_part.py`, `replay_helpers.py` and the `review` action of `replay_models.py`; functions and imports nothing used. `two_part_turn.py` is now `early_turn.py`.
+- **Kept on purpose:** the Tkinter window in `launcher/app.py` (fallback when the web window cannot start), `SETTLE_CHECKS` and `COMPACT_PROMPT_TEXT` (new, a way back if a mod causes trouble), `split_turn` and `building_shortlist` (offered in the app).
+
+## 27 December 2026: old planning options removed (`cut2_early_vanilla_terra`)
+
+- **Removed at the user's request, without a fallback:** the app options "Turn planning" (`building_shortlist`, `split_turn`) and "Pre-plan while others play", with `split_turn.py`, `TURN_PLANNING_MODES`, `SPECULATIVE_PREPLAN_ENABLED`, `--pre-plan`, the check whether an old draft still fits, and its re-plan prompt. Unknown settings in a saved profile are ignored. `speculative_plan_step1` is now `draft_turn`; `test_opt_in_turn_planning.py` is now `test_directed_movement.py`.
+- The prompts of the normal mode are unchanged (same checksum over 64 prompts). The guard `expected_held_turn` stays in the bridge's Lua; Python no longer uses it.
+- **Live, Terra low, 3 vanilla turns:** no errors, all 6 drafts used, saves restored. End Turns 45 / 47 / 43 s; `roll1_early_vanilla_terra` had 37 / 29 / 35 s on the same turns. Attila's own part was the same (about 24 s). The LLM turns took longer: more follow-up checks, slower calls, and a late call to the drafting session on 3 of 3 West Rome turns (1 of 3 there; 2 to 4 of 6 in other runs) for reasons the rules already had, such as too little gold for a drafted recruit. So 33 s is a good run, not the usual value.
+
+## 27 December 2026: last unused code removed (`final_early_vanilla_helium`)
+
+- One read-only review of the whole repository; every claim was checked before anything was removed: statistics of the shared conversation that nobody read, unused constants and parameters, the never offered `new_plan` answer, and `ai_agent/faction_ai/HOW_IT_WORKS.md` (described Scotland prompts that do not exist; `docs/agents/architecture.md` covers it). The report key `speculative` is now `draft_status`. `build_release.py` names nine newer modules; no release was built to test it.
+- **Live, Gemini Helium low, 2 vanilla turns:** no errors, all 4 drafts used, the shared conversation continued on turn 2, 42 of 42 game actions accepted, saves restored. End Turns 52 / 35 s.
+- **Left for later:** the diplomacy offer prompt is written twice in `planner.py` (65 equal lines), likewise part of the strategy prompt; the switches `AGY_JSON_SCHEMA`, `WAR_MODEL` / `WAR_THINKING` and `PEACEFUL_OBSERVER_FACTION` never leave their default.

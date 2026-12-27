@@ -10,10 +10,8 @@ from typing import Any
 
 from . import config
 from .briefing import classify_building_category, rank_and_diversify_build_options
-from .memory import memory_for_prompt
 from .planner import (
     DIRECTED_MOVEMENT_RULES,
-    EARLY_DIPLOMACY_RULES,
     _COMPACT_JSON,
     _compact_notable_factions_for_prompt,
     _compact_our_faction_for_prompt,
@@ -779,14 +777,9 @@ def build_governor_prompt(
         rules += "\n" + DIRECTED_MOVEMENT_RULES
     ascii_map = str(gov_briefing.get("ascii_map") or "").strip()
     b_json = {k: v for k, v in gov_briefing.items() if k not in ("ascii_map", "player_faction_key")}
-    if config.COMPACT_NOTABLE_FACTIONS and isinstance(b_json.get("notable_factions"), list):
+    if isinstance(b_json.get("notable_factions"), list):
         b_json["notable_factions"] = _compact_notable_factions_for_prompt(b_json["notable_factions"])
-    elif isinstance(b_json.get("notable_factions"), list):
-        b_json["notable_factions"] = [
-            ({k: v for k, v in fac.items() if k != "is_human_player"} if isinstance(fac, dict) else fac)
-            for fac in b_json["notable_factions"]
-        ]
-    if config.COMPACT_OUR_FACTION and isinstance(b_json.get("our_faction"), dict):
+    if isinstance(b_json.get("our_faction"), dict):
         b_json["our_faction"] = _compact_our_faction_for_prompt(b_json["our_faction"])
 
     b_json, ascii_map = _shorten(b_json, ascii_map)
@@ -892,13 +885,8 @@ def build_emperor_prompt(
     emperor_our["armies"] = compact_armies
 
     nfs = briefing.get("notable_factions") or []
-    if config.COMPACT_NOTABLE_FACTIONS and isinstance(nfs, list):
+    if isinstance(nfs, list):
         nfs = _compact_notable_factions_for_prompt(nfs)
-    elif isinstance(nfs, list):
-        nfs = [
-            ({k: v for k, v in fac.items() if k != "is_human_player"} if isinstance(fac, dict) else fac)
-            for fac in nfs
-        ]
 
     payload: dict[str, Any] = {
         "turn": briefing.get("turn"),
@@ -936,9 +924,6 @@ def build_emperor_prompt(
     if briefing.get("directed_movement"):
         emp_rules += "\n" + DIRECTED_MOVEMENT_RULES
         payload["ongoing_marches"] = briefing.get("ongoing_marches") or []
-    if briefing.get("early_diplomacy"):
-        emp_rules += "\n" + EARLY_DIPLOMACY_RULES
-        payload["early_diplomacy"] = briefing["early_diplomacy"]
     ruler_block = format_leader_profile_block(briefing)
     emp_intruder_clause = "address `home_raid` intruders if dangerous, " if emp_war_init else ""
     sections = [

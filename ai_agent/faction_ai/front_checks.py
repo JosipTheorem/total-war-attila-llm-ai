@@ -15,8 +15,9 @@ import math
 import re
 from typing import Any
 
-from . import config, planner, prompt_format, two_part_turn
-from .change_filter import army_changes, urgent_changes
+from . import config, planner, prompt_format, early_turn
+from .change_filter import army_changes, urgent_changes, worth_a_call
+from .executor import recruit_cost
 from .plan_ahead import diff_view, idle_armies, is_drift
 
 _COMPACT_JSON: dict[str, Any] = {"ensure_ascii": True, "separators": (",", ":")}
@@ -24,7 +25,7 @@ SAME_FRONT_TILES = 40.0  # one march: armies this close can support each other
 MAX_AGENTS = 4
 SEEN_TILES = 60.0  # what an agent is shown around its armies and cities
 _NOT_FOR_FRONTS = ("- Memory & strategy", "- Economy & spending", "- Diplomacy & attitude", "- Ruler & faction identity")
-_MAP_PATCH = re.compile(r"TACTICAL PATCH \(\w=([^)]*)\).*?(?=\n\s*\n|\nTACTICAL PATCH|\Z)", re.S)
+_MAP_PATCH = re.compile(r"TACTICAL PATCH \(([^)]*)\).*?(?=\n\s*\n|\nTACTICAL PATCH|\Z)", re.S)
 
 
 def _xy(row: dict[str, Any]) -> tuple[float, float] | None:
@@ -64,7 +65,8 @@ def split_fronts(before: dict[str, Any], now: dict[str, Any], orders: list[dict[
                 join([a["cqi"], b["cqi"]])
     targets: dict[Any, list[Any]] = {}
     for order in orders:
-        join([order.get("cqi"), order.get("target_cqi"), *(order.get("support_cqis") or [])])
+        support = order.get("support_cqis")
+        join([order.get("cqi"), order.get("target_cqi"), *(support if isinstance(support, list) else [])])
         if order.get("cqi") is not None and (goal := order.get("target_cqi") or order.get("target_region_key")):
             targets.setdefault(goal, []).append(order["cqi"])
     for ids in targets.values():
@@ -73,7 +75,10 @@ def split_fronts(before: dict[str, Any], now: dict[str, Any], orders: list[dict[
     groups: dict[int, set[int]] = {}
     for cqi in armies:
         groups.setdefault(find(cqi), set()).add(cqi)
-    fronts = [{"cqis": cqis, "places": [p for c in cqis if (p := _xy(armies[c]))], "regions": set()} for cqis in groups.values()]
+    fronts = [
+        {"cqis": cqis, "places": [p for c in cqis if (p := _xy(armies[c]))], "regions": set(), "factions": set()}
+        for cqis in groups.values()
+    ]
     for region in [*_own(before, "regions"), *_own(now, "regions")]:
         if fronts:
             min(fronts, key=lambda f: _near(region, f["places"]))["regions"].add(region.get("key"))
@@ -121,11 +126,18 @@ def _front_view(view: dict[str, Any], front: dict[str, Any]) -> dict[str, Any]:
 
 
 def front_orders(front: dict[str, Any], orders: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    return [o for o in orders if o.get("cqi") in front["cqis"]
-            or (o.get("cqi") is None and o.get("region_key") in front["regions"])]
+    factions = front.get("factions") or set()
+    return [
+        o for o in orders
+        if o.get("cqi") in front["cqis"]
+        or (o.get("cqi") is None and o.get("region_key") in front["regions"])
+        or (o.get("cqi") is None and o.get("region_key") is None and o.get("target_faction_key") in factions)
+    ]
 
 
-def _neighbours(before: dict[str, Any], now: dict[str, Any], places: list[tuple[float, float]]) -> list[dict[str, Any]]:
+def _neighbours(
+    before: dict[str, Any], now: dict[str, Any], places: list[tuple[float, float]], *, targets: set[Any] = frozenset(),
+) -> list[dict[str, Any]]:
     """Other factions near the front, as they are now. A moved army also shows where the draft saw it."""
     old = {a["cqi"]: a for f in _tactical(before) for a in f.get("armies") or [] if a.get("cqi") is not None}
     seen: set[Any] = set()
@@ -133,9 +145,10 @@ def _neighbours(before: dict[str, Any], now: dict[str, Any], places: list[tuple[
     for faction in _tactical(now):
         armies = []
         for army in faction.get("armies") or []:
-            seen.add(army.get("cqi"))
-            was = old.get(army.get("cqi"))
-            if min(_near(army, places), _near(was or {}, places)) > SEEN_TILES:
+            cqi = army.get("cqi")
+            seen.add(cqi)
+            was = old.get(cqi)
+            if cqi not in targets and min(_near(army, places), _near(was or {}, places)) > SEEN_TILES:
                 continue
             row = {k: v for k, v in army.items() if k != "reinf"}
             if was is None:
@@ -143,12 +156,15 @@ def _neighbours(before: dict[str, Any], now: dict[str, Any], places: list[tuple[
             elif (_xy(was), _xy(army)) != (None, None) and _xy(was) != _xy(army):
                 row["was_at"] = [was.get("x"), was.get("y")]
             armies.append(row)
-        regs = [{k: v for k, v in r.items() if k != "reinf"} for r in faction.get("regs") or [] if _near(r, places) <= SEEN_TILES]
+        regs = [
+            {k: v for k, v in r.items() if k != "reinf"} for r in faction.get("regs") or []
+            if r.get("key") in targets or _near(r, places) <= SEEN_TILES
+        ]
         if armies or regs:
             out.append({**{k: faction[k] for k in ("key", "rel", "wars", "allies") if k in faction},
                         **({"armies": armies} if armies else {}), **({"regs": regs} if regs else {})})
     gone = [{"cqi": c, "name": a.get("name"), "was_at": [a.get("x"), a.get("y")]} for c, a in old.items()
-            if c not in seen and _near(a, places) <= SEEN_TILES]
+            if c not in seen and (c in targets or _near(a, places) <= SEEN_TILES)]
     return out + ([{"no_longer_visible": gone}] if gone else [])
 
 
@@ -157,8 +173,9 @@ def front_reports(
     holdings: dict[str, list[Any]],
 ) -> list[dict[str, Any]]:
     """One entry per front. `reasons` says why an agent is needed; without reasons its drafted orders stand.
+    `changes` can then still hold news that was not worth a call.
 
-    `before` and `now` are two_part_turn._military_view of the draft and of the faction's turn. `orders` are all drafted
+    `before` and `now` are early_turn._military_view of the draft and of the faction's turn. `orders` are all drafted
     army orders, `problems` the ones that are impossible now ({"order", "reason"}). `holdings` is
     plan_ahead.changed_holdings of the full briefings: a view can also just stop listing a quiet city.
     """
@@ -166,11 +183,53 @@ def front_reports(
     reports = []
     fronts = split_fronts(before, now, orders)
     known = {key for front in fronts for key in front["regions"]}
-    if fronts:  # new armies in quiet cities that the view does not place on the map
-        fronts[0]["regions"] |= {o["region_key"] for o in orders if o.get("region_key") and o["region_key"] not in known}
+    if fronts:  # new armies and quiet interior city losses/gains not placed on the map by the view
+        extra_regions = {o["region_key"] for o in orders if o.get("region_key") and o["region_key"] not in known}
+        for hkey in ("cities_lost", "cities_gained"):
+            extra_regions |= {r for r in holdings.get(hkey) or [] if r and r not in known}
+        fronts[0]["regions"] |= extra_regions
     cities = {r.get("key"): p for view in (before, now) for r in _own(view, "regions") if (p := _xy(r))}
     for front in fronts:
         front["area"] = [*front["places"], *(cities[k] for k in front["regions"] if k in cities)]
+    if fronts:
+        # Assign faction-level war/treaty orders to the front targeting or closest to that faction.
+        target_owner: dict[Any, str] = {}
+        faction_spots: dict[str, list[tuple[float, float]]] = {}
+        for view in (before, now):
+            for fac in _tactical(view):
+                fk = fac.get("key")
+                if not fk:
+                    continue
+                for row in fac.get("armies") or []:
+                    if row.get("cqi") is not None:
+                        target_owner[row["cqi"]] = fk
+                    if p := _xy(row):
+                        faction_spots.setdefault(fk, []).append(p)
+                for row in fac.get("regs") or []:
+                    if row.get("key"):
+                        target_owner[row["key"]] = fk
+                    if p := _xy(row):
+                        faction_spots.setdefault(fk, []).append(p)
+        for order in orders:
+            if order.get("cqi") is None and order.get("region_key") is None and (fk := order.get("target_faction_key")):
+                owner = next(
+                    (f for f in fronts if any(
+                        o.get("cqi") in f["cqis"] and (
+                            o.get("target_faction_key") == fk
+                            or target_owner.get(o.get("target_cqi")) == fk
+                            or target_owner.get(o.get("target_region_key")) == fk
+                        )
+                        for o in orders
+                    )),
+                    None,
+                )
+                if owner is None and faction_spots.get(fk):
+                    spots = faction_spots[fk]
+                    owner = min(
+                        fronts,
+                        key=lambda f: min((math.dist(p, q) for p in spots for q in f["area"]), default=math.inf),
+                    )
+                (owner or fronts[0])["factions"].add(fk)
     enemies = {f.get("key") for view in (before, now) for f in _tactical(view) if f.get("rel") == "at_war"}
     for front in fronts:
         old, new = _front_view(before, front), _front_view(now, front)
@@ -187,15 +246,15 @@ def front_reports(
             news.get("our_faction", {}).get(kind, {}).pop("gone", None)  # real losses are in `held`
         news["our_faction"] = {k: v for k, v in (news.get("our_faction") or {}).items() if v}
         news = {k: v for k, v in news.items() if v}
+        wakes = worth_a_call(news, old, new, mine)
         invalid = [p for p in problems if p.get("order") in mine]
         idle_before = {a["cqi"] for a in idle_armies(mine, old)}
         idle = [a for a in idle_armies([o for o in mine if o not in bad], new) if a["cqi"] not in idle_before]
-        reasons = [*news, *(["impossible_orders"] if invalid else []), *(["free_armies"] if idle else [])]
-        places = [p for r in [*new["our_faction"]["armies"], *new["our_faction"]["regions"]] if (p := _xy(r))]
+        reasons = [*wakes, *(["impossible_orders"] if invalid else []), *(["free_armies"] if idle else [])]
         reports.append({
             "front": front, "reasons": reasons, "orders": mine, "problems": invalid, "idle": idle, "changes": news,
             "armies": new["our_faction"]["armies"], "regions": new["our_faction"]["regions"],
-            "neighbours": _neighbours(before, now, places),
+            "neighbours": _neighbours(before, now, front["area"], targets=targets),
         })
     return reports
 
@@ -212,10 +271,13 @@ def share_out(reports: list[dict[str, Any]], limit: int = MAX_AGENTS) -> list[di
         changes: dict[str, Any] = {"parts": [*(a["changes"].get("parts") or [a["changes"]]), *(b["changes"].get("parts") or [b["changes"]])]}
         neighbours = a["neighbours"] + [n for n in b["neighbours"] if n not in a["neighbours"]]
         todo = [{
-            "front": {**{k: a["front"][k] | b["front"][k] for k in ("cqis", "regions")},
-                      "places": a["front"]["places"] + b["front"]["places"]},
+            "front": {
+                **{k: a["front"].get(k, set()) | b["front"].get(k, set()) for k in ("cqis", "regions", "factions")},
+                "places": a["front"]["places"] + b["front"]["places"],
+            },
             "reasons": sorted({*a["reasons"], *b["reasons"]}), "changes": changes, "neighbours": neighbours,
             **{k: a[k] + b[k] for k in ("orders", "problems", "idle", "armies", "regions")},
+            **({"gold": a["gold"] + b["gold"]} if "gold" in a else {}),
         }, *rest]
     return todo
 
@@ -229,7 +291,7 @@ def _own_changes(changes: dict[str, Any]) -> Any:
 
 def build_front_system_prompt() -> str:
     """The same for every front and turn, so that all calls can share the cached text."""
-    rules = [line for line in two_part_turn._rule_lines() if not line.startswith(_NOT_FOR_FRONTS)]
+    rules = [line for line in early_turn._rule_lines() if not line.startswith(_NOT_FOR_FRONTS)]
     return "\n".join([
         planner.BASE_SYSTEM_ROLE, "",
         "You check the drafted orders of one front just before they are sent. The ruler planned the whole turn a short while "
@@ -243,7 +305,7 @@ def build_front_system_prompt() -> str:
         "should not be sent.",
         "- Drafted orders you do not mention are sent as they are. Orders listed as not possible are dropped: that army does "
         "nothing this turn unless you give it a new order.",
-        "", "Order types:", *two_part_turn._army_order_examples(),
+        "", "Order types:", *early_turn._army_order_examples(),
         "", "Rules:", *rules, *planner.DIRECTED_MOVEMENT_RULES.splitlines(),
         "- War: attack only factions in `at_war_with`; an attack on anyone else is refused. `declare_war` only outside `at_war_with`. `break_treaty` cancels a treaty; trade and military access end by "
         "themselves on `declare_war`.",
@@ -266,7 +328,10 @@ def build_front_prompt(
         })
         armies, regions = view["our_faction"]["armies"], view["our_faction"]["regions"]
         neighbours = view["notable_factions"]["tactical"]
-    patches = [m.group(0) for m in _MAP_PATCH.finditer(ascii_map) if m.group(1) in names]
+    patches = [
+        m.group(0) for m in _MAP_PATCH.finditer(ascii_map)
+        if any(part.split("=", 1)[-1].strip() in names for part in m.group(1).split(" + "))
+    ]
     return "\n".join([
         f"=== TURN {turn}: {faction.get('name')} ({faction.get('key')}), ONE FRONT ===",
         f"At war with: {', '.join(faction.get('at_war_with') or []) or 'nobody'}.",
@@ -294,6 +359,18 @@ def ruler_intent(plan: dict[str, Any], memory: dict[str, Any]) -> dict[str, Any]
             "strategy": strategy.get("focus"), "avoid": strategy.get("avoid")}
 
 
+def front_gold(gold: int, reports: list[dict[str, Any]], now: dict[str, Any]) -> list[int]:
+    """Recruitment gold per front: what its drafted recruits cost plus a share, by armies, of what is left over.
+
+    When the drafted recruits together cost more than there is, every front gets the same part of its costs.
+    """
+    costs = [recruit_cost(r["orders"], now) for r in reports]
+    armies, total = max(1, len(_own(now, "armies"))), sum(costs)
+    if total > gold:
+        return [int(max(0, gold) * cost / total) for cost in costs]
+    return [cost + int((gold - total) * len(r["armies"]) / armies) for cost, r in zip(costs, reports)]
+
+
 def front_prompts(
     plan: dict[str, Any], before: dict[str, Any], now: dict[str, Any], *, orders: list[dict[str, Any]],
     problems: list[dict[str, Any]], holdings: dict[str, list[Any]], gold: int, turn: Any, memory: dict[str, Any],
@@ -304,12 +381,13 @@ def front_prompts(
     `quiet`: the fronts where nothing changed instead, one by one, in case something happens there later in the turn.
     """
     own = now.get("our_faction") or {}
-    armies = max(1, len(own.get("armies") or []))
-    rules = [r for r in rules if not r.startswith(two_part_turn._ECONOMY_SITUATIONS + two_part_turn._NOT_ARMY_SITUATIONS)]
+    rules = [r for r in rules if not r.startswith(early_turn._ECONOMY_SITUATIONS)]
     reports = front_reports(before, now, orders=orders, problems=problems, holdings=holdings)
+    for report, share in zip(reports, front_gold(gold, reports, now)):
+        report["gold"] = share
     todo = [r for r in reports if not r["reasons"]] if quiet else share_out(reports)
     return [(report, build_front_prompt(
-        report, turn=turn, faction=own, intent=ruler_intent(plan, memory), gold=int(gold * len(report["armies"]) / armies),
+        report, turn=turn, faction=own, intent=ruler_intent(plan, memory), gold=report["gold"],
         elsewhere=[
             {k: o[k] for k in ("type", "cqi", "target_cqi", "target_region_key", "target_faction_key", "x", "y") if k in o}
             for o in orders if o not in report["orders"] and o.get("type") not in ("recruit_unit", "hold")],
@@ -320,15 +398,38 @@ def front_prompts(
 def join_answers(plan: dict[str, Any], answers: list[tuple[dict[str, Any], dict[str, Any]]]) -> dict[str, Any]:
     """The agents' answers as one review of the draft. An agent cannot order armies of another front."""
     orders, cancel, notes = [], [], []
+    all_regions = {r for rep, _ in answers for r in rep["front"].get("regions") or ()}
+    all_factions = {f for rep, _ in answers for f in rep["front"].get("factions") or ()}
     for report, answer in answers:
         front = report["front"]
+        front_regions = front.get("regions") or set()
+        front_factions = front.get("factions") or set()
         for order in answer.get("orders") or []:
-            if isinstance(order, dict) and (order.get("cqi") is None or order["cqi"] in front["cqis"]) and order not in (
-                    o for o in orders if o.get("type") in ("declare_war", "break_treaty")):
+            if not isinstance(order, dict):
+                continue
+            if order.get("cqi") is not None:
+                if order["cqi"] not in front["cqis"]:
+                    continue
+            elif order.get("type") == "raise_army" and order.get("region_key") not in front_regions:
+                continue
+            if order not in (o for o in orders if o.get("type") in ("declare_war", "break_treaty")):
                 orders.append(order)
         own = {str(cqi) for cqi in front["cqis"]}  # a number is an army; names are cities or factions
-        cancel += [c for c in answer.get("cancel") or [] if isinstance(c, (int, str)) and (str(c) in own or not str(c).isdigit())] \
-            if isinstance(answer.get("cancel"), list) else []
+        if isinstance(answer.get("cancel"), list):
+            for c in answer["cancel"]:
+                if not isinstance(c, (int, str)):
+                    continue
+                if str(c).isdigit():
+                    if str(c) in own:
+                        cancel.append(c)
+                elif c in all_regions:
+                    if c in front_regions:
+                        cancel.append(c)
+                elif c in all_factions:
+                    if c in front_factions:
+                        cancel.append(c)
+                else:
+                    cancel.append(c)
         if isinstance(answer.get("note"), str) and answer["note"].strip():
             notes.append(answer["note"].strip())
     review: dict[str, Any] = {"orders": orders, "cancel": cancel}
@@ -368,9 +469,10 @@ def split_followup(delta: dict[str, Any], fronts: list[dict[str, Any]]) -> list[
 
     raised = set()
     for army in changed:
-        if army.get("cqi") not in known:
-            fronts[closest(army)]["cqis"].add(army["cqi"])
-            raised.add(army["cqi"])
+        cqi = army.get("cqi")
+        if isinstance(cqi, int) and cqi not in known:
+            fronts[closest(army)]["cqis"].add(cqi)
+            raised.add(cqi)
     regions = {key: i for i, f in enumerate(fronts) for key in f["regions"]}
     triggers = set(delta.get("triggers") or [])
     seen: dict[int, dict[str, list[Any]]] = {i: {} for i in spots}

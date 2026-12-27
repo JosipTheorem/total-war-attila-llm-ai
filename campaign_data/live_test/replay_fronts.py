@@ -15,7 +15,7 @@ from pathlib import Path
 
 from replay_army_checks import CHANGES_HEAD, MEMORY_HEAD, apply_changes
 from replay_models import RUNS_ROOT, _ask, _facts, _read
-from ai_agent.faction_ai import front_checks, two_part_turn
+from ai_agent.faction_ai import front_checks, early_turn
 from ai_agent.faction_ai.plan_ahead import apply_review
 from ai_agent.faction_ai.planner import extract_json_object
 
@@ -34,10 +34,10 @@ def load(label: str, cases: set[tuple[str, int]] | None) -> list[dict]:
             continue
         text = find("model_request").get("prompt") or ""
         memory = json.JSONDecoder().raw_decode(draft["prompt"].split(MEMORY_HEAD, 1)[1].lstrip())[0]
-        before = two_part_turn._military_view(_facts(draft["prompt"]), draft["army_gold"])
+        before = early_turn._military_view(_facts(draft["prompt"]), draft["army_gold"])
         changes = json.JSONDecoder().raw_decode(text.split(CHANGES_HEAD, 1)[1])[0] if CHANGES_HEAD in text else {}
         now = apply_changes(before, {k: v for k, v in changes.items() if k in before})
-        orders = two_part_turn.part_orders(draft["plan"]["orders"], economy=False)
+        orders = early_turn.part_orders(draft["plan"]["orders"], economy=False)
         check = find("early_check") or {}
         out.append({
             "name": name, "turn": turn, "before": before, "now": now, "orders": orders, "draft": draft, "memory": memory,

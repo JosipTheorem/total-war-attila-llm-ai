@@ -22,7 +22,6 @@ app_paths.ensure_runtime_sys_paths()
 REPO_ROOT = app_paths.bundle_root()
 STATE_READER_DIR = app_paths.state_reader_dir()
 STATE_WRITER_DIR = app_paths.state_writer_dir()
-START_GAME_DIR = REPO_ROOT / "game_controler" / "start_game_continue"
 
 import write as sw_write  # noqa: E402
 from launch_continue import (  # noqa: E402

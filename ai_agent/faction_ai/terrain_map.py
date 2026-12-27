@@ -27,7 +27,6 @@ CGT_MARSH = 3
 CGT_LIGHT_FOREST = 4
 CGT_JUNGLE = 5
 CGT_HILLY_LIGHT_FOREST = 6
-CGT_HILLS = 7
 CGT_MOUNTAIN = 8
 CGT_GRASSLAND = 9
 CGT_DESERT = 10
@@ -968,10 +967,7 @@ def render_briefing_maps(
     max_patches: int = 2,
 ) -> str:
     """Render clean land/sea strategic theater + larger merged 1:1 tactical patch(es) when needed."""
-    from . import config as _cfg
-
-    mode = str(getattr(_cfg, "TERRAIN_MAP_MODE", "standard") or "standard").strip().lower()
-    if mode == "off" or tmap.width <= 0 or tmap.height <= 0:
+    if tmap.width <= 0 or tmap.height <= 0:
         return ""
     labels_by_pt: dict[tuple[int, int], list[tuple[int, str]]] = {}
     markers, own_armies_by_cqi = _entity_overlays(
@@ -1008,7 +1004,7 @@ def render_briefing_maps(
         and patches[0][2] <= min(pt[1] for pt in in_bbox_pts)
         and patches[0][4] >= max(pt[1] for pt in in_bbox_pts)
     )
-    if mode != "tactical_only" and (span_x > 46 or span_y > 24 or not patches) and not single_patch_covers_all:
+    if (span_x > 46 or span_y > 24 or not patches) and not single_patch_covers_all:
         ov = _render_overview_block(
             tmap,
             markers,

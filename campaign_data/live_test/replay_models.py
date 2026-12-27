@@ -1,14 +1,10 @@
 """Ask several models the same recorded turn prompt, then have a judge score the plans blind (no game needed).
 
     python campaign_data/live_test/replay_models.py ask <run label> --turns 95,97 [--arms model:effort,...] [--repeats 2]
-    python campaign_data/live_test/replay_models.py review <run label> --arms model:effort:style,...
     python campaign_data/live_test/replay_models.py judge <run label> [--judge model:effort] [--passes 2]
     python campaign_data/live_test/replay_models.py report <run label>
 
 Prompts come from the run's turn-audit.jsonl. Uses the normal Claude app login and the plan's quota.
-`review` needs a shadow run: it repeats draft + review from the recorded early and real prompts. Styles: "patch" returns
-only changes to the draft, "full" writes the final plan anew, knowing the draft and the changes.
-"Shadow" plans of the same turns (draft, reviewed draft, played plan) can be judged along with --with-shadow.
 Results: runs/<label>/replay_plans.jsonl and replay_scores.jsonl.
 """
 
@@ -31,7 +27,6 @@ if str(REPO_ROOT) not in sys.path:
 
 from read_compact_prompt import expand_facts  # noqa: E402
 from ai_agent.claude_agent.client import ClaudeSession  # noqa: E402
-from ai_agent.faction_ai.plan_ahead import apply_review, build_review_prompt, diff_view, is_drift  # noqa: E402
 from ai_agent.faction_ai.planner import extract_json_object  # noqa: E402
 
 RUNS_ROOT = Path(__file__).resolve().parent / "runs"
@@ -64,8 +59,6 @@ def first_prompts(label: str) -> dict[tuple[str, int], dict[str, Any]]:
                 found.setdefault(key, {"system": row.get("system_prompt") or "", "prompt": row["prompt"]})
             elif row["event"] == "model_result" and row.get("step") == 1 and row.get("round") == 1 and key in found:
                 found[key].setdefault("played", row["plan"])
-            elif row["event"] == "shadow_review" and key in found:
-                found[key].update(draft=row["draft_plan"], reviewed=row.get("merged"), early_prompt=row["draft_prompt"])
     return found
 
 
@@ -98,56 +91,6 @@ def _facts(prompt: str) -> dict[str, Any]:
         except ValueError:
             start += 2
     return expand_facts(max(found, key=lambda v: len(json.dumps(v))))
-
-
-def _drop_unlisted_builds(orders: list[dict[str, Any]], facts: dict[str, Any]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    listed = {(reg.get("key"), str(opt.get("slot_index")), opt.get("building_key"))
-              for reg in facts["our_faction"].get("regions") or [] for opt in reg.get("build_options") or []}
-    listed |= {(o.get("region_key"), str(o.get("slot_index")), o.get("building_key"))
-               for o in (facts["our_faction"].get("interior_summary") or {}).get("top_interior_upgrades") or []}
-    def bad(o: dict[str, Any]) -> bool:
-        return o.get("type") == "construct_building" and (
-            o.get("region_key"), str(o.get("slot_index")), o.get("building_key")) not in listed
-    return [o for o in orders if not bad(o)], [{"order": o, "reason": "not in build_options now"} for o in orders if bad(o)]
-
-
-FULL_STYLE = (
-    "\n\nInstead of patching the draft, now write your final plan for this turn: the complete usual JSON with every order "
-    "you want sent. Reuse what still fits from the draft."
-)
-
-
-def review(args: argparse.Namespace) -> None:
-    prompts = {k: v for k, v in first_prompts(args.label).items() if v.get("early_prompt")}
-    turns = {int(t) for t in args.turns.split(",")} if args.turns else {t for _, t in prompts}
-    jobs = [(rep, key, arm) for rep in range(1, args.repeats + 1) for key in prompts if key[1] in turns
-            for arm in args.arms.split(",")]
-
-    def work(rep: int, key: tuple[str, int], arm: str) -> dict[str, Any]:
-        model, effort, style = arm.split(":")
-        item, row = prompts[key], {"arm": arm, "faction": key[0], "turn": key[1], "repeat": rep}
-        session = ClaudeSession(model=model, thinking=effort, timeout=args.timeout, system_prompt=item["system"])
-        try:
-            started = time.monotonic()
-            draft = extract_json_object(session.ask(item["early_prompt"]))
-            row["draft_seconds"] = round(time.monotonic() - started, 2)
-            live = _facts(item["prompt"])
-            kept, invalid = _drop_unlisted_builds(draft["orders"], live)
-            question = build_review_prompt(diff_view(_facts(item["early_prompt"]), live, is_drift), invalid)
-            started = time.monotonic()
-            answer = extract_json_object(session.ask(question + (FULL_STYLE if style == "full" else "")))
-            row["seconds"] = round(time.monotonic() - started, 2)
-            row["usage"] = session.last_usage or {}
-            row["plan"] = answer if style == "full" else apply_review({**draft, "orders": kept}, answer)
-            row["orders"], row["unknown_ids"] = len(row["plan"]["orders"]), 0
-        except Exception as exc:  # noqa: BLE001
-            row["error"] = f"{type(exc).__name__}: {exc}"
-        finally:
-            session.close()
-        return row
-
-    print(f"{len(jobs)} draft + review sessions")
-    _run_all(jobs, work, RUNS_ROOT / args.label / "replay_plans.jsonl", args.workers)
 
 
 def _run_all(jobs: list[tuple], work, out: Path, workers: int) -> None:
@@ -190,11 +133,6 @@ def judge(args: argparse.Namespace) -> None:
     for row in _read(RUNS_ROOT / args.label / "replay_plans.jsonl"):
         if row.get("plan"):
             entries.setdefault((row["faction"], row["turn"]), []).append((row["arm"], row["plan"]))
-    if args.with_shadow:
-        for key, item in prompts.items():
-            for name in ("played", "draft", "reviewed"):
-                if item.get(name) and item.get("draft"):
-                    entries.setdefault(key, []).append((name, item[name]))
     model, effort = args.judge.split(":")
     jobs = [(number, key) for number in range(1, args.passes + 1) for key in entries]
 
@@ -249,18 +187,17 @@ def report(args: argparse.Namespace) -> None:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("action", choices=("ask", "review", "judge", "report"))
+    ap.add_argument("action", choices=("ask", "judge", "report"))
     ap.add_argument("label")
     ap.add_argument("--turns", help="Comma-separated campaign turns (default: all recorded).")
     ap.add_argument("--arms", default=ARMS)
     ap.add_argument("--repeats", type=int, default=1)
     ap.add_argument("--judge", default="claude-opus-5-6:medium")
     ap.add_argument("--passes", type=int, default=1)
-    ap.add_argument("--with-shadow", action="store_true")
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--timeout", type=float, default=300.0)
     args = ap.parse_args()
-    {"ask": ask, "review": review, "judge": judge, "report": report}[args.action](args)
+    {"ask": ask, "judge": judge, "report": report}[args.action](args)
     return 0
 
 

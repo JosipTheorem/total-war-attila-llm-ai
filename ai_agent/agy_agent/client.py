@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import argparse
 import atexit
-import functools
 import json
 import os
 import queue
@@ -41,17 +40,6 @@ GAME_AGENT_NAME = "tw_game"
 GAME_SYSTEM_PROMPT = (
     "You are a strategy AI for a faction in the game Total War: ATTILA. "
     "Follow the user's instructions exactly. When asked for JSON, reply with only that JSON."
-)
-GAME_AGENT_FILE = (
-    "---\n"
-    f"name: {GAME_AGENT_NAME}\n"
-    "description: Total War ATTILA faction strategy AI (no tools)\n"
-    "tools: []\n"
-    "mainAgent: true\n"
-    "subagent: false\n"
-    "model: inherit\n"
-    "---\n"
-    f"{GAME_SYSTEM_PROMPT}\n"
 )
 GENERIC_JSON_SCHEMA = '{"type":"object"}'
 _USAGE_KEYS = ("input_tokens", "cache_read_tokens", "thinking_tokens", "output_tokens", "total_tokens")
@@ -641,13 +629,16 @@ class AgySession:
             try:
                 line = self._lines.get(timeout=min(0.25, remaining))
             except queue.Empty:
-                if self._proc.poll() is not None and self._lines.empty():
+                proc = self._proc
+                if proc is None or (proc.poll() is not None and self._lines.empty()):
                     detail = "".join(self._stderr_chunks).strip()[-300:]
-                    raise RuntimeError(f"agy session ended without result (exit {self._proc.returncode}): {detail}")
+                    rc = proc.returncode if proc is not None else None
+                    raise RuntimeError(f"agy session ended without result (exit {rc}): {detail}")
                 continue
             if line is None:
                 detail = "".join(self._stderr_chunks).strip()[-300:]
-                rc = self._proc.poll()
+                proc = self._proc
+                rc = proc.poll() if proc is not None else None
                 raise RuntimeError(f"agy stream closed before result (exit {rc}): {detail}")
             s = line.strip()
             if not s:
@@ -674,7 +665,7 @@ class AgySession:
             # A pre-warmed or freshly spawned agy process can occasionally exit before accepting
             # its first message (e.g. transient empty conversation id / broken pipe). Retry once
             # cleanly on a fresh process when no conversation context has been built yet.
-            if self._turns_completed == 0 and any(
+            if not self._closed and self._turns_completed == 0 and any(
                 tok in str(exc).lower()
                 for tok in (
                     "exited unexpectedly",
@@ -692,8 +683,10 @@ class AgySession:
 
     def close(self, *, kill: bool = False) -> None:
         self._closed = True
-        proc, workdir, owns_workdir, executable = self._proc, self._workdir, self._owns_workdir, self._executable
-        self._proc, self._workdir, self._owns_workdir = None, None, False
+        proc, reader, workdir, owns_workdir, executable = (
+            self._proc, self._reader_thread, self._workdir, self._owns_workdir, self._executable,
+        )
+        self._proc, self._reader_thread, self._workdir, self._owns_workdir = None, None, None, False
         if proc is not None:
             try:
                 if proc.stdin and not proc.stdin.closed:
@@ -707,6 +700,8 @@ class AgySession:
                     kill = True
             if kill and proc.poll() is None:
                 kill_process_tree(proc, wait_s=2.0)
+        if reader is not None and reader.is_alive() and reader is not threading.current_thread():
+            reader.join(timeout=0.5)
         with self._conv_lock:
             conv_ids = list(self._conversation_ids)
             self._conversation_ids.clear()

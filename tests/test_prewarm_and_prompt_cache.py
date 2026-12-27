@@ -685,7 +685,6 @@ class TestPrewarmPoolAndWatchTurnsEdgeCases(unittest.TestCase):
                     memory_file=m0,
                     state_file=s_path,
                     additional_factions=additional,
-                    parallel_fanout=False,
                     lock_native_diplomacy=False,
                     check_running=False,
                     arm_fn=lambda fk, **_kw: ({"command_id": f"h-{fk}"}, {}),

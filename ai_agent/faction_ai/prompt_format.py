@@ -22,7 +22,7 @@ _ROLE_SHORT = {
     "cavalry": "cav", "inf_melee": "inf", "inf_ranged": "rng", "artillery": "art", "siege": "sge", "other": "oth",
 }
 
-# One line: two_part_turn.py and front_checks.py pick rules by line.
+# One line: early_turn.py and front_checks.py pick rules by line.
 _BUILD_LEGEND = (
     '`build_options` "slot_index:u|n:building_key:cost g/turns t[/upk upkeep_cost]", u = upgrade of the building now in '
     "that slot, n = new building in an empty slot. "

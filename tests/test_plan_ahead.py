@@ -70,10 +70,6 @@ class ReviewTests(unittest.TestCase):
         out = pa.apply_review(self.draft, {"orders": [], "cancel": [2, "r", "f"]})
         self.assertEqual(out["orders"], self.draft["orders"][:2])
 
-    def test_new_plan_drops_the_draft(self):
-        hold = {"type": "hold", "cqi": 2}
-        self.assertEqual(pa.apply_review(self.draft, {"orders": [hold], "new_plan": True})["orders"], [hold])
-
 
 class LeaveMusterTests(unittest.TestCase):
     """Live (MK 1212, Nicaea turn 3): the attack on a weak city was dropped because the army was in MUSTER again."""
@@ -118,6 +114,45 @@ class BusySlotTests(unittest.TestCase):
                                                busy_slots=busy)["economy"]
         self.assertEqual(kept(None), orders)
         self.assertEqual(kept({"r:1"}), orders[1:])
+
+
+class FrontAgentTests(unittest.TestCase):
+    """Recorded runs: a quarter of the front agents were asked only because a foreign garrison or its odds changed."""
+
+    def _reports(self, before_enemy, now_enemy, *, orders=(), before_army=None, now_army=None):
+        from ai_agent.faction_ai import front_checks
+        def view(enemy, army):
+            return {"our_faction": {"armies": [{"cqi": 1, "name": "A", "x": 10, "y": 10, "men": 1000, **(army or {})}], "regions": []},
+                    "notable_factions": {"tactical": [{"key": "foe", "rel": "at_war", **enemy}]}}
+        return front_checks.front_reports(view(before_enemy, before_army), view(now_enemy, now_army),
+                                          orders=list(orders), problems=[], holdings={})
+
+    def test_a_foreign_garrison_wakes_an_agent_only_when_it_is_a_target(self) -> None:
+        def city(gar):
+            return {"regs": [{"key": "town", "name": "Town", "x": 20, "y": 10, "dist": 10, "gar": gar}]}
+        quiet = self._reports(city("5u/500m"), city("9u/900m"))[0]
+        self.assertEqual(quiet["reasons"], [])
+        self.assertTrue(quiet["changes"])  # still recorded
+        attack = [{"type": "attack_settlement", "cqi": 1, "target_region_key": "town"}]
+        self.assertEqual(self._reports(city("5u/500m"), city("9u/900m"), orders=attack)[0]["reasons"], ["notable_factions"])
+
+    def test_an_enemy_army_that_moves_or_appears_wakes_an_agent(self) -> None:
+        def army(x):
+            return {"armies": [{"cqi": 9, "name": "Foe", "x": x, "y": 10, "dist": x - 10, "u": 10}]}
+        self.assertEqual(self._reports(army(30), army(22))[0]["reasons"], ["notable_factions"])
+        self.assertEqual(self._reports({"armies": []}, army(22))[0]["reasons"], ["notable_factions"])
+
+    def test_only_a_weaker_own_army_wakes_an_agent(self) -> None:
+        self.assertEqual(self._reports({}, {}, before_army={"men": 600}, now_army={"men": 1000})[0]["reasons"], [])
+        self.assertEqual(self._reports({}, {}, before_army={"men": 1000}, now_army={"men": 600})[0]["reasons"], ["our_faction"])
+
+    def test_a_front_gets_the_gold_for_its_drafted_recruits(self) -> None:
+        from ai_agent.faction_ai.front_checks import front_gold
+        now = {"our_faction": {"armies": [{"cqi": c, "recruit_options": [{"unit_key": "u", "cost": 300}]} for c in (1, 2)]}}
+        def report(cqi, n):
+            return {"orders": [{"type": "recruit_unit", "cqi": cqi, "unit_key": "u"}] * n, "armies": [{"cqi": cqi}]}
+        self.assertEqual(front_gold(1000, [report(1, 3), report(2, 0)], now), [950, 50])
+        self.assertEqual(front_gold(900, [report(1, 3), report(2, 3)], now), [450, 450])
 
 
 if __name__ == "__main__":

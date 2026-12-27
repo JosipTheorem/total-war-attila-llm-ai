@@ -14,6 +14,7 @@ import argparse
 import copy
 import json
 import sys
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -26,7 +27,7 @@ from replay_models import RUNS_ROOT, _facts  # noqa: E402
 from ai_agent.claude_agent.client import ClaudeSession  # noqa: E402
 from ai_agent.faction_ai.change_filter import army_changes  # noqa: E402
 from ai_agent.faction_ai.planner import extract_json_object  # noqa: E402
-from ai_agent.faction_ai.two_part_turn import _military_view  # noqa: E402
+from ai_agent.faction_ai.early_turn import _military_view  # noqa: E402
 
 CHANGES_HEAD = "=== CHANGES SINCE YOUR DRAFT ===\n"
 MEMORY_HEAD = "=== YOUR MEMORY FROM PREVIOUS TURNS ==="
@@ -99,6 +100,8 @@ def main() -> int:
             print(c["faction"], c["turn"], "full", len(c["full"]), "short", len(c["short"]))
         return 0
 
+    sink_lock = threading.Lock()
+
     def ask(job: tuple[dict[str, Any], str]) -> None:
         check, arm = job
         row: dict[str, Any] = {"arm": arm, "faction": check["faction"], "turn": check["turn"]}
@@ -115,8 +118,9 @@ def main() -> int:
             row["error"] = f"{type(exc).__name__}: {exc}"
         finally:
             session.close()
-        with (RUNS_ROOT / args.label / "replay_army_checks.jsonl").open("a", encoding="utf-8") as sink:
-            sink.write(json.dumps(row, ensure_ascii=False) + "\n")
+        with sink_lock:
+            with (RUNS_ROOT / args.label / "replay_army_checks.jsonl").open("a", encoding="utf-8") as sink:
+                sink.write(json.dumps(row, ensure_ascii=False) + "\n")
         usage = row.get("usage") or {}
         print(check["faction"][9:16], check["turn"], arm, row.get("seconds"), "output", usage.get("output_tokens"),
               "thinking", usage.get("thinking_tokens"), row.get("error", ""), flush=True)

@@ -125,8 +125,8 @@ def attack_started(
     if prev_cqi is None or prev_xy is None:
         sleep_fn(limit_s)
         return False
-    reader = read or (lambda watch: read_characters(watch, **paths))
     deadline = clock() + limit_s
+    reader = read or (lambda watch: read_characters(watch, timeout_s=min(3.0, max(0.3, deadline - clock())), **paths))
     while clock() < deadline:
         try:
             chars, pending = reader([prev_cqi])
@@ -142,14 +142,14 @@ def attack_started(
     return False
 
 
-def read_characters(cqis: list[int], **paths: Any) -> tuple[Characters, bool]:
+def read_characters(cqis: list[int], *, timeout_s: float = 3.0, **paths: Any) -> tuple[Characters, bool]:
     """Current character facts and whether a battle is pending."""
     command = sw_write.build_command(
         [{"type": "inspect", "character_cqi": cqi} for cqi in cqis], turn_phase="immediate", lite_snap=True, skip_before=True,
     )
     sw_write.write_command(command, paths.get("command_path", sw_write.DEFAULT_COMMAND_PATH))
     receipt = sw_write.wait_for_result(
-        command["command_id"], paths.get("result_path", sw_write.DEFAULT_RESULT_PATH), timeout_s=3.0,
+        command["command_id"], paths.get("result_path", sw_write.DEFAULT_RESULT_PATH), timeout_s=timeout_s,
     )
     found = {}
     for action in receipt.get("actions") or []:
@@ -186,7 +186,10 @@ def wait_until_settled(
     quiet_since, reads = 0.0, 0
     while expected is not None and clock() < deadline:
         try:
-            seen = read(expected["watch"])
+            if read is read_characters:
+                seen = read_characters(expected["watch"], timeout_s=min(3.0, max(0.3, deadline - clock())))
+            else:
+                seen = read(expected["watch"])
         except (OSError, RuntimeError, TimeoutError, ValueError, KeyError):
             break
         now = clock()

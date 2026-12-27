@@ -1,4 +1,4 @@
-"""Shorten the change list of an early draft to what can matter for army orders (two_part_turn.build_army_review_prompt).
+"""Shorten the change list of an early draft to what can matter for army orders (early_turn.build_army_review_prompt).
 
 A change among other factions stays in the list when at least one of these is true:
 - the draft or the strategic plan names that army or city;
@@ -23,7 +23,7 @@ BIG_ARMY_UNITS = 15
 _CAME_CLOSER_TILES = 5.0
 _BUILDING_RULE_MARKS = ("repair_building", "`repair_options`")
 # Facts about another faction that can change what an army should do. Trade, religion and size cannot.
-_FACTION_FIELDS = ("rel", "treaties", "vassals", "overlord")
+_FACTION_FIELDS = ("rel", "treaties", "vassals", "overlord", "allies")
 
 
 def _walk(value: Any):
@@ -47,7 +47,9 @@ class Named:
                 if isinstance(part.get(field), int):
                     self.cqis.add(part[field])
             for field in ("support_cqis", "link_with_cqis", "required_cqis"):
-                self.cqis.update(c for c in part.get(field) or [] if isinstance(c, int))
+                val = part.get(field)
+                if isinstance(val, list):
+                    self.cqis.update(c for c in val if isinstance(c, int))
 
     def __contains__(self, record: dict[str, Any]) -> bool:
         if record.get("cqi") in self.cqis:
@@ -144,7 +146,7 @@ class _Filter:
 
 
 def _grew_only(old: dict[str, Any], new: dict[str, Any]) -> bool:
-    """True when an own army only received recruits."""
+    """True when an own army only received recruits and did not lose meaningful strength."""
     def counts(army: dict[str, Any]) -> dict[str, int]:
         out: dict[str, int] = {}
         for unit in army.get("units") or []:
@@ -153,7 +155,15 @@ def _grew_only(old: dict[str, Any], new: dict[str, Any]) -> bool:
         return out
 
     was, is_now = counts(old), counts(new)
-    return all(is_now.get(key, 0) >= n for key, n in was.items())
+    if not all(is_now.get(key, 0) >= n for key, n in was.items()):
+        return False
+    old_hp, new_hp = old.get("avg_strength_pct"), new.get("avg_strength_pct")
+    if isinstance(old_hp, (int, float)) and isinstance(new_hp, (int, float)) and new_hp < old_hp - 10.0:
+        return False
+    old_men, new_men = old.get("men"), new.get("men")
+    if isinstance(old_men, (int, float)) and isinstance(new_men, (int, float)) and new_men < old_men * 0.9:
+        return False
+    return True
 
 
 def _own_changes(delta: dict[str, Any], before: dict[str, Any], now: dict[str, Any], lost: dict[str, Any]) -> dict[str, Any]:
@@ -254,13 +264,64 @@ def urgent_changes(changes: dict[str, Any]) -> dict[str, Any]:
             part = own.get(kind)
             if not isinstance(part, dict):
                 continue
-            rows = [r for r in part.get("changed") or []
-                    if any(f in r for f in (_CITY_ALARMS if kind == "regions" else ("x", "y", "units")))]
+            fields = _CITY_ALARMS if kind == "regions" else ("x", "y", "units", "men", "avg_strength_pct")
+            rows = [r for r in part.get("changed") or [] if any(f in r for f in fields)]
             news = {k: v for k, v in part.items() if k == "gone" or (k == "new" and kind == "armies")}
+            if kind == "regions":
+                new_alarms = [r for r in part.get("new") or [] if isinstance(r, dict) and any(r.get(f) for f in _CITY_ALARMS)]
+                if new_alarms:
+                    news["new"] = new_alarms
             if rows:
                 news["changed"] = rows
             if news:
                 kept[kind] = news
     if kept:
         out["our_faction"] = kept
+    return out
+
+
+def worth_a_call(
+    changes: dict[str, Any], before: dict[str, Any], now: dict[str, Any], orders: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """The part of `urgent_changes` for which a model is asked. A model that is asked still sees everything.
+
+    Left out: garrisons, odds and strength of others that stand still and that no drafted order targets, and own armies
+    that only recovered. In the recorded runs 30 calls had no other reason, and 2 of them changed an order.
+    """
+    targets = {o.get(k) for o in orders for k in ("target_cqi", "target_region_key")} - {None}
+    out = dict(changes)
+    tactical = (changes.get("notable_factions") or {}).get("tactical")
+    if isinstance(tactical, dict):
+        kept: dict[str, list[Any]] = {}
+        for part, factions in tactical.items():
+            for faction in factions:
+                news = {k: faction[k] for k in _FACTION_FIELDS if k in faction}
+                for kind, field in (("regs", "key"), ("armies", "cqi")):
+                    rows = {
+                        what: found for what, listed in (faction.get(kind) or {}).items()
+                        if (found := [r for r in listed if r.get(field) in targets or (
+                            kind == "armies" and (what != "changed" or "x" in r or "y" in r))])
+                    }
+                    if rows:
+                        news[kind] = rows
+                if news:
+                    kept.setdefault(part, []).append({"key": faction.get("key"), **news})
+        out.pop("notable_factions")
+        if kept:
+            out["notable_factions"] = {"tactical": kept}
+
+    own = dict(changes.get("our_faction") or {})
+    if isinstance(own.get("armies"), dict) and own["armies"].get("changed"):
+        old, new = (_by_id((view.get("our_faction") or {}).get("armies"), "cqi") for view in (before, now))
+
+        def weaker(cqi: Any) -> bool:
+            pairs = [(old.get(cqi, {}).get(f), new.get(cqi, {}).get(f)) for f in ("men", "avg_strength_pct")]
+            return any(b < a for a, b in pairs if isinstance(a, (int, float)) and isinstance(b, (int, float)))
+
+        rows = [r for r in own["armies"]["changed"] if {"x", "y", "units"} & set(r) or weaker(r.get("cqi"))]
+        own["armies"] = {k: v for k, v in {**own["armies"], "changed": rows}.items() if v}
+        own = {k: v for k, v in own.items() if v}
+        out.pop("our_faction")
+        if own:
+            out["our_faction"] = own
     return out

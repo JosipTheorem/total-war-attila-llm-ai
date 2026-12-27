@@ -8,7 +8,6 @@ import os
 from pathlib import Path
 import queue
 import subprocess
-import sys
 import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
@@ -67,15 +66,13 @@ def describe_event(record: dict[str, Any]) -> str:
         timing = record.get("held_seconds")
         model = [
             item["seconds"] for item in record.get("planning") or []
-            if isinstance(item.get("seconds"), (int, float)) and not item.get("speculative_hit")
+            if isinstance(item.get("seconds"), (int, float))
         ]
         details = [f"{record.get('valid_count', 0)} valid", f"{record.get('rejected_count', 0)} rejected"]
         if isinstance(timing, (int, float)):
             details.append(f"{timing:.1f}s held")
         if model:
             details.append(f"{sum(model):.1f}s total model calls")
-        if record.get("speculative_hit"):
-            details.append("speculative hit")
         spans = [
             span for span in record.get("timing") or []
             if isinstance(span.get("duration_ms"), (float, int)) and span.get("phase")
@@ -239,11 +236,6 @@ SETTING_HELP: dict[str, str] = {
     ),
     "auto_battle": "When the AI attacks you: Off = you decide in Attila, autoresolve = fight automatically, retreat = always retreat.",
     "auto_diplomacy": "When an AI faction sends you an offer popup: Off = you decide, accept or decline automatically.",
-    "turn_planning": (
-        "current (recommended): each faction plans its whole turn live when its turn starts.\n"
-        "building_shortlist: same, but the model only sees a short list of sensible buildings (fewer tokens).\n"
-        "split_turn: while one faction plays, the next one prepares a short draft; its own turn then finishes faster."
-    ),
     "strategic_plan_interval": "How often each faction makes a deeper big-picture plan (goals, wars, alliances).",
     "strategic_thinking": "Thinking level for that strategic plan. 'Match faction' uses the faction's own level.",
     "max_steps": "How many times the AI may look at the result of its orders and re-plan within one turn. More = smarter reactions, more tokens.",
@@ -257,10 +249,6 @@ SETTING_HELP: dict[str, str] = {
     "lock_native_diplomacy": "Stops Attila's built-in AI from sending treaties for LLM factions, so the LLM alone decides their diplomacy.",
     "include_faction_lore": "Adds the faction's in-game description and ruler traits to the prompt so the AI stays in character.",
     "directed_movement": "Lets the AI give armies multi-turn goals (march to a city, join another army, stage a siege).",
-    "parallel_fanout": (
-        "While earlier factions play, fully pre-plan the next faction's turn and re-plan when its turn starts. "
-        "Shorter waits, but the draft rarely matches the final state, so it mostly costs extra tokens."
-    ),
     "fast_policy_diplomacy": "Free routine offers (trade, non-aggression, military access) are answered instantly by rules, without calling the AI.",
     "strategic_plan_async": "Compute the strategic plan in the background while you play your turn, so it does not slow AI turns.",
     "borderless_attila": "Switch Attila to borderless window mode when a session starts, so the F9 overlay can appear on top.",
@@ -869,14 +857,14 @@ class Launcher:
         for name in (
             "game_root", "save_dir", "save_name", "campaign_folder", "player", "agent",
             "model", "thinking", "imperial_mode", "construction", "auto_battle", "auto_diplomacy", "prompt",
-            "emperor_preset", "turn_planning", "strategic_plan_interval", "strategic_thinking", "max_steps",
+            "emperor_preset", "strategic_plan_interval", "strategic_thinking", "max_steps",
             "overlay_hotkey", "ollama_num_ctx",
         ):
             self.vars[name] = tk.StringVar()
         for name in (
             "backup", "interactive", "allow_vanilla", "lock_native_diplomacy",
             "include_faction_lore", "directed_movement",
-            "parallel_fanout", "fast_policy_diplomacy",
+            "fast_policy_diplomacy",
             "strategic_plan_async",
             "debug_order_reasons", "debug_keep_bridge_results",
             "borderless_attila",
@@ -1651,7 +1639,6 @@ class Launcher:
             ("construction", "Construction", config.CONSTRUCTION_MODES),
             ("auto_battle", "Battles vs you", ("Off", "autoresolve", "retreat")),
             ("auto_diplomacy", "Offers to you", ("Off", "accept", "decline")),
-            ("turn_planning", "Turn planning", config.TURN_PLANNING_MODES),
             ("strategic_plan_interval", "Strategic plan", ("Off", "Every 3 turns", "Every 5 turns", "Every 7 turns")),
             ("strategic_thinking", "Strategy thinking", ("Match faction", "low", "medium", "high")),
             ("max_steps", "Re-plans per turn", ("1", "2", "3", "4", "5")),
@@ -1669,7 +1656,6 @@ class Launcher:
             ("allow_vanilla", "Allow launch with no mods"), ("lock_native_diplomacy", "LLM decides diplomacy"),
             ("include_faction_lore", "Faction lore & ruler in prompt"),
             ("directed_movement", "Multi-turn army goals"),
-            ("parallel_fanout", "Pre-plan while others play"),
             ("fast_policy_diplomacy", "Auto-answer simple offers"),
             ("strategic_plan_async", "Plan strategy during my turn"),
             ("borderless_attila", "Borderless Attila (for overlay)"),

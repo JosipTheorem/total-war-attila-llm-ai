@@ -6,18 +6,18 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from ai_agent.faction_ai import run_turn, two_part_turn
+from ai_agent.faction_ai import run_turn, early_turn
 from ai_agent.faction_ai.draft_timing import CLICK, DraftTiming, PLAYER_START
 
 
 class StartTests(unittest.TestCase):
     def test_unknown_times_mean_the_end_turn_click(self):
         timing = DraftTiming()
-        self.assertIsNone(timing.start_with("west", ["east"]))
+        self.assertNotIn(timing.start_for("west", ["east"]), ["east"])
         self.assertEqual(timing.start_for("east", []), PLAYER_START)
         self.assertEqual(timing.start_for("west", ["east"]), CLICK)
         timing.draft_took("west", 40)
-        self.assertIsNone(timing.start_with("west", ["east"]))
+        self.assertNotIn(timing.start_for("west", ["east"]), ["east"])
 
     def test_promotes_second_and_third_faction_to_player_start_when_click_is_too_late(self):
         timing = DraftTiming()
@@ -76,21 +76,21 @@ class StartTests(unittest.TestCase):
         timing.draft_took("west", 40)
         for name, now in (("huns", 0), ("east", 30), ("west", 55)):
             timing.turn_reached(name, 1, now, drafted=True)
-        self.assertEqual(timing.start_with("west", ["huns", "east"]), "huns")  # east leaves 25 s only
+        self.assertEqual(timing.start_for("west", ["huns", "east"]), "huns")  # east leaves 25 s only
         timing.draft_took("east", 20)
-        self.assertEqual(timing.start_with("east", ["huns"]), "huns")
+        self.assertEqual(timing.start_for("east", ["huns"]), "huns")
 
     def test_the_slowest_recent_draft_counts(self):
         timing = DraftTiming()
         timing.turn_reached("east", 1, 0, drafted=True)
         timing.turn_reached("west", 1, 50, drafted=True)
         timing.draft_took("west", 40)
-        self.assertEqual(timing.start_with("west", ["east"]), "east")
+        self.assertEqual(timing.start_for("west", ["east"]), "east")
         timing.draft_took("west", 49)
-        self.assertIsNone(timing.start_with("west", ["east"]))
+        self.assertNotIn(timing.start_for("west", ["east"]), ["east"])
         for _ in range(3):
             timing.draft_took("west", 40)
-        self.assertEqual(timing.start_with("west", ["east"]), "east")
+        self.assertEqual(timing.start_for("west", ["east"]), "east")
 
     def test_turns_without_a_draft_and_other_rounds_teach_nothing(self):
         timing = DraftTiming()
@@ -99,8 +99,8 @@ class StartTests(unittest.TestCase):
         timing.turn_reached("west", 1, 90, drafted=True)
         timing.turn_reached("east", 2, 200, drafted=True)
         timing.turn_reached("east", 2, 400, drafted=True)  # the save was loaded again
-        self.assertIsNone(timing.start_with("west", ["east"]))
-        self.assertIsNone(timing.start_with("east", ["west"]))
+        self.assertNotIn(timing.start_for("west", ["east"]), ["east"])
+        self.assertNotIn(timing.start_for("east", ["west"]), ["west"])
 
 
 class _Session:
@@ -145,7 +145,7 @@ class AnswerTests(unittest.TestCase):
 
     def test_read_letters_are_not_new_at_the_turn_start(self):
         now = {"diplomatic_court_chat": [OWN, ANSWER, {**ANSWER, "text": "Wait!"}]}
-        found = two_part_turn.new_letters({"diplomatic_court_chat": [OWN, ANSWER]}, now)
+        found = early_turn.new_letters({"diplomatic_court_chat": [OWN, ANSWER]}, now)
         self.assertEqual([m["text"] for m in found], ["Wait!"])
 
     def test_the_exchange_holds_letters_and_answers(self):

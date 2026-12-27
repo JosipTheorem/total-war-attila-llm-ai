@@ -17,14 +17,13 @@ ASCII map) is omitted on continuation turns.
 from __future__ import annotations
 
 import copy
-import json
 import time
 from dataclasses import dataclass, field
 from typing import Any
 
 from . import config
 
-CLOUD_CACHE_IDLE_S = 270.0  # 4.5 min: safely below Claude's 5m prompt-cache TTL
+CLOUD_CACHE_IDLE_S = 270.0  # 4.5 min: cloud prompt caches live about 5 minutes
 OLLAMA_CACHE_IDLE_S = 1500.0  # 25 min: safely below OLLAMA_KEEP_ALIVE="30m"
 
 
@@ -34,11 +33,11 @@ def rolling_window_for(agent: str, *, faction_count: int = 1) -> tuple[int, floa
     if limit <= 1:
         return 1, 0.0
     name = (agent or "").strip().lower()
-    if name == "player2":
+    if name in ("codex", "claude", "player2"):  # cost more tokens and saved no time, see config.ROLLING_SESSION_TURNS
         return 1, 0.0
     if name == "ollama":
         return (min(limit, 3), OLLAMA_CACHE_IDLE_S) if faction_count <= 1 else (1, 0.0)
-    if name in ("claude", "codex", "agy"):
+    if name == "agy":
         return limit, CLOUD_CACHE_IDLE_S
     return 1, 0.0
 
@@ -61,6 +60,11 @@ class RollingSessionState:
     prev_note: str = ""
 
 
+def _is_tactical_faction(fac: dict[str, Any]) -> bool:
+    rel = str(fac.get("relation") or ("at_war" if fac.get("at_war") else "neutral"))
+    return bool(fac.get("nearby_regions") or fac.get("nearby_armies") or fac.get("at_war") or rel == "at_war")
+
+
 def capture_snapshot(briefing: dict[str, Any]) -> tuple[dict[str, dict[str, Any]], list[Any] | None, str]:
     """Snapshot the semi-static parts of `briefing` for next-turn diffing."""
     own = briefing.get("our_faction") or {}
@@ -70,7 +74,10 @@ def capture_snapshot(briefing: dict[str, Any]) -> tuple[dict[str, dict[str, Any]
         if isinstance(r, dict) and r.get("key")
     }
     notable = briefing.get("notable_factions")
-    distant = copy.deepcopy(notable.get("distant")) if isinstance(notable, dict) and isinstance(notable.get("distant"), list) else None
+    distant: list[Any] | None = None
+    if isinstance(notable, list):
+        distant_rows = [copy.deepcopy(f) for f in notable if isinstance(f, dict) and not _is_tactical_faction(f)]
+        distant = distant_rows or None
     ascii_map = str(briefing.get("ascii_map") or "")
     return regions, distant, ascii_map
 
@@ -122,7 +129,7 @@ _REGION_STATIC_FIELDS = ("slots",)
 def apply_rolling_diff(
     briefing: dict[str, Any],
     state: RollingSessionState,
-) -> tuple[dict[str, Any], dict[str, int]]:
+) -> dict[str, Any]:
     """Return a copied diff briefing omitting only 100%-identical semi-static sections.
 
     All volatile state (treasury, armies, tactical enemies, diplomacy, events, combat, live region
@@ -132,11 +139,7 @@ def apply_rolling_diff(
     """
     out = copy.deepcopy(briefing)
     own = out.get("our_faction")
-    regions_total = 0
-    regions_omitted = 0
-    region_fields_omitted = 0
     if isinstance(own, dict) and isinstance(own.get("regions"), list):
-        regions_total = len(own["regions"])
         changed_regions: list[dict[str, Any]] = []
         unchanged_keys: list[str] = []
         for reg in own["regions"]:
@@ -154,45 +157,27 @@ def apply_rolling_diff(
                     if field_name in reg and reg.get(field_name) == prev_reg.get(field_name):
                         reg.pop(field_name, None)
                         same_fields.append(field_name)
-                        region_fields_omitted += 1
                 if same_fields:
                     reg["same_as_last_turn"] = same_fields
             changed_regions.append(reg)
         if unchanged_keys:
             own["regions"] = changed_regions
             own["unchanged_regions"] = unchanged_keys
-            regions_omitted = len(unchanged_keys)
 
-    distant_omitted = 0
     notable = out.get("notable_factions")
-    if (
-        isinstance(notable, dict)
-        and isinstance(notable.get("distant"), list)
-        and state.prev_distant is not None
-        and notable["distant"] == state.prev_distant
-    ):
-        distant_omitted = len(notable["distant"])
-        notable.pop("distant", None)
-        notable["distant_unchanged"] = True
+    if isinstance(notable, list) and state.prev_distant is not None:
+        tactical_rows = [f for f in notable if not (isinstance(f, dict) and not _is_tactical_faction(f))]
+        distant_rows = [f for f in notable if isinstance(f, dict) and not _is_tactical_faction(f)]
+        if distant_rows and distant_rows == state.prev_distant:
+            out["notable_factions"] = tactical_rows
+            out["_distant_unchanged"] = True
 
-    map_omitted = 0
     cur_map = str(out.get("ascii_map") or "")
     if cur_map and cur_map == state.prev_ascii_map:
-        map_omitted = 1
         out.pop("ascii_map", None)
         out["ascii_map_unchanged"] = True
 
-    before_chars = len(json.dumps(briefing, ensure_ascii=True, separators=(",", ":")))
-    after_chars = len(json.dumps(out, ensure_ascii=True, separators=(",", ":")))
-    stats = {
-        "regions_total": regions_total,
-        "regions_omitted": regions_omitted,
-        "region_fields_omitted": region_fields_omitted,
-        "distant_omitted": distant_omitted,
-        "map_omitted": map_omitted,
-        "chars_saved": max(0, before_chars - after_chars),
-    }
-    return out, stats
+    return out
 
 
 def rolling_continuation_header(turn_num: int, *, prev_note: str = "") -> str:

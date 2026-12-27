@@ -31,13 +31,11 @@ Hover any **ⓘ** in Settings for a one-line explanation. The defaults are good 
 
 | Setting | What It Does | Default |
 |---|---|---|
-| **Default AI for factions** (AI app, Model, Thinking) | Speed vs. smartness. Fast models + `low` thinking keep turns quick. `ollama` runs free local models (pick an installed model; thinking `none` is fastest). | `agy` · `gemini-4-hydrogen-low` · `low` |
+| **Default AI for factions** (AI app, Model, Thinking) | Speed vs. smartness. Fast models + `low` thinking keep turns quick. `ollama` runs free local models (pick an installed model; thinking `none` is fastest). `player2` uses the free Player2 desktop app (`CLI default` uses the model selected in the Player2 app). | `agy` · `gemini-4-hydrogen-low` · `low` |
 | **Ollama context** | Ollama only: how many tokens the local model reads at once (fixed, so the model is not reloaded between turns). 32K fits every measured turn prompt; 64K/128K need more VRAM. | 32K |
 | **Strategic plan** + **Plan strategy during my turn** | A deeper big-picture plan every few turns, computed while *you* play. | `Every 3 turns` · ON |
 | **Large empires** | `auto`: one AI runs everything, from 12 regions it switches to `hybrid` (AI runs border/crisis provinces, Attila the calm interior). `council` runs an Emperor + governors and uses **many** more tokens — only when picked explicitly. | `auto` |
 | **Construction** | `llm`: the AI chooses buildings, repairs and demolitions. `native`: Attila's own AI keeps building in the LLM factions' cities; the LLM skips construction and runs armies, recruitment, wars and diplomacy (smaller prompts). Works with every Large empires mode. | `llm` |
-| **Turn planning** | `current`: each faction plans live on its own turn. `building_shortlist`: fewer building options in the prompt. `split_turn`: the next faction prepares a short draft while another plays. | `current` |
-| **Pre-plan while others play** | Fully pre-plans the next faction's turn. Shorter waits, but usually extra tokens. | OFF |
 | **Auto-answer simple offers** | Free trade / non-aggression / access offers answered by rules, without calling the AI. | ON |
 | **LLM decides diplomacy** | Stops Attila's built-in AI from sending treaties for LLM factions. | ON |
 | **Allow launch with no mods** | Safety check for *Play*: ON for Vanilla Attila / DLC starter profiles; OFF for mod presets. | ON (Vanilla) / OFF (mods) |

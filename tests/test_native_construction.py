@@ -10,7 +10,7 @@ import unittest
 from unittest import mock
 
 from ai_agent.faction_ai import briefing as br
-from ai_agent.faction_ai import config, executor, imperial, planner, run_turn as rt, split_turn
+from ai_agent.faction_ai import config, executor, imperial, planner, run_turn as rt
 from campaign_data.launcher import profiles
 from test_faction_ai import _sample_state
 
@@ -105,13 +105,6 @@ class PromptTests(unittest.TestCase):
         _, user_llm = planner.build_turn_messages("Persona", memory, full)
         self.assertIn("build_options", user_llm)
         self.assertNotIn("locked_slots", user_llm)
-
-    def test_split_preparation_skips_building_advice(self) -> None:
-        full = _briefing()
-        native = split_turn.build_preparation_prompt("Persona", {}, full, native_construction=True)
-        self.assertNotIn("building_recommendations", native)
-        self.assertNotIn("build_options", native)
-        self.assertIn("building_recommendations", split_turn.build_preparation_prompt("Persona", {}, full))
 
     def test_council_governor_and_emperor_skip_construction(self) -> None:
         native = br.hand_construction_to_native_ai(_briefing())

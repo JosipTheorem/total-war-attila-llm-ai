@@ -15,7 +15,6 @@ MCP servers are not loaded either, and non-essential background traffic is off.
 from __future__ import annotations
 
 import argparse
-import functools
 import json
 import os
 import queue

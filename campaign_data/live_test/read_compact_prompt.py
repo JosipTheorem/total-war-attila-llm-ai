@@ -68,13 +68,18 @@ def recruit_option(text: Any) -> Any:
         out["instant"] = True
     for part in rest:
         out.update({"upkeep_cost": _number(part[3:])} if part.startswith("upk") else {"create_time": _number(part[:-1])})
+    for flag in flags:
+        if "=" in flag:
+            name, _, value = flag.partition("=")
+            out[name] = _value(value)
     return out
 
 
 def unit_card(text: Any) -> Any:
     if not isinstance(text, str):
         return text
-    ids, card = text.split(":", 1)
+    first, *more = text.split("|")
+    ids, card = first.split(":", 1)
     key, _, pct = card.partition("@")
     indices = [int(i) for i in ids.rstrip("*").split(",")]
     out: dict[str, Any] = {"key": key, **({"idx": indices[0]} if len(indices) == 1 else {"count": len(indices), "indices": indices})}
@@ -82,6 +87,10 @@ def unit_card(text: Any) -> Any:
         out["cmd"] = True
     if pct:
         out["pct"] = None if pct == "?%" else _number(pct[:-1])
+    for part in more:
+        if "=" in part:
+            name, _, value = part.partition("=")
+            out[name] = _value(value)
     return out
 
 
@@ -234,8 +243,16 @@ def _candidate_rows(texts: list[Any]) -> list[Any]:
         first, *more = text.split("|")
         ids, cost, *cqi = first.split(":")
         flags = next((int(m[6:]) for m in more if m.startswith("flags=")), 0)
-        rows += [{"flags": flags, "index": int(i), "cost": _number(cost[:-1]), "affordable": "not affordable" not in more,
-                  "character_cqi": int(cqi[0][3:]) if cqi else 0} for i in ids.split(",")]
+        extras = {
+            k: _value(v)
+            for m in more
+            if "=" in m and not m.startswith("flags=")
+            for k, _, v in (m.partition("="),)
+        }
+        rows += [{
+            "flags": flags, "index": int(i), "cost": _number(cost[:-1]), "affordable": "not affordable" not in more,
+            "character_cqi": int(cqi[0][3:]) if cqi else 0, **extras,
+        } for i in ids.split(",")]
     return sorted(rows, key=lambda r: r["index"])
 
 
@@ -270,7 +287,7 @@ def expand_facts(facts: dict[str, Any]) -> dict[str, Any]:
         own["force_management"] = force
     if isinstance(own.get("levy_pool"), dict):
         own["levy_pool"] = {
-            key: {"unit": key, "group": key, **{k: _value(v) for k, v in (p.split("=", 1) for p in text.split("|"))}}
+            key: {"unit": key, "group": key, **{k: _value(v) for p in text.split("|") if "=" in p for k, _, v in (p.partition("="),)}}
             if isinstance(text, str) else text for key, text in own["levy_pool"].items()}
     out["our_faction"] = own
     return out
