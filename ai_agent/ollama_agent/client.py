@@ -27,12 +27,14 @@ Choices made for the game AI (verified against Ollama 0.35.1, 4 Dec 2026):
 from __future__ import annotations
 
 import argparse
+import contextlib
 import functools
 import http.client
 import json
 import os
 import socket
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -261,6 +263,67 @@ def _usage(final: dict[str, Any]) -> dict[str, int] | None:
     return {"input_tokens": p, "output_tokens": o, "total_tokens": p + o}
 
 
+# Ollama answers one request at a time. Live 26 Dec 2026: turn calls waited 30-70 s behind our own strategic
+# review, so a review is cut off when a turn call arrives and starts again once the turn calls are done.
+MAX_REVIEW_INTERRUPTIONS = 3
+REVIEW_QUIET_S = 3.0
+_traffic = threading.Condition()
+_turn_calls = 0
+_last_turn_call = float("-inf")
+_reviews: set[_Review] = set()
+_this_thread = threading.local()
+
+
+class _Review:
+    """One interruptible background request; its socket is known even before Ollama starts to answer."""
+
+    def __init__(self) -> None:
+        self.interrupted = False
+        self.sock: Any = None
+        review = self
+
+        class Connection(http.client.HTTPConnection):
+            def connect(self) -> None:
+                super().connect()
+                review.sock = self.sock
+                if review.interrupted:
+                    review.interrupt()
+
+        class SslConnection(http.client.HTTPSConnection):
+            def connect(self) -> None:
+                super().connect()
+                review.sock = self.sock
+                if review.interrupted:
+                    review.interrupt()
+
+        class Handler(urllib.request.HTTPHandler):
+            def http_open(self, req: urllib.request.Request) -> Any:
+                return self.do_open(Connection, req)
+
+        class SslHandler(urllib.request.HTTPSHandler):
+            def https_open(self, req: urllib.request.Request) -> Any:
+                return self.do_open(SslConnection, req)
+
+        self.open = urllib.request.build_opener(Handler, SslHandler).open
+
+    def interrupt(self) -> None:
+        self.interrupted = True
+        if self.sock is not None:
+            with contextlib.suppress(OSError):
+                self.sock.shutdown(socket.SHUT_RDWR)
+
+
+@contextlib.contextmanager
+def background_calls() -> Any:
+    """Calls made by this thread inside the block give way to turn calls."""
+    prev = getattr(_this_thread, "background", False)
+    _this_thread.background = True
+    try:
+        yield
+    finally:
+        _this_thread.background = prev
+
+
 def stream_chat(
     model: str,
     messages: list[dict[str, str]],
@@ -268,6 +331,48 @@ def stream_chat(
     thinking: str | None,
     num_ctx: int,
     timeout: float,
+) -> tuple[str, dict[str, int] | None]:
+    """Ask the model; a background call is interrupted by turn calls and repeated afterwards."""
+    global _turn_calls, _last_turn_call
+    ask = functools.partial(_stream_chat, model, messages, thinking=thinking, num_ctx=num_ctx, timeout=timeout)
+    if not getattr(_this_thread, "background", False):
+        with _traffic:
+            _turn_calls += 1
+            for review in _reviews:
+                review.interrupt()
+        try:
+            return ask()
+        finally:
+            with _traffic:
+                _turn_calls -= 1
+                _last_turn_call = time.monotonic()
+                _traffic.notify_all()
+    for attempt in range(MAX_REVIEW_INTERRUPTIONS + 1):
+        review = _Review()
+        with _traffic:
+            while _turn_calls or time.monotonic() - _last_turn_call < REVIEW_QUIET_S:
+                _traffic.wait(0.5)
+            if attempt < MAX_REVIEW_INTERRUPTIONS:  # the last attempt is left to finish
+                _reviews.add(review)
+        try:
+            return ask(opener=review.open)
+        except Exception:
+            if not review.interrupted:
+                raise
+        finally:
+            with _traffic:
+                _reviews.discard(review)
+    raise AssertionError("the last attempt cannot be interrupted")
+
+
+def _stream_chat(
+    model: str,
+    messages: list[dict[str, str]],
+    *,
+    thinking: str | None,
+    num_ctx: int,
+    timeout: float,
+    opener: Any = None,
 ) -> tuple[str, dict[str, int] | None]:
     """POST /api/chat (streamed) and return (reply text, usage). Raises TimeoutError at the deadline."""
     payload: dict[str, Any] = {
@@ -287,7 +392,7 @@ def stream_chat(
     parts: list[str] = []
     final: dict[str, Any] = {}
     try:
-        with urllib.request.urlopen(req, timeout=max(1.0, deadline - time.monotonic())) as resp:
+        with (opener or urllib.request.urlopen)(req, timeout=max(1.0, deadline - time.monotonic())) as resp:
             while True:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
@@ -413,8 +518,6 @@ class OllamaSession:
                                            "options": {"num_ctx": context_size(model)}}, timeout=self.timeout)
             except Exception:  # noqa: BLE001 - the first ask() reports the real problem
                 pass
-
-        import threading
 
         threading.Thread(target=load, name="ollama_prestart", daemon=True).start()
 

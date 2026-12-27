@@ -106,10 +106,6 @@ def detect_game_root() -> Path:
 DEFAULT_GAME_ROOT = detect_game_root()
 EXPECTED_STEAM_APPID = "325610"
 
-_WORKING_DIR_RE = re.compile(r'^\s*add_working_directory\s+"([^"]+)";\s*$')
-_MOD_PACK_RE = re.compile(r'^\s*mod\s+"([^"]+)";\s*$')
-
-
 def default_save_dir() -> Path:
     appdata = os.environ.get("APPDATA")
     base = Path(appdata) if appdata else Path.home() / "AppData" / "Roaming"

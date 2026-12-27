@@ -27,7 +27,6 @@ import app_paths
 from ai_agent import model_catalog
 from ai_agent.faction_ai import config
 from ai_agent.faction_ai.faction_lore import get_faction_description
-from ai_agent.ollama_agent import client as ollama_client
 from game_controler.start_game_continue.launch_continue import is_attila_running
 
 from . import app as tk_app
@@ -63,7 +62,6 @@ STRING_SETTING_KEYS: tuple[str, ...] = (
     "auto_diplomacy",
     "prompt",
     "emperor_preset",
-    "turn_planning",
     "strategic_plan_interval",
     "strategic_thinking",
     "max_steps",
@@ -78,7 +76,6 @@ BOOL_SETTING_KEYS: tuple[str, ...] = (
     "lock_native_diplomacy",
     "include_faction_lore",
     "directed_movement",
-    "parallel_fanout",
     "fast_policy_diplomacy",
     "strategic_plan_async",
     "debug_order_reasons",
@@ -2617,7 +2614,6 @@ class WebLauncherController(simple_mode.SimpleModeMixin):
             "agents": list(profiles.AGENTS),
             "imperial_modes": list(profiles.MODES),
             "construction_modes": list(config.CONSTRUCTION_MODES),
-            "turn_planning_modes": list(config.TURN_PLANNING_MODES),
             "overlay_hotkeys": list(overlay_mod.OVERLAY_HOTKEYS),
             "ollama_context_choices": list(profiles.OLLAMA_CONTEXT_CHOICES.keys()),
             "cli_default": CLI_DEFAULT,

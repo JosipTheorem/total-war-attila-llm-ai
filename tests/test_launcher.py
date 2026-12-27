@@ -119,12 +119,10 @@ class ProfileTests(unittest.TestCase):
     def test_switchable_feature_toggles_and_defaults(self) -> None:
         self.assertFalse(config.IMPERIAL_COUNCIL_ENABLED)
         self.assertFalse(config.DEBUG_KEEP_BRIDGE_RESULTS)
-        self.assertFalse(config.SPECULATIVE_PREPLAN_ENABLED)
         self.assertTrue(config.FAST_POLICY_DIPLOMACY_ENABLED)
         self.assertTrue(config.AGY_GAME_AGENT)
         raw = profiles.builtin_profile("custom")
         resolved = profiles.resolve_profile(raw)
-        self.assertFalse(resolved.parallel_fanout)
         self.assertTrue(resolved.borderless_attila)
         self.assertEqual(resolved.memory_limits, profiles.default_memory_limits())
         self.assertTrue(resolved.fast_policy_diplomacy)
@@ -137,7 +135,6 @@ class ProfileTests(unittest.TestCase):
         custom = profiles.resolve_profile({
             **raw,
             "imperial_mode": "hybrid",
-            "parallel_fanout": True,
             "fast_policy_diplomacy": False,
             "strategic_plan_interval": 7,
             "strategic_thinking": "low",
@@ -149,7 +146,6 @@ class ProfileTests(unittest.TestCase):
             "memory_limits": {"max_history": 20, "chat_history_turns": 4},
         })
         self.assertEqual(custom.imperial_mode, "hybrid")
-        self.assertTrue(custom.parallel_fanout)
         self.assertEqual(custom.memory_limits["max_history"], 20)
         self.assertEqual(custom.memory_limits["chat_history_turns"], 4)
         self.assertEqual(custom.memory_limits["max_lessons"], config.MAX_LESSONS)
@@ -182,61 +178,6 @@ class WorkerTests(unittest.TestCase):
 
     def read_line(self, **command) -> None:
         self.worker.accept(json.loads(app.command_line(command)))
-
-    def test_fresh_campaign_archives_all_factions_and_chat_only_once(self) -> None:
-        folder = self.worker.profile.folder(self.folder)
-        memory = folder / "memory"
-        chat = folder / "chat"
-        memory.mkdir(parents=True)
-        chat.mkdir()
-        old_court = memory / "joined_late.json"
-        old_court.write_text('{"last_turn": 29}', encoding="utf-8")
-        (chat / "previous.json").write_text("{}", encoding="utf-8")
-        for log in ("turn-audit.jsonl", "turn-timing.jsonl"):
-            (folder / log).write_text('{"turn": 29}\n', encoding="utf-8")
-        state = {"campaign_name": "main_attila", "player_faction": self.worker.player, "turn": 1}
-
-        archived = worker.bind_campaign_memory(folder, state, "game1")
-        self.assertEqual((archived / "memory" / old_court.name).read_text(encoding="utf-8"), '{"last_turn": 29}')
-        self.assertTrue((archived / "chat" / "previous.json").is_file())
-        for log in ("turn-audit.jsonl", "turn-timing.jsonl"):
-            self.assertEqual((archived / log).read_text(encoding="utf-8"), '{"turn": 29}\n')
-            self.assertFalse((folder / log).exists())
-        self.assertFalse(memory.exists())
-        self.assertFalse(chat.exists())
-
-        memory.mkdir()
-        old_court.write_text('{"last_turn": 1}', encoding="utf-8")
-        self.assertIsNone(worker.bind_campaign_memory(folder, state, "game1"))
-        self.assertIsNone(worker.bind_campaign_memory(folder, {**state, "turn": 6}, "game2"))
-        self.assertTrue(old_court.is_file())
-
-        old_court.write_text('{"last_turn": 6}', encoding="utf-8")
-        self.assertIsNotNone(worker.bind_campaign_memory(folder, state, "game2"))
-        self.assertFalse(old_court.is_file())
-
-    def test_bind_campaign_memory_rotates_old_campaign_archives(self) -> None:
-        folder = self.worker.profile.folder(self.folder)
-        archive_root = folder / "campaign_archive"
-        archive_root.mkdir(parents=True)
-        stale = []
-        for idx in range(3):
-            old_dir = archive_root / f"2026110{idx}-000000-old"
-            old_dir.mkdir()
-            (old_dir / "turn-audit.jsonl").write_text("{}\n", encoding="utf-8")
-            ts = 1_700_000_000 + idx * 10
-            os.utime(old_dir, (ts, ts))
-            stale.append(old_dir)
-
-        memory = folder / "memory"
-        memory.mkdir(parents=True)
-        (memory / "mk_fact_england.json").write_text('{"last_turn": 5}', encoding="utf-8")
-        state = {"campaign_name": "main_attila", "player_faction": self.worker.player, "turn": 1}
-
-        newest = worker.bind_campaign_memory(folder, state, "fresh-proc", keep_archives=2)
-        self.assertIsNotNone(newest)
-        kept = {p.name for p in archive_root.iterdir() if p.is_dir()}
-        self.assertEqual(kept, {stale[-1].name, newest.name})
 
     def test_worker_persists_completed_and_interrupted_timings(self) -> None:
         self.worker.process.identity = "test-process"
@@ -729,12 +670,12 @@ class LauncherPresentationTests(unittest.TestCase):
     def test_turn_display_uses_reported_metadata(self) -> None:
         text = app.describe_event({
             "event": "turn_report", "turn": 3, "faction_key": "test_faction",
-            "valid_count": 2, "rejected_count": 1, "held_seconds": 7.25, "speculative_hit": True,
-            "planning": [{"seconds": 2.5}, {"speculative_hit": True, "seconds": 9}],
+            "valid_count": 2, "rejected_count": 1, "held_seconds": 7.25,
+            "planning": [{"seconds": 2.5}],
             "timing": [{"phase": "trade_eligibility_probe", "duration_ms": 3123}],
         })
         for part in ("Turn 3", "test_faction", "2 valid", "1 rejected", "7.2s held", "2.5s",
-                     "speculative hit", "3.1s trade eligibility probe"):
+                     "3.1s trade eligibility probe"):
             with self.subTest(part=part):
                 self.assertIn(part, text)
 

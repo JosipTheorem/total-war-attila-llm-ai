@@ -19,7 +19,7 @@ The user describes *what* to test (e.g. "compare native vs. LLM England over 50 
 
 1. **Pick the runs.** One run = one save + one observer + the factions to play. For a comparison, run each variant from the **same base save and observer**, changing only one thing (native vs. LLM, model A vs. B, a setting on vs. off). Use `--native` for the native-AI baseline. Use `--dry-run` to confirm every run before launching.
 2. **Pick saves and factions.** The observer is the save's human faction and is kept at peace; it can never be an LLM faction. To let the LLM play a faction that is the human in the usual save, use a save where another faction is human. If a needed save is missing, ask the user; do not substitute silently.
-3. **Settings.** Use the app's defaults unless the user says otherwise: pre-planning off, movement goals on, `auto` imperial mode, re-plans 3, strategic review every 3 turns. Use the AI app, model and thinking level the user names; if none was named, ask before spending quota.
+3. **Settings.** Use the app's defaults unless the user says otherwise: `--plan-ahead early` on, movement goals on, `auto` imperial mode, `llm` construction, re-plans 3, strategic review every 3 turns, 3-turn rolling sessions, compact prompts, and settle checks on. Use the AI app, model and thinking level the user names; if none was named, ask before spending quota.
 4. **Run in 5-turn blocks** (`--fresh` for the first block, then `--restore-latest`), up to the requested length with `--target-turn`. Use `--export-final-save` (with clear names, e.g. `COMPARE_<run>_T50.save`) when the user wants to inspect results in the game.
 5. **Stop and report, do not push on, if:** the AI app hits a quota or usage limit or several LLM turns in a row fail (they fall back to native AI and invalidate the run), the same crash or stuck End Turn repeats, or protected files are not restored with `sha256_ok=True`.
 6. **Analyse from the run's own files only** (Step 4 below): snapshots for outcomes (regions, armies, units, treasury, wars, allies, trade), `turn_logs.jsonl` for decisions and errors, `turn-audit.jsonl` for exact prompts and replies, `turn-timing.jsonl` for speed and token usage (only some apps report tokens). Back every claim with turn numbers and data; label interpretations as such; say when one run per side is only an indication. When evaluating LLM play, cover bugs, passive or "brain-dead" behaviour (idle armies, repeated rejected orders, unused money), biggest mistakes, speed, tokens/quota, order accuracy, and prioritised fix ideas — propose fixes, do not change code unless asked.
@@ -124,10 +124,14 @@ Useful options (run `--help` for all):
 | Option | What it does |
 |---|---|
 | `--native` | Same procedure, but Attila's own AI plays every faction; `--factions` are then only tracked in snapshots. Use it as the baseline when comparing native vs. LLM. |
-| `--agent / --model / --thinking` | AI app and model for all LLM factions (`agy`, `codex`, `claude`, `ollama`). |
+| `--agent / --model / --thinking` | AI app and model for all LLM factions (`agy`, `codex`, `claude`, `ollama`, `player2`). |
+| `--ai FACTION=agent:model:thinking` | Per-faction AI override (repeatable; supports colon-tagged Ollama models like `ollama:qwen3.5:9b:none`). |
+| `--plan-ahead off\|early` | Early background drafting mode (`early` by default). |
+| `--strategic-thinking LEVEL`, `--player-seconds S`, `--memory-from DIR` | Strategist thinking level (default `high`), simulated player turn wait for `early` drafts (default `0`), and seed memory folder (with `--fresh`). |
 | `--imperial-mode auto\|full\|hybrid\|council` | Large-empire mode. `council` runs several model calls per faction turn (Emperor + governors) and uses far more tokens; only use it when asked. |
 | `--construction llm\|native` | Who builds in LLM factions' cities. `native`: Attila's own AI builds; the LLM gets no build/repair options and its city orders are refused. Default `llm`. |
-| `--max-steps 1-3`, `--pre-plan`, `--no-directed-movement` | Re-plans per turn, speculative pre-planning (off by default), multi-turn movement goals (on by default, like the app). |
+| `--max-steps 1-3`, `--no-directed-movement` | Re-plans per turn, multi-turn movement goals (on by default, like the app). |
+| `--prompt FILE`, `--timeout S`, `--end-turn-timeout S`, `--kill-running` | Personality prompt file, per-call and per-End-Turn timeouts, and optional kill of an existing `Attila.exe` before launch. |
 | `--base-save / --player-faction / --factions / --used-mods` | Your own save, its human (observer) faction, the factions to play or track, and the mod list to apply (`keep`, `empty` or a file). |
 | `--export-final-save NAME.save` | Copies the latest checkpoint into Attila's save folder so the user can open it; never overwrites an existing save. |
 | `--target-turn N`, `--label NAME` | Never go past campaign turn N; name of the output folder under `campaign_data/live_test/runs/`. |
@@ -249,7 +253,7 @@ finally:
 
 After each 5-turn block finishes, inspect the generated files in the run directory (no screenshots needed):
 
-- `last_block_summary.json` — turns completed, wall time, `total_valid_orders`, `total_rejected_orders`, `total_errors`, `avg_held_s`, `speculative_hits`.
+- `last_block_summary.json` — turns completed, wall time, `total_valid_orders`, `total_rejected_orders`, `total_errors`, `avg_held_s`, `plan_ahead`, `end_turn_timings`.
 - `turn_logs.jsonl` — per-turn, per-faction `thought_summary`, `valid_orders`, `rejected_orders`, `state_writer_acks_summary` (check for any `ok: false`), `followup_triggers`, `held_seconds`, and `error`.
 - `snapshots/turn_NNN.json` — ground-truth campaign outcomes from `state_reader` (owned regions, treasury, recurring `net_income`, mobile unit counts, public order, active wars/treaties).
 - `watch.log` & `prompts/` (when `ATTILA_PROMPT_DUMP_DIR` is set) — exact prompts sent to the models and full watcher timeline.
@@ -299,7 +303,9 @@ Waiting on a long run: start it with `run_in_background`, then wait for `pending
 
 - **Autosave checkpoints lag one turn.** A copy of `auto_save.save` taken after reaching player turn `N` loads as turn **`N−1`**, because Attila writes it when End Turn is pressed. Reloading it with later memory triggers `memory.sync_memory_for_turn` rollback (useful as a reload test, confusing otherwise).
 - **Native CAI acts before the watcher's hold.** Factions are held at `FactionAboutToEndTurn`, so the native AI may already have spent gold or changed state. The same save can give a watched faction a different starting treasury or AP in two runs (Bulgaria at T26: 4642 vs 3517 gold). For A/B comparisons, check the starting briefing of both arms and compare only factions whose start matches. After release, the native AI can also nudge an army (1 tile seen).
-- **Do not trust `movement_percent` after a move.** See `docs/agents/architecture.md` (AP semantics). Measure movement by readback position and distance walked. Moves resolve instantly in the background, so polling is not needed.
+- **Do not trust `movement_percent` after a move.** See `docs/agents/architecture.md` (AP semantics). Measure movement by readback position and distance walked. `settle.py` (`SETTLE_CHECKS = True`) polls character positions/stances until settled so reads do not happen too early (reading before ~0.17 s can show stale pre-attack positions).
+- **Compare times only on an idle graphics card.** A GPU miner (Kryptex) was running on 26 December 2026 while the game phase before the first LLM faction took 40 s instead of 20 s. Check `nvidia-smi` before a timed block; ask the user to pause such a program, do not close it yourself.
+- **To stop a block early,** close only the `Attila.exe` that the test started. The runner sees `game_exited`, ends the block and restores the protected files itself. Never kill the Python runner: that skips the restore.
 - **Hostile cities refuse nearby field moves.** The distance varies per city (7.1 to 9+ tiles), and enemy field armies add their own zones. Before blaming the code, check whether the army can move at all (an untouched army that refuses every destination is in an enemy zone or otherwise locked; some Ilkhanate armies at T26 were).
 - **The terrain cache has gaps.** It lacks some river crossings the engine uses, so cached A* can report "no path" for reachable cities (Pál → Pecs, András → Esztergom). Coordinate moves and named goals now hand such targets to the engine. Check the engine readback, not the cache.
 - **Edited `state_writer/scripting.lua`?** Run `python state_writer/install.py --install --lua-only --with-state-reader` before the next live run, and add new action types to both `SUPPORTED_ACTIONS` (Lua) and the action list in `state_writer/write.py`.
@@ -309,7 +315,7 @@ Waiting on a long run: start it with `run_in_background`, then wait for `pending
 
 ## Reference Map of Existing Runners in `campaign_data/`
 
-Only `live_test/run_live_test.py` and `run_universality_smoke.py` are in the public repository; the other runners below live on the maintainer's machine.
+In the public repository are `run_universality_smoke.py` and the tools directly in `live_test/`; the other runners below live on the maintainer's machine.
 
 | Script | Type | Recommended For |
 |---|---|---|

@@ -12,7 +12,6 @@ import os
 from pathlib import Path
 import re
 import struct
-from typing import Any
 
 from game_controler.start_game_continue.launch_continue import DEFAULT_GAME_ROOT, parse_used_mods
 

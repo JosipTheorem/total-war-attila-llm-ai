@@ -91,27 +91,29 @@ The launcher starts in **Simple** mode. **Advanced** (top right) shows every set
 
 ## Speed, Tokens & Quota (measured)
 
-Measured in real test campaigns (Nov–Dec 2026) on one Windows PC. Your numbers will differ with the model, thinking level, map size, number of AI factions and your hardware.
+Measured in real test campaigns (Dec 2026) on one Windows PC with **early planning (`PLAN_AHEAD = "early"`, on by default)**. Your numbers will differ with the model, thinking level, map size, number of AI factions and your hardware.
 
 **Turn times**
 
-| | Typical |
+| | Typical (measured) |
 |---|---|
-| End Turn with Attila's own AI only (no LLM factions) | ~45 s |
-| End Turn with 2 LLM factions | ~95–120 s |
-| End Turn with 3–4 LLM factions | ~130–145 s |
-| One LLM faction's turn, median (Claude Sonnet · Gemini via agy · GPT-6.1 Terra · GPT-6.1 Sol, all medium/low thinking) | ~10 s · ~16 s · ~26 s · ~34 s |
-| Local model via Ollama (qwen3.5 9B, thinking `none`, RTX 5070), per model call | ~10–20 s (measured outside the game) |
+| End Turn with Attila's own AI only (no LLM factions, vanilla) | ~32–45 s |
+| End Turn with 2 LLM factions (vanilla, `early` mode: `gemini-helium-low` / `gpt-6-luna` low · `gpt-6.1-terra` low) | ~30–43 s · median ~55–56 s *(was ~82–87 s)* |
+| End Turn with 2 LLM factions (Dawnless Days · MK 1212 AD, `gemini-helium-low`, `early` mode) | median ~35 s · ~66–68 s |
+| End Turn with 4 LLM factions (vanilla, `gpt-6.1-terra` low, `early` mode) | ~71–95 s, mean ~83 s *(was ~130–145 s)* |
+| Late-game End Turn with 2 huge empires (~70 regions, vanilla T95–99, `claude-sonnet-5-6` low, `early` mode) | ~81 s *(was ~170 s)* |
+| One LLM faction's hold time in `early` mode (`gemini-helium-low` · `gpt-6-luna` low · `gpt-6.1-terra` low, 4 factions) | ~4.6–4.9 s · ~6–7.5 s · ~13.3 s |
+| Local model via Ollama (`qwen3.5:9b`, thinking `none`, RTX 5070), per faction hold | ~23–24 s (Dawnless Days, normal mode) |
 | Strategic review (every 3 turns) | ~20–55 s, runs in the background during **your** turn |
 
-**Added latency:** LLM factions take their turns one after another, so each one adds its turn time to your End Turn wait. About 70–90% of that is the model thinking; the rest (median ~3–6 s per faction turn) is reading the game state and carrying out the orders.
+**How End Turns stay fast:** by default (`PLAN_AHEAD = "early"`), `draft_timing.py` schedules each AI faction to draft its full turn in the background — the first while **you** play, later ones at End Turn click or while an earlier LLM faction plays. When a faction's turn arrives, its buildings and diplomacy go out as drafted while small parallel **front agents** (`front_checks.py`) only check fronts where the map changed. **Rolling 3-turn sessions** (`rolling_session.py`) reuse prompt cache across turns, **compact prompt text** (`prompt_format.py`) trims ~10% of input tokens, and **settle checks** (`settle.py`) poll engine completion instead of waiting fixed pauses.
 
-**Tokens per LLM faction turn** (counted with agy)
+**Tokens per LLM faction turn**
 
-- **Step 1:** ~16k input + ~2k output tokens (the full briefing, ~38k characters).
-- **Steps 2–3** (only when something worth a second look happened, about half of all turns): ~3k new input tokens each (the rest is read from cache) + ~2.5k output.
-- **Whole faction turn:** median ~19k tokens; up to ~60k when all 3 steps run.
-- **Model calls:** 1.1–1.8 per faction turn on average, plus one strategic review call per faction every 3 turns.
+- **Drafts (`early` mode):** ~15k–16k new input tokens (vs. ~18k–20k before compact prompts and rolling 3-turn sessions).
+- **Front checks:** +6k–11k new input tokens when fronts change; overall `early` mode uses ~10–39% more new input tokens (and -8% to +12% output tokens) than normal play in exchange for **15–37% shorter End Turns** (up to ~50% faster late-game).
+- **Normal mode (counted with agy):** Step 1 ~16k input + ~2k output; Steps 2–3 (about half of turns) ~3k new input each + ~2.5k output; median ~19k tokens per faction turn.
+- **Model calls:** typically 1 draft + 0–4 small parallel front checks + 0–1 follow-up per faction turn, plus one strategic review every 3 turns.
 
 **Rough estimate:** 5 LLM factions × 10 game turns ≈ 50 faction turns ≈ 80–90 model calls + ~17 strategic reviews ≈ **~1–1.2M tokens**. This is an estimate built from the per-turn numbers above; the strategic reviews' token counts were not measured.
 
@@ -162,7 +164,9 @@ build_release.py          Builds the standalone .exe and release zip
 
 campaign_data/launcher/   Desktop app: window, profiles, session worker, F9 overlay, uninstaller
 ai_agent/
-  faction_ai/             The AI brain: turn watcher, briefing, planner, order checker, memory
+  faction_ai/             The AI brain: turn watcher, early drafting & front checks (plan_ahead, early_turn,
+                          front_checks, change_filter, draft_timing), rolling sessions, compact prompt formatting,
+                          briefing, planner, order checker, settle polling, unfinished-order tracking, memory
   agy_agent/ codex_agent/ claude_agent/   Wrappers for the official AI apps
   ollama_agent/           Client for local models via Ollama
   player2_agent/          Client for the Player2 desktop app (free models, player's own account)

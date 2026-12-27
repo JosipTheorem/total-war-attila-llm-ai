@@ -20,8 +20,8 @@ How to run a hand-driven in-game test where a person or an assistant writes each
 | File | Purpose |
 | --- | --- |
 | `run_live.py` | Harness. Replaces `TurnSession` with a file-based `ManualSession`, blocks real LLM providers, runs `watch_turns` for one faction turn. |
-| `START_ATTILA_TEST.bat` | Starts `Attila.exe game_startup_mode campaign_load AI_CLAUDE_MOVE_TEST.save ; used_mods.txt;` (same arguments as `launch_continue.build_launch_command`). |
-| `RUN_HARNESS_DIRECTED.bat` | Starts the harness with the Windows Python and writes `logs/win_stdout.log`. |
+| `START_ATTILA_TEST.bat` | *Legacy historical file — do not use on Windows;* launch via `python -m game_controler.start_game_continue.launch_continue` instead. |
+| `RUN_HARNESS_DIRECTED.bat` | *Legacy historical file — do not use on Windows;* run `python campaign_data/claude_movement_live/run_live.py` directly instead. |
 | `prompts/NNN.txt` | Each prompt the harness saved, numbered across runs. |
 | `plans/NNN.json` | The plan you write for prompt NNN. |
 | `pending.json` | Metadata (`seq`, `turn`, `faction`) of the prompt waiting for a plan. |
@@ -32,7 +32,7 @@ How to run a hand-driven in-game test where a person or an assistant writes each
 1. **Pick a checkpoint and copy it.** Never play the original. Copy e.g. `campaign_data/stress30_v2/checkpoints/turn_026.save` to `%APPDATA%\The Creative Assembly\Attila\save_games\<NEW_NAME>.save` (it must be an England-player phase). Record the source hash.
 2. **Protect user files.** Copy `auto_save.save`, `Quick Save.save` and `<ATTILA_GAME_ROOT>\used_mods.txt` (where `<ATTILA_GAME_ROOT>` is your Steam `Total War Attila` directory) into the run folder and hash them. The game overwrites `auto_save.save` on End Turn.
 3. **Update the bridge while Attila is closed.** Installed Lua copies had drifted from the repo. Run `python state_writer/install.py --install --lua-only --with-state-reader` (also works from a Linux shell with `--game-root <mounted game folder>`). Compare SHA-256 of `state_writer/scripting.lua` and `state_reader/scripting.lua` with the copies under `data/campaigns/main_attila/mods/`. The native `state_writer.dll` hash matched the repo build.
-4. **Offline check first.** `python -B -m unittest discover -s tests -p test_opt_in_turn_planning.py -v`. To inspect a prompt without the game: `run_faction_turn(..., no_ai=True, refresh_state=False, execute=False, directed_movement=True)` on an archived snapshot (terrain cache in `ai_agent/faction_ai/cache/`).
+4. **Offline check first.** `python -B -m unittest discover -s tests -p test_directed_movement.py -v`. To inspect a prompt without the game: `run_faction_turn(..., no_ai=True, refresh_state=False, execute=False, directed_movement=True)` on an archived snapshot (terrain cache in `ai_agent/faction_ai/cache/`).
 5. **Start the game (Windows Python — no `.bat` or File Explorer needed).** Launch via `python -m game_controler.start_game_continue.launch_continue --save <NEW_NAME>.save --clear-stale-command --timeout 150` and wait until `state_reader/state.json` confirms `turn` equal to the checkpoint turn and `is_player_turn: true`.
 6. **Start the harness (Windows Python).** Run `python campaign_data/claude_movement_live/run_live.py --faction mk_fact_hungary --directed --end-player-turn --max-turns 1 --max-steps 5`. It connects, arms the hold for the watched faction, then ends England's turn itself (`--end-player-turn`, three attempts so the end-turn warning gets confirmed) and declines diplomacy popups (`auto_diplomacy="decline"`). One run handles one watched-faction turn (`--max-turns 1`). Drop `--directed` to test `directed_movement=False`. Check that exactly one run is active.
 7. **Wait for the prompt.** Poll for `prompts/NNN.txt` (a full round of AI factions can take a few minutes). `pending.json` gives the sequence number, turn and faction.
@@ -71,5 +71,5 @@ res = sw.wait_for_result(cmd["command_id"], sw.DEFAULT_RESULT_PATH, timeout_s=30
 - Hungary in this checkpoint has zero treasury and strength fell about 6–8 points per turn even in cities; ignore that when judging movement.
 - `settlement_not_entered` with 0 AP left used to trigger `stuck_move`; fixed on 1 Dec 2026 (see experiment log).
 
-## Not covered yet
-Real model CLIs (`--agent codex|agy|claude`) through `watch_turns`, long unattended series (`run_stress30_v2.py`, `run_legend40.py`, launcher app), rally/support/ZoC/attack movement cases, and a `directed_movement=False` run.
+## Scope of the 1 Dec manual-mode session
+That manual session did not exercise real model CLIs (`--agent codex|agy|claude`), long unattended runs, or `directed_movement=False` (those were later verified through automated live tests; see `experiment-log.md`).

@@ -121,7 +121,6 @@ MAX_HISTORY: int = 10
 MAX_MILESTONES: int = 15
 MAX_LESSONS: int = 8
 MAX_TURN_STEPS: int = 3
-TURN_PLANNING_MODES = ("current", "building_shortlist", "split_turn")
 MAX_RECRUITS_PER_ARMY_PER_TURN: int = 3
 MAX_COMBAT_HISTORY: int = 8
 MAX_DIPLOMACY_NOTES: int = 8
@@ -174,9 +173,22 @@ def reset_hostile_staging_ring(campaign_name: str | None = None) -> None:
         _OUTER_STAGING_CAMPAIGNS.discard(_staging_campaign_key(campaign_name))
 # Re-run the native trade-eligibility probe at most this often while trade inputs are unchanged.
 TRADE_PROBE_INTERVAL_TURNS: int = 5
-# Speculative Step-1 pre-planning & warm replan while earlier factions take their turns.
-# Off by default: the speculative draft rarely matches the final turn state, so it mostly adds tokens.
-SPECULATIVE_PREPLAN_ENABLED: bool = False
+# Plan the turn early, then let the same session review the draft against the real turn start (plan_ahead.py):
+#   "off"         -> plan only when the faction is held.
+#   "early"       -> every LLM faction drafts its whole turn shortly before it: the first one during the player's turn,
+#                    the others while the LLM faction before them plays, or from the End Turn click if that
+#                    leaves too little time (draft_timing.py). At its own turn buildings and diplomacy are
+#                    sent as drafted (impossible ones are skipped) and only army orders can still be changed (default).
+PLAN_AHEAD_MODES = ("off", "early")
+PLAN_AHEAD: str = "early"
+# Longest wait for one front agent. They answered in 2-18 s in the recorded runs; twice one hung until the full timeout.
+# Then the question goes to a new process or to the drafting session. The limit is the time this turn's draft took, at
+# least FRONT_AGENT_MIN_TIMEOUT_S, so that slow models and high thinking levels get more.
+FRONT_AGENT_TIMEOUT_S: float = 60.0
+FRONT_AGENT_MIN_TIMEOUT_S: float = 25.0
+# "early" mode: a draft that takes three times as long as the faction's usual one, and at least this long, hangs. It is
+# asked again in a new session with the normal timeout. (150 Terra drafts: one hung for 300 s, the others took up to 68 s.)
+DRAFT_MIN_TIMEOUT_S: float = 75.0
 # Instant (<1ms) policy fast-path for free routine trade/NAP/access offers without waking the LLM.
 FAST_POLICY_DIPLOMACY_ENABLED: bool = True
 # When a free peace offer is refused, Python sends one paid peace offer of this size without another model
@@ -208,12 +220,22 @@ NEARBY_RADIUS: float = 65.0
 # Extended scouting radius for factions we are actively at war with (shows reserves behind border towns)
 WAR_NEARBY_RADIUS: float = 90.0
 
-# Compact prompt representations (set False to revert to full uncompacted JSON).
-COMPACT_NOTABLE_FACTIONS: bool = True
-COMPACT_OUR_FACTION: bool = True
+# Shorter text for the same facts (prompt_format.py) and shorter model answers ("count" for equal recruits).
+# False gives the longer prompt from before 26 December 2026. Restart the app after a change.
+COMPACT_PROMPT_TEXT: bool = True
 
-# Campaign & tactical map rendering mode ("standard" = clean sea/land Map 1 + larger target-aware 1:1 Map 2).
-TERRAIN_MAP_MODE: str = "standard"
+# After orders, ask the game whether the armies are finished (settle.py) instead of always pausing 0.85-3.5 s.
+# In any doubt the full pause stays. False: always the full pause. Restart the app after a change.
+SETTLE_CHECKS: bool = True
+
+# Rolling multi-turn main sessions (rolling_session.py): keep a faction's main planning session warm for up to
+# K consecutive turns (with a safe diff briefing) to reuse provider prompt caches.
+# Measured 27 Dec 2026: Antigravity needs about as many tokens either way, but drafts of turns 2-3 are 3-4 s faster. Codex
+# gained neither: the same new input for a big faction, 27,000-51,000 re-read tokens on top, and drafts no faster.
+# Claude (Sonnet, turns 2-3): 17 % cheaper drafts with a new conversation, the same speed.
+# Automatically disabled (1) for Codex, Claude, Player2 (billed per resent token) and for multi-faction Ollama (KV-cache eviction).
+# Set to 1 to disable rolling sessions everywhere.
+ROLLING_SESSION_TURNS: int = 3
 
 # Wider distance radius for strategic/diplomatic-only neighbors (no regions/armies included)
 DIPLOMACY_RADIUS: float = 180.0

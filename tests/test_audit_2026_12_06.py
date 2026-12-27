@@ -45,6 +45,29 @@ class CityExposureTests(unittest.TestCase):
             self.assertNotIn("exposure_1t", regs[0])
             self.assertNotIn("holds_city", arms[0])
 
+    def test_enemies_aboard_ships_expose_port_cities_only(self) -> None:
+        fleet = [{"cqi": 1, "name": "Leone", "x": 340, "y": 446, "unit_count": 40, "is_at_sea": True}]
+        for port in (True, False):
+            regs = [{**_city()[0], **({"has_port": True} if port else {})}]
+            br._annotate_city_exposure(regs, [], [], {"venice": {"unit_count": 20}}, {"venice": {}}, fleet)
+            self.assertEqual("exposure_1t" in regs[0], port)
+        regs = [{**_city()[0], "has_port": True}]
+        br._annotate_city_exposure(regs, [], [], {"venice": {"unit_count": 20}}, {"venice": {}}, fleet)
+        self.assertEqual(regs[0]["exposure_1t"]["enemy_units_at_sea"], 40)
+
+    def test_odds_name_an_army_in_reach_before_a_stronger_distant_one(self) -> None:
+        near = {"cqi": 1, "x": 10, "y": 0, "unit_count": 8}
+        far = {"cqi": 2, "x": 55, "y": 0, "unit_count": 20}
+        foe = {"key": "foe", "nearby_armies": [{"cqi": 9, "x": 0, "y": 0, "unit_count": 6}]}
+        br._annotate_assault_odds(foe, [near, far])
+        odds = foe["nearby_armies"][0]["assault_odds"]
+        self.assertEqual(odds["best_cqi"], 1)
+        self.assertNotIn("far_tiles", odds)
+        br._annotate_assault_odds(foe, [far])
+        odds = foe["nearby_armies"][0]["assault_odds"]
+        self.assertEqual((odds["best_cqi"], odds["far_tiles"]), (2, 55))
+        self.assertIn("|far=55t", pl._format_assault_odds(odds))
+
     def test_rule_text_only_appears_when_a_city_is_exposed_and_is_not_an_order(self) -> None:
         brief = {"turn": 3, "our_faction": {"key": "f", "regions": [{"key": "venice"}], "armies": []}}
         self.assertNotIn("City exposure", pl.build_turn_prompt("p", {}, brief))

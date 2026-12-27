@@ -19,7 +19,6 @@ and everything else in the catalog stay as they are.
 from __future__ import annotations
 
 import argparse
-import functools
 import json
 import os
 import queue
@@ -576,6 +575,8 @@ class CodexAppServerSession:
             self.app_build = f"{res.get('model') or ''} {version or ''}".strip() or None
 
     def ask(self, prompt: str) -> str:
+        if self._closed:
+            raise RuntimeError("codex session is closed")
         if not isinstance(prompt, str) or not prompt.strip():
             raise ValueError("prompt must not be empty")
         self.last_usage = None
@@ -594,11 +595,14 @@ class CodexAppServerSession:
         turn_id: str | None = None
         agent_texts: list[str] = []
         delta_chunks: list[str] = []
+        last_event, last_event_at, last_error = "none", time.monotonic(), ""
         while True:
             rem = deadline - time.monotonic()
             if rem <= 0:
                 self.close(kill=True)
-                raise TimeoutError(f"codex app-server timed out after {self.timeout:.1f}s")
+                silent = time.monotonic() - last_event_at
+                raise TimeoutError(f"codex app-server timed out after {self.timeout:.1f}s "
+                                   f"(last event: {last_event}, {silent:.0f}s earlier{last_error})")
             try:
                 msg = self._events.get(timeout=min(0.1, rem))
             except queue.Empty:
@@ -609,6 +613,7 @@ class CodexAppServerSession:
             if msg is None:
                 detail = "".join(self._stderr_chunks).strip()[-300:]
                 raise RuntimeError(f"codex app-server ended stream unexpectedly: {detail}")
+            last_event, last_event_at = str(msg.get("method") or "reply"), time.monotonic()
             if msg.get("id") == req_id:
                 if "error" in msg:
                     raise RuntimeError(f"codex turn/start error: {msg['error']}")
@@ -620,7 +625,9 @@ class CodexAppServerSession:
             m_params = msg.get("params")
             if not isinstance(m_params, dict):
                 continue
-            if method == "item/agentMessage/delta":
+            if method == "error":
+                last_error = f"; error: {str(m_params.get('error'))[:300]}"
+            elif method == "item/agentMessage/delta":
                 d = m_params.get("delta")
                 if isinstance(d, str):
                     delta_chunks.append(d)
@@ -710,6 +717,8 @@ class CodexSession:
         self._external_workdir = str(workdir) if workdir is not None else None
         self._owns_workdir = False
         self.thread_id: str | None = None
+        self._used_exec_fallback = False
+        self._closed = False
         self._step = 0
         self._app: CodexAppServerSession | None = None
         # One empty folder for the whole session so `exec resume` runs where the thread began.
@@ -734,6 +743,8 @@ class CodexSession:
 
     @property
     def is_alive(self) -> bool:
+        if self._closed:
+            return False
         if self._app is not None:
             return self._app.is_alive
         return True
@@ -758,6 +769,8 @@ class CodexSession:
             self._use_app_server = False
 
     def ask(self, prompt: str) -> str:
+        if self._closed:
+            raise RuntimeError("codex session is closed")
         if not isinstance(prompt, str) or not prompt.strip():
             raise ValueError("prompt must not be empty")
         self.last_usage = None
@@ -776,8 +789,9 @@ class CodexSession:
                     self._app.close(kill=True)
                     self._app = None
                 self._use_app_server = False
-                if self._step > 0:
+                if self._step > 0 or self._closed:  # closed by another thread: no new call after a stop
                     raise
+                self.thread_id = None  # the app-server's thread is gone with it: `codex exec` starts a new one
         executable = find_codex()
         self._step += 1
         if self._workdir is None:
@@ -798,7 +812,7 @@ class CodexSession:
             and not _fits_exec_instructions_arg(self.system_prompt, executable=executable)
         ):
             exec_prompt = f"{self.system_prompt}\n\n{prompt}"
-        with tempfile.TemporaryDirectory(prefix=f"codex_s{self._step}_") as tmp:
+        with tempfile.TemporaryDirectory(prefix=f"codex_s{self._step}_", ignore_cleanup_errors=True) as tmp:
             out_file = Path(tmp) / "last-message.txt"
             cmd = build_command(
                 executable,
@@ -811,29 +825,43 @@ class CodexSession:
                 overrides=isolation_overrides(executable) + self._catalog,
                 system_prompt=self.system_prompt,
             )
-            res = run_with_tree_timeout(
-                cmd,
-                input=exec_prompt,
-                timeout=self.timeout,
-                cwd=self._workdir,
-                orig_run=_ORIG_SUBPROCESS_RUN,
-            )
-            if res.returncode != 0:
-                detail = (res.stderr or res.stdout or "").strip()[-300:]
-                raise RuntimeError(f"codex failed (exit {res.returncode}): {detail}")
-
+            try:
+                res = run_with_tree_timeout(
+                    cmd,
+                    input=exec_prompt,
+                    timeout=self.timeout,
+                    cwd=self._workdir,
+                    orig_run=_ORIG_SUBPROCESS_RUN,
+                )
+            except subprocess.TimeoutExpired as exc:
+                raw_out = exc.stdout if exc.stdout is not None else exc.output
+                if isinstance(raw_out, bytes):
+                    raw_out = raw_out.decode("utf-8", errors="replace")
+                tid = _extract_thread_id(raw_out or "")
+                if tid:
+                    self.thread_id = tid
+                    self._used_exec_fallback = True
+                raise
             tid = _extract_thread_id(res.stdout)
             if tid:
                 self.thread_id = tid
+                self._used_exec_fallback = True
+            if res.returncode != 0:
+                detail = (res.stderr or res.stdout or "").strip()[-300:]
+                raise RuntimeError(f"codex failed (exit {res.returncode}): {detail}")
             text = out_file.read_text(encoding="utf-8").strip() if out_file.is_file() else ""
             if not text:
                 raise RuntimeError("codex returned an empty response")
             return text
 
     def close(self) -> None:
+        self._closed = True
         if self._app is not None:
             self._app.close()
             self._app = None
+        if self._used_exec_fallback and self.thread_id:
+            _cleanup_exec_rollout(self.thread_id)
+        self._used_exec_fallback = False
         self.thread_id = None
         if self._workdir and self._owns_workdir:
             shutil.rmtree(self._workdir, ignore_errors=True)
@@ -845,6 +873,22 @@ class CodexSession:
 
     def __exit__(self, *_exc: object) -> None:
         self.close()
+
+
+def _cleanup_exec_rollout(thread_id: str) -> None:
+    """Best-effort delete of the temporary rollout JSONL left by `codex exec` fallback (`ephemeral=False`)."""
+    tid = (thread_id or "").strip()
+    if not tid or not re.match(r"^[A-Za-z0-9_-]{8,}$", tid):
+        return
+    home = Path(os.environ.get("CODEX_HOME") or (Path.home() / ".codex"))
+    sessions_dir = home / "sessions"
+    if not sessions_dir.is_dir():
+        return
+    try:
+        for path in sessions_dir.rglob(f"*{tid}.jsonl"):
+            path.unlink(missing_ok=True)
+    except OSError:
+        pass
 
 
 def send_message(
@@ -882,7 +926,7 @@ def send_message(
             "timeout": timeout,
         }
 
-    with tempfile.TemporaryDirectory(prefix="codex_") as tmp:
+    with tempfile.TemporaryDirectory(prefix="codex_", ignore_cleanup_errors=True) as tmp:
         out_file = Path(tmp) / "last-message.txt"
         if workdir is not None:
             wd_path = Path(workdir)
@@ -904,7 +948,7 @@ def send_message(
                 orig_run=_ORIG_SUBPROCESS_RUN,
             )
         else:
-            with tempfile.TemporaryDirectory(prefix="tw_codex_") as tmp_workdir:
+            with tempfile.TemporaryDirectory(prefix="tw_codex_", ignore_cleanup_errors=True) as tmp_workdir:
                 overrides = isolation_overrides(executable) + catalog_overrides(executable, tmp_workdir)
                 cmd = build_command(
                     executable,

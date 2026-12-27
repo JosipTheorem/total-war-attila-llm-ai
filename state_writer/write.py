@@ -736,6 +736,38 @@ def _wait_prev_command_consumed(
         wait_for_command_slot(command_path, rem, next_command_id=next_command_id)
 
 
+def drop_prepared_from_last_result(result_path: Path, *, max_bytes: int = 8192) -> bool:
+    """Take the prepared briefing out of result.json before the next command.
+
+    Attila's Lua decodes result.json before every command. With a 60-80 KB briefing in it (`watch_prep`,
+    `watch_click_prep`) that froze the game for 1.4-2.8 s. The full receipt stays in results/<command_id>.json.
+    Everything else and the file time stay, because end_turn.py reads both.
+    """
+    try:
+        before = result_path.stat()
+        if before.st_size <= max_bytes:
+            return False
+        data = json.loads(result_path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict) or data.pop("prepared", None) is None:
+            return False
+        if not (result_path.parent / "results" / f"{_sanitize_id_filename(str(data.get('command_id') or ''))}.json").is_file():
+            return False
+    except (OSError, ValueError):
+        return False
+    tmp_path = result_path.with_name(f"{result_path.name}.{os.getpid()}.{threading.get_ident()}.compact.tmp")
+    try:
+        tmp_path.write_text(json.dumps(data) + "\n", encoding="utf-8")
+        os.utime(tmp_path, ns=(before.st_atime_ns, before.st_mtime_ns))
+        if result_path.stat().st_mtime_ns != before.st_mtime_ns:
+            return False  # the game wrote a newer result meanwhile
+        os.replace(tmp_path, result_path)
+        return True
+    except OSError:
+        return False  # only a slower pickup
+    finally:
+        tmp_path.unlink(missing_ok=True)
+
+
 def write_command(cmd: dict[str, Any], command_path: Path = DEFAULT_COMMAND_PATH, *, before_publish=None) -> Path:
     with _CMD_WRITE_LOCK:
         if _SERIAL_WRITE_ENABLED and _REQUIRE_COMMAND_ACK:
@@ -752,6 +784,7 @@ def write_command(cmd: dict[str, Any], command_path: Path = DEFAULT_COMMAND_PATH
             )
         command_path.parent.mkdir(parents=True, exist_ok=True)
         (command_path.parent / "results").mkdir(parents=True, exist_ok=True)
+        drop_prepared_from_last_result(command_path.parent / "result.json")
         tmp_path = command_path.with_name(f"{command_path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
         tmp_path.write_text(json.dumps(cmd, indent=2) + "\n", encoding="utf-8")
         try:
