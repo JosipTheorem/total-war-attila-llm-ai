@@ -7,7 +7,7 @@ Unit selector <sel>: "1.1.3" (one unit), "1.1.2+1.1.3" (group, one army) or "1.1
 ids are "alliance.army.unit" (1-based, alliance 1 = player side). Any alliance can be commanded:
 an order takes the units away from the native AI until `release`.
 
-Unit orders: move <sel> x z [run] | attack <sel> <target> [run] | attack_location <sel> x z [run]
+Unit orders: move <sel> x z [run] | attack <sel> <target> [run] | charge <sel> <target> [run] | attack_via <id> <target> x z [run] [charge] | attack_location <sel> x z [run]
   | halt | withdraw [run] | fire_at_will 0/1 | rotate <deg> [run] | formation <key> | melee 0/1
   | run 0/1 | ability <key> | shot <type> | morale default|fearless|rout | teleport x z deg [width]
   | place <id> x|. z|. deg [width|.] [run] | attack_building <i> [run] [piece] | climb <i> [run]
@@ -28,9 +28,9 @@ from typing import Any
 
 RUNTIME_DIR = Path(__file__).resolve().parent / "runtime"
 VERBS = {
-    "move", "attack", "attack_location", "halt", "withdraw", "fire_at_will", "rotate", "formation", "melee",
+    "move", "attack", "charge", "attack_via", "attack_location", "halt", "withdraw", "fire_at_will", "rotate", "formation", "melee",
     "run", "ability", "shot", "morale", "teleport", "place", "attack_building", "climb", "occupy_vehicle",
-    "ping", "speed", "end_phase", "release", "reinforce", "can_ability", "ability_state", "methods", "try", "building_names", "ui_dump", "ui_click",
+    "ping", "speed", "end_phase", "release", "reinforce", "can_ability", "ability_state", "methods", "try", "try_unit", "building_names", "ui_dump", "ui_click",
 }
 # Engine group formations (db/formations_to_subcultures, vanilla).
 FORMATIONS = {
@@ -39,7 +39,7 @@ FORMATIONS = {
     "mel_double_line", "mel_heavy_centre", "mel_light_centre", "mis_double_line", "mis_heavy_centre",
     "mis_light_centre", "triple_line_cavalry", "triple_line_melee", "triple_line_missile",
 }
-_TOKEN_RE = re.compile(r"^[A-Za-z0-9_.\-+*:]+$")
+_TOKEN_RE = re.compile(r"^[A-Za-z0-9_.\-+*:/]+$")
 _SEND_LOCK = threading.Lock()  # run_versus sends from two threads; Windows append is not atomic
 
 
@@ -94,6 +94,32 @@ def send(verb: str, *args: Any, runtime_dir: Path = RUNTIME_DIR, wait_s: float =
             return found
         time.sleep(0.25)
     return {"id": cmd_id, "ok": False, "detail": "timeout waiting for battle script"}
+
+
+def send_many(cmds: list[tuple[Any, ...]], runtime_dir: Path = RUNTIME_DIR, wait_s: float = 5.0) -> list[dict[str, Any]]:
+    """Queue several commands at once (the bridge runs every new line in one tick) and wait for all replies."""
+    lines, ids = [], []
+    for verb, *args in cmds:
+        if verb not in VERBS:
+            raise ValueError(f"unknown verb {verb!r}")
+        toks = [str(a) for a in args]
+        bad = [t for t in toks if not _TOKEN_RE.fullmatch(t)]
+        if bad:
+            raise ValueError(f"invalid token {bad[0]!r}")
+        ids.append("c" + uuid.uuid4().hex[:10])
+        lines.append(" ".join([ids[-1], verb, *toks]) + "\n")
+    if not lines:
+        return []
+    with _SEND_LOCK, (runtime_dir / "command.txt").open("a", encoding="utf-8") as fh:
+        fh.write("".join(lines))
+    found: dict[str, dict[str, Any]] = {}
+    deadline = time.monotonic() + wait_s
+    while len(found) < len(ids) and time.monotonic() < deadline:
+        time.sleep(0.25)
+        for row in _results(runtime_dir):
+            if row.get("id") in ids:
+                found[row["id"]] = row
+    return [found.get(i, {"id": i, "ok": False, "detail": "timeout waiting for battle script"}) for i in ids]
 
 
 def units(state: dict[str, Any], alliance: int | None = None) -> list[dict[str, Any]]:

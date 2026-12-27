@@ -103,6 +103,95 @@ def inventory(game_root: Path, mods_file: str | Path | None = None) -> dict[str,
             "shot_type": shot_of, "weapon": weapon_of, "all_abilities": sorted(all_abilities)}
 
 
+@lru_cache(maxsize=8)
+def unit_classes(game_root: Path, mods_file: str | Path | None = None) -> dict[str, str]:
+    """land unit key -> class (melee_inf_roman, missile_inf, spear_inf, cav_melee, missile_cav, artillery, ...).
+
+    In land_units rows the class directly follows "<key>_short" (vanilla, MK1212, Dawnless Days)."""
+    out: dict[str, str] = {}
+    for pack in mod_packs(game_root, str(mods_file) if mods_file else None):
+        lu = _table(pack, "land_units_tables")
+        for i, w in enumerate(lu[:-1]):
+            if w.endswith("_short"):
+                out[w[:-6]] = lu[i + 1]
+    return out
+
+
+def ability_rows(data: bytes) -> dict[str, dict[str, Any]]:
+    """unit_special_abilities rows (table version 16: vanilla, MK1212, Dawnless Days). Raises if the layout differs."""
+    i = data.index(b"\xfc\xfd\xfe\xff") + 9
+    count = struct.unpack_from("<I", data, i)[0]
+    i += 4
+    out: dict[str, dict[str, Any]] = {}
+
+    def text(at: int) -> tuple[str, int]:
+        n = struct.unpack_from("<H", data, at)[0]
+        return data[at + 2:at + 2 + n].decode(), at + 2 + n
+
+    def optional(at: int) -> tuple[str | None, int]:
+        return text(at + 1) if data[at] else (None, at + 1)
+
+    for _ in range(count):
+        key, i = text(i)
+        active, recharge, uses, reach, own, friends, enemies, _upd, first = struct.unpack_from("<ffif?iiBf", data, i)
+        _shot, i = optional(i + 30)
+        _clear, friend, enemy, ground, target_reach = struct.unpack_from("<4Bf", data, i)
+        form, i = optional(i + 8)
+        static, i = bool(data[i]), i + 10
+        out[key] = {"active": active, "recharge": recharge, "uses": uses, "first": max(0.0, first), "form": form,
+                    "static": static, "enemies": bool(enemies or enemy),
+                    "range": reach or (target_reach if enemy else 0.0), "toggle": active < 0 and form is not None,
+                    "itself": bool(friend and not own and reach <= 0),  # meant for another unit, lands on its own (live)
+                    "spot": bool(ground and not (own or friends or enemies))}
+    if i != len(data):
+        raise ValueError("unit_special_abilities: unknown row layout")
+    return out
+
+
+def ability_texts(pack: Path) -> dict[str, str]:
+    """ability key -> 'Name||Description' from a pack's localisation files."""
+    tag, out = "unit_abilities_tooltip_text_".encode("utf-16-le"), {}
+    for name, data in pack_entries(pack, "text/"):
+        i = data.find(tag) if name.endswith(".loc") else -1
+        while i >= 0:
+            end = i + 2 * struct.unpack_from("<H", data, i - 2)[0]
+            stop = end + 2 + 2 * struct.unpack_from("<H", data, end)[0]
+            out[data[i + len(tag):end].decode("utf-16-le")] = data[end + 2:stop].decode("utf-16-le", "replace")
+            i = data.find(tag, stop)
+    return out
+
+
+@lru_cache(maxsize=4)
+def ability_catalogue(game_root: Path, mods_file: str | Path | None = None) -> dict[str, dict[str, Any]]:
+    """Every ability a player can press, with its in-game name and a short text; the first mod in the list wins.
+
+    Left out by their numbers, not by name (mods reuse keys): passive traits (no duration and no formation, or
+    recharged before they end) and abilities that only make sense on a chosen spot: the game API takes no target."""
+    base, *mods = mod_packs(game_root, mods_file)
+    rows: dict[str, dict[str, Any]] = {}
+    texts: dict[str, str] = {}
+    data_dir = Path(game_root) / "data"
+    local = [p for p in (data_dir / "local_en.pack", *sorted(data_dir.glob("local_*.pack"))) if p.is_file()][:1]
+    for pack in [*local, base, *reversed(mods)]:
+        texts.update(ability_texts(pack))
+        for name, data in pack_entries(pack, "db/unit_special_abilities_tables/"):
+            try:
+                rows.update(ability_rows(data))
+            except (ValueError, IndexError, struct.error) as err:
+                print(f"abilities: {pack.name} {name} not read ({err})", file=sys.stderr)
+    out = {}
+    for key, r in rows.items():
+        passive = not r["toggle"] and (r["active"] < 0 or (r["uses"] < 0 and r["recharge"] <= r["active"]))
+        if passive or r["spot"] or not re.fullmatch(r"\w+", key):
+            continue
+        title, _, text = texts.get(key, "").partition("||")
+        text = " ".join(re.sub(r"\[\[.*?\]\]", "", text).split())
+        if len(text) > 150:
+            text = (text[:150].rsplit(". ", 1)[0] if ". " in text[:150] else text[:150].rsplit(" ", 1)[0] + " ..").rstrip(" .") + "."
+        out[key] = {**r, "name": " ".join(title.lower().split()) or key.replace("_", " "), "text": text}
+    return out
+
+
 def unit_profile(inv: dict[str, Any], unit: str) -> dict[str, Any]:
     """What the data says a land unit (same key as its main unit in vanilla) can do."""
     weapon = inv["weapon"].get(unit)

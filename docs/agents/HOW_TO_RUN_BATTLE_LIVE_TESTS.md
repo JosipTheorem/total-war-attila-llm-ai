@@ -161,6 +161,33 @@ python -m ai_agent.battle_ai.run_battle --agent claude --model haiku --thinking 
 
 ---
 
+## Step 3d — LLM commands an army from an ASCII map (`run_ascii.py`, current main path)
+
+```powershell
+python -m ai_agent.battle_ai.run_ascii --launch battle_bridge/specs/romans_vs_vandals.json --role attacker --label my_run
+```
+
+- Design, prompt contents, order list and known limits: `battle_llm_loop.md`.
+- `--role attacker|defender` must match the spec. By default the native AI waits, so the LLM attacks. For a defence add
+  `"timeout_winner": 0` to a copy of the spec: a time-out is then our win and the native AI has to attack.
+- `--mods <list>` for a mod battle, e.g. `battle_bridge/specs/mods/dawnless_days.txt`. Unit classes and abilities are then
+  read from the mod's packs too.
+- `--side` / `--army` choose whose units the LLM commands.
+- Defaults: officer and general both `claude-sonnet-5-6` low. `--planner-model ""` turns the general off.
+- `--max-battle-s N` stops early; without it the battle runs to the game's own result. `--keep-open` leaves the game running.
+- Log: `battle_bridge/runtime/ascii_<label>.jsonl` (prompt, reply, commands, refusals, units per round; the general's
+  records have `kind: planner`).
+- A run uses many Claude calls. A usage limit mid-battle shows as replies "You've hit your ... limit" and makes it invalid.
+- Fast-forwarding by hand gives the models less time per battle second, so note it with the result.
+
+**Difficulty:** `battle_state.json` has `handicap` per army (`army:army_handicap()`, 1 easy .. -2 very hard).
+With prefs `battle_difficulty -2`, a command-line battle read `0.0` for both armies (20 Dec): these battles
+seem to run at normal whatever the prefs say (not re-checked at prefs 1). To make the AI harder, use unit
+`"experience"` and more enemy units in the spec.
+If you edit the prefs file for a test, back it up first and restore it byte-for-byte (sed in Git Bash changes CRLF).
+
+---
+
 ## Step 3e — Record a battle you play (`record.py`)
 
 For comparing human play to scripted orders. You play; the recorder keeps what changed each second and the engine's command events.

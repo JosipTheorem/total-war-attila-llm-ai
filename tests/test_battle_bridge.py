@@ -91,8 +91,10 @@ class BattleScriptLuaTests(unittest.TestCase):
     local function V(x,z) return {get_x=function() return x end, get_z=function() return z end} end
     battle_vector = {new=function() local v={}; function v:set(x,y,z) self.x=x self.z=z end; return v end}
     orders = {}
+    seen = true
     local function mkunit(n,x) return {name=function() return n end, type=function() return "t_"..n end,
-      position=function() return V(x,-250) end, number_of_men_alive=function() return 100 end} end
+      position=function() return V(x,-250) end, number_of_men_alive=function() return 100 end,
+      is_visible_to_alliance=function() return seen end} end
     local function coll(t) return {count=function() return #t end, item=function(_,i) return t[i] end} end
     local u1, u2 = mkunit("a1_u1",0), mkunit("a1_u2",32)
     local army = {units=function() return coll({u1, u2}) end,
@@ -103,6 +105,8 @@ class BattleScriptLuaTests(unittest.TestCase):
          function uc:attack_building(b,piece,run)
             orders[#orders+1]=b:name().." "..piece.." "..tostring(run)
          end
+         function uc:melee(on) orders[#orders+1]="melee "..tostring(on) end
+         function uc:attack_unit(u) orders[#orders+1]="attack "..table.concat(self.us,",").." "..u:name() end
          function uc:halt() orders[#orders+1]="halt "..table.concat(self.us,",") end
          function uc:change_group_formation(f) orders[#orders+1]="formation "..table.concat(self.us,",").." "..f end
          function uc:release_control() orders[#orders+1]="release "..table.concat(self.us,",") end
@@ -149,6 +153,45 @@ class BattleScriptLuaTests(unittest.TestCase):
             self.assertEqual(state["buildings"][0]["pos"]["z"], -293)
             self.assertEqual(state["tick"], 2)
             self.assertEqual(client.units(state)[1]["id"], "1.1.2")
+
+
+    def test_charge_turns_melee_mode_on_and_the_next_order_ends_it(self):
+        with tempfile.TemporaryDirectory() as d:
+            rt = Path(d)
+            src = (REPO / "battle_bridge" / "battle_script.lua").read_text(encoding="utf-8")
+            L = lupa.LuaRuntime()
+            L.execute("print = function() end")
+            L.execute(self.MOCK)
+            L.execute(src.replace("__LLM_BATTLE_DIR__", rt.as_posix()))
+            (rt / "command.txt").write_text("c1 charge 1.1.1 1.1.2 1\nc2 halt 1.1.2\nc3 attack 1.1.1 1.1.2 1\nc4 halt 1.1.1\n")
+            L.execute("llm_battle_tick()")
+            self.assertEqual(list(L.globals().orders.values()),
+                             ["melee true", "attack a1_u1 a1_u2", "halt a1_u2", "melee false", "attack a1_u1 a1_u2",
+                              "halt a1_u1"])
+
+
+    def test_attack_via_attacks_at_the_point_once_the_target_is_seen(self):
+        with tempfile.TemporaryDirectory() as d:
+            rt = Path(d)
+            src = (REPO / "battle_bridge" / "battle_script.lua").read_text(encoding="utf-8")
+            L = lupa.LuaRuntime()
+            L.execute("print = function() end")
+            L.execute(self.MOCK)
+            L.execute(src.replace("__LLM_BATTLE_DIR__", rt.as_posix()))
+            L.execute("seen = false")
+            (rt / "command.txt").write_text("c1 attack_via 1.1.1 1.1.2 10 -250 1 1\nc2 attack_via 1.1.2 1.1.1 500 0 1 0\n")
+            L.execute("llm_battle_tick()")
+            orders = lambda: list(L.globals().orders.values())
+            self.assertEqual(orders(), ["goto a1_u1 10 -250", "goto a1_u2 500 0"])
+            self.assertEqual([u["via"] for u in client.units(client.read_state(rt))], [True, True])
+            L.execute("seen = true; llm_battle_tick()")  # u1 is at its point, u2 still far from its own
+            self.assertEqual(orders()[2:], ["melee true", "attack a1_u1 a1_u2"])
+            self.assertEqual([u["via"] for u in client.units(client.read_state(rt))], [False, True])
+            with (rt / "command.txt").open("a") as fh:
+                fh.write("c3 fire_at_will 1.1.2 1\nc4 halt 1.1.2\n")
+            L.execute("llm_battle_tick(); llm_battle_tick()")
+            self.assertEqual(orders()[4:], ["halt a1_u2"])  # a new order drops the rest of attack_via
+            self.assertEqual([u["via"] for u in client.units(client.read_state(rt))], [False, False])
 
 
 class SiegeEvidenceTests(unittest.TestCase):

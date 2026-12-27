@@ -20,6 +20,7 @@ local io_open, os_rename, os_remove = io and io.open, os and os.rename, os and o
 local unpack = unpack or table.unpack               -- Lua 5.1 global (Attila) / 5.2+ (offline tests)
 local tick, phase, speed, tick_ms = 0, "Loading", 1.0, 1000
 local done_ids, controllers, panels = {}, {}, {}   -- controllers[sel] = { uc = ..., ids = {["a.r.u"]=true} }
+local via = {}                                       -- unit name -> attack_via order still on its first leg
 local last_snap = nil                               -- battle objects are torn down at Complete
 
 -- ---------- helpers ----------
@@ -144,12 +145,13 @@ local function unit_rec(unit, id, alliances, na, a)
         if oa ~= a and call(unit, "is_visible_to_alliance", alliances:item(oa)) then seen_by[#seen_by + 1] = oa end
     end
     return {
+        via = via[call(unit, "name") or ""] ~= nil,  -- still on the way to its attack_via point
         id = id, name = call(unit, "name"), type = call(unit, "type"), pos = xz(call(unit, "position")),
         officer = xz(call(unit, "position_of_officer")), ordered = xz(call(unit, "ordered_position")),
         bearing = call(unit, "bearing"), men = call(unit, "number_of_men_alive"),
         men_start = call(unit, "initial_number_of_men"), routing = call(unit, "is_routing"),
         shattered = call(unit, "is_shattered"), moving = call(unit, "is_moving"), idle = call(unit, "is_idle"),
-        under_missile = call(unit, "is_under_missile_attack"), ammo = call(unit, "ammo_left"),
+        under_missile = call(unit, "is_under_missile_attack"), ammo = call(unit, "ammo_left"), range = call(unit, "missile_range"),
         kills = call(unit, "number_of_enemies_killed"), cav = call(unit, "is_cavalry"),
         inf = call(unit, "is_infantry"), art = call(unit, "is_artillery"),
         garrisoned = call(unit, "is_currently_garrisoned"), hidden = call(unit, "is_hidden"),
@@ -168,7 +170,8 @@ local function snapshot()
         local arec = { index = a, armies = {} }
         for r = 1, tonumber(call(armies, "count")) or 0 do
             local army = armies:item(r)
-            local rrec = { index = r, commander_alive = call(army, "is_commander_alive"), units = {} }
+            local rrec = { index = r, commander_alive = call(army, "is_commander_alive"),
+                           handicap = call(army, "army_handicap"), units = {} }  -- difficulty: 1 easy .. -2 very hard
             local units = call(army, "units")
             for u = 1, tonumber(call(units, "count")) or 0 do
                 rrec.units[#rrec.units + 1] = unit_rec(units:item(u), a .. "." .. r .. "." .. u, alliances, na, a)
@@ -271,11 +274,34 @@ local function release(sel)                          -- free every controller sh
     return n
 end
 
+-- Units ordered to `charge` stay in melee mode (no shooting); their next attack/move/place/halt ends it.
+-- Keyed by unit name, because ids shift when a unit leaves; groups by their selector.
+local in_melee_mode = {}
+local ENDS_MELEE_MODE = { attack = true, attack_via = true, move = true, place = true, halt = true }
+local KEEPS_VIA = { fire_at_will = true, run = true, shot = true, ability = true, morale = true }
+local VIA_M = 30                                     -- this close to the via point the attack starts
+local function mode_key(sel)
+    local unit = parse_id(sel) and unit_by_id(sel)
+    return unit and call(unit, "name") or sel
+end
+
 -- Unit orders: t = tokens {id, verb, sel, args...}; every order takes script control first.
 local ORDERS = {
     move = function(uc, t) uc:goto_location(vec(t[4], t[5]), bool(t[6])) end,                -- x z [run]
     attack = function(uc, t)                                                                   -- target [run]
         uc:attack_unit(unit_by_id(t[4]) or error("no target " .. tostring(t[4])), true, bool(t[5]))
+    end,
+    charge = function(uc, t)                                                                   -- target [run]: hand to hand
+        local target = unit_by_id(t[4]) or error("no target " .. tostring(t[4]))
+        uc:melee(true); in_melee_mode[mode_key(t[3])] = true
+        uc:attack_unit(target, true, bool(t[5]))
+    end,
+    attack_via = function(uc, t)                     -- target x z [run] [charge]: go there first, then attack (via_tick)
+        local target = unit_by_id(t[4]) or error("no target " .. tostring(t[4]))
+        local unit = unit_by_id(t[3]) or error("attack_via needs one unit id")
+        uc:goto_location(vec(t[5], t[6]), bool(t[7]))
+        via[call(unit, "name")] = { target = call(target, "name"), x = tonumber(t[5]), z = tonumber(t[6]),
+                                    run = t[7] or "1", verb = bool(t[8]) and "charge" or "attack" }
     end,
     attack_location = function(uc, t) uc:attack_location(vec(t[4], t[5]), bool(t[6])) end,   -- x z [run]
     halt = function(uc) uc:halt() end,
@@ -352,7 +378,26 @@ local function ui_list(comp, depth, out, prefix)     -- visible components: "pat
     return out
 end
 
-local function ui_lookup(name) return ui(call(battle, "ui_component", name)) or ui_find(ui_root(), name, 12) end
+local ui_lookup
+function ui_lookup(name)                      -- "component" or "component/child id" (unit cards share ids)
+    local parent, child = string.match(name or "", "^([^/]+)/(.+)$")
+    if parent then return ui_find(ui_lookup(parent), child, 6) end
+    return ui(call(battle, "ui_component", name)) or ui_find(ui_root(), name, 12)
+end
+
+-- Typed tokens for `try`/`try_unit` from t[first] on: b:<i>|v:<i>|n:<num>|s:<key>|u:<id>|p:<x>:<z>|t|f
+local function typed_args(t, first)
+    local args = {}
+    for i = first, #t do
+        local kind, val = string.match(t[i], "^(%a):(.+)$")
+        local px, pz = string.match(val or "", "^([%-%d%.]+):([%-%d%.]+)$")
+        args[#args + 1] = (kind == "b" and building(val)) or (kind == "v" and vehicle(val))
+                          or (kind == "n" and tonumber(val)) or (kind == "s" and val)
+                          or (kind == "u" and unit_by_id(val)) or (kind == "p" and px and vec(px, pz))
+                          or (t[i] == "t") or false
+    end
+    return args
+end
 
 -- Verbs that are not unit orders.
 local GLOBAL = {
@@ -409,17 +454,13 @@ local GLOBAL = {
     try = function(t)                                -- try <sel> <uc method> [b:<i>|v:<i>|n:<num>|s:<key>|u:<id>|p:<x>:<z>|t|f ...]
         local uc = controller(t[3])
         local fn = uc[t[4]] or error("no unit_controller method " .. tostring(t[4]))
-        local args = {}
-        for i = 5, #t do
-            local kind, val = string.match(t[i], "^(%a):(.+)$")
-            local px, pz = string.match(val or "", "^([%-%d%.]+):([%-%d%.]+)$")
-            args[#args + 1] = (kind == "b" and building(val)) or (kind == "v" and vehicle(val))
-                              or (kind == "n" and tonumber(val)) or (kind == "s" and val)
-                              or (kind == "u" and unit_by_id(val)) or (kind == "p" and px and vec(px, pz))
-                              or (t[i] == "t") or false
-        end
-        local ok, err = pcall(fn, uc, unpack(args))
+        local ok, err = pcall(fn, uc, unpack(typed_args(t, 5)))
         return t[4] .. (ok and " ok" or (" error: " .. tostring(err)))
+    end,
+    try_unit = function(t)                           -- try_unit <id> <unit method> [typed args]: returns its value
+        local unit = unit_by_id(t[3]) or error("try_unit needs one unit id")
+        local ok, value = pcall(invoke, unit, t[4], unpack(typed_args(t, 5)))
+        return t[4] .. (ok and "=" or " error: ") .. tostring(value)
     end,
     building_names = function()                      -- distinct building names on the map (diagnostics)
         local b = call(battle, "buildings")
@@ -452,8 +493,47 @@ local function run_command(t)
     local order = ORDERS[verb] or error("unknown verb " .. tostring(verb))
     local uc = controller(t[3])
     uc:take_control()
+    if ENDS_MELEE_MODE[verb] and in_melee_mode[mode_key(t[3])] then
+        uc:melee(false); in_melee_mode[mode_key(t[3])] = nil
+    end
+    if not KEEPS_VIA[verb] then via[mode_key(t[3])] = nil end   -- a new order replaces the whole attack_via
     order(uc, t)
     return verb .. " " .. t[3]
+end
+
+local function find_unit(name)                       -- unit, id, alliance index by script name (ids shift)
+    local alliances = call(battle, "alliances")
+    for a = 1, tonumber(call(alliances, "count")) or 0 do
+        local armies = call(alliances:item(a), "armies")
+        for r = 1, tonumber(call(armies, "count")) or 0 do
+            local units = call(armies:item(r), "units")
+            for u = 1, tonumber(call(units, "count")) or 0 do
+                if call(units:item(u), "name") == name then return units:item(u), a .. "." .. r .. "." .. u, a end
+            end
+        end
+    end
+end
+
+-- Second leg of attack_via: at the point, attack as soon as the target can be seen (orders on unseen units do nothing).
+local function via_tick()
+    local names = {}
+    for name in pairs(via) do names[#names + 1] = name end
+    for _, name in ipairs(names) do
+        local v = via[name]
+        local unit, id, side = find_unit(name)
+        local target, target_id = find_unit(v.target)
+        if not unit or not target or call(unit, "is_routing") or (tonumber(call(target, "number_of_men_alive")) or 0) <= 0 then
+            via[name] = nil
+        else
+            local p = xz(call(unit, "position"))
+            local near = (p.x - v.x) ^ 2 + (p.z - v.z) ^ 2 <= VIA_M ^ 2
+            if near and call(target, "is_visible_to_alliance", call(call(battle, "alliances"), "item", side)) then
+                local ok, detail = pcall(run_command, { "_via", v.verb, id, target_id, v.run })   -- also clears via[name]
+                if not ok then via[name] = nil end
+                record({ id = "_via", ok = ok, detail = tostring(detail), unit = name, target = v.target, tick = tick })
+            end
+        end
+    end
 end
 
 local function poll_commands()
@@ -475,6 +555,8 @@ function llm_battle_tick()
     tick = tick + 1
     local ok, err = pcall(poll_commands)
     if not ok then log("poll error " .. tostring(err)) end
+    local okv, errv = pcall(via_tick)
+    if not okv then log("via error " .. tostring(errv)) end
     local ok2, snap = pcall(snapshot)
     if not ok2 then log("snapshot error " .. tostring(snap)); return end
     if #snap.alliances > 0 then last_snap = snap end

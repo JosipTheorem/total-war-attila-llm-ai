@@ -79,8 +79,8 @@ The battle API has no weather/season readback, only setters.
 
 ## 4. State (`runtime/battle_state.json`, ~1 s)
 
-- **Per unit:** `id` (`alliance.army.unit`), `name` (XML script_name), `type`, `pos {x,y,z}`, `officer`, `ordered`, `bearing`, `men`, `men_start`, `routing`, `shattered`, `moving`, `idle`, `under_missile`, `ammo`, `kills`, `cav/inf/art`, `garrisoned`, `hidden`, `leaving`, `width`, `seen_by` (other alliances that can see it).
-- **Per army:** `commander_alive`, `reinforcements` (`a.r.R<i>`, waiting off-map).
+- **Per unit:** `id` (`alliance.army.unit`), `name` (XML script_name), `type`, `pos {x,y,z}`, `officer`, `ordered`, `bearing`, `men`, `men_start`, `routing`, `shattered`, `moving`, `idle`, `under_missile`, `ammo`, `range`, `via` (still on the first leg of `attack_via`), `kills`, `cav/inf/art`, `garrisoned`, `hidden`, `leaving`, `width`, `seen_by` (other alliances that can see it).
+- **Per army:** `commander_alive`, `handicap` (difficulty: 1 easy .. -2 very hard), `reinforcements` (`a.r.R<i>`, waiting off-map).
 - **Battle:** `phase`, `speed`, `tick_interval_ms`, `remaining_conflict_time`, `local_alliance`, `panels`, `buildings` (fortifications only: index `i`, name, health, owner, pos, anchor), `buildings_total`, `vehicles` (siege equipment).
 
 The state holds the true position of every unit, so anything shown to a model must be filtered by `seen_by`.
@@ -88,6 +88,8 @@ The state holds the true position of every unit, so anything shown to a model mu
 ---
 
 ## 5. Orders (`client.send(verb, ...)`)
+
+`client.send_many([(verb, ...), ...])` sends several orders that all run in the same tick, in order.
 
 Selector: `1.1.3`, `1.1.2+1.1.3` (one army) or `1.1.*` (whole army), for any alliance. An order takes those units away from the native AI until `release`.
 
@@ -99,9 +101,11 @@ Selector: `1.1.3`, `1.1.2+1.1.3` (one army) or `1.1.*` (whole army), for any all
 | `place <id> x\|. z\|. deg [width] [run]` | `goto_location_angle_width` | ✔ exact formations: `client.form(ids, line/column/block/wedge, x, z, deg)` put every unit within 12.7 m of its slot |
 | `formation <key>` | `change_group_formation` | ✘ accepted, but no shape change ("column" came out wider than "single_line" in 2 runs); use `form` |
 | `attack <sel> <target> [run]` | `attack_unit` | ✔ only for **visible** targets (unseen ones are ignored silently) |
+| `charge <sel> <target> [run]` | `melee(true)` + `attack_unit` | ✔ elephants to 3 m, foot archers to 5 m of a visible target (27 Dec); horse archers not checked. The next `attack`/`move`/`place`/`halt` turns melee mode off again: archers shot again |
+| `attack_via <id> <target> x z [run] [charge]` | `goto_location`, then `attack_unit` | ✔ (27 Dec) within 30 m of the point the script attacks by itself once the target is visible; any new order replaces it |
 | `attack_location <sel> x z` | `attack_location` | ✔ archers and ballistae (only in range; does not move the unit) |
 | `fire_at_will 0/1`, `melee 0/1`, `run 0/1`, `withdraw [run]` | same names | ✔ fire on/off by ammo; melee: archers charge to 9 m; run 2.4 -> 5.4 m/s; withdraw (engaged units only) |
-| `ability <key>` / `can_ability <id> <k1+k2>` / `ability_state <id> <k1+k2>` | `perform_special_ability` (one argument only) | ✔ by effect, matrix in §5b. A key the unit does not own raises an engine error. `current_special_ability` stays `none` and `can_perform` stays true after use (no activation/cooldown readback). |
+| `ability <key>` / `can_ability <id> <k1+k2>` / `ability_state <id> <k1+k2>` | `perform_special_ability` (one argument only) | ✔ by effect, matrix in §5b. A key the unit does not own raises an engine error. `current_special_ability` stays `none` and `can_perform` stays true after use; only the UI shows on/off and recharge (§5b). |
 | `shot <type>` | `change_shot_type` | ✔ engine-validated against the unit's data (11/11 matched, §5b); flaming confirmed visually by the user; no getter for the active type |
 | `morale default\|fearless\|rout` | `morale_behavior_*` | ✔ `rout` routs a unit; `fearless` ends a rout within 1 s; `default` does not end one |
 | `teleport <sel> x z deg [width]` | `teleport_to_location` | ✔ deployment placement of own, allied and enemy units (≤5.3 m) |
@@ -114,6 +118,7 @@ Selector: `1.1.3`, `1.1.2+1.1.3` (one army) or `1.1.*` (whole army), for any all
 | `ui_dump`, `ui_click`, `building_names`, `ping` | UI / diagnostics | ✔ |
 | `methods <unit\|uc\|vehicle\|equipment\|building\|battle> [id]` | metatable listing | ✔ lists the engine methods of an object (the wiki was unreachable) |
 | `try <sel> <uc method> [b:i\|v:i\|n:x\|s:key\|u:id\|p:x:z\|t\|f ...]` | any `unit_controller` method | ✔ probing only (never model output): b = building, v = vehicle, n = number, s = string, u = unit, p = position, t/f = bool |
+| `try_unit <id> <unit method> [typed args]` | any read method of a unit | ✔ probing only; returns the value |
 | `breach_gate` / `assault_wall` (model actions, not bridge verbs) | `siege.SiegeDesk` -> `attack_building` | ✔ Ravenna + Londinium (§5a) |
 
 ### 5a. Siege engines — Alexandria and Ravenna verified 18 Dec
@@ -214,8 +219,20 @@ Denominator from installed data (`unit_data.py`): **30 distinct unit abilities**
 | precision_shot | sagittarii | self | ✔ | fire rate ×0.75 vs twin | single trial |
 | frenzy | berserkers, Moorish cavalry | self | in data | not measured | untested |
 | com_rally, com_war_cry | general | area | ✔ | see General abilities | unproven |
+| form_pike_wall | menaulatoi | self | ✔ | toggle, ON at battle start: 30 / 31 kills with it, 0 / 0 without | ✔, seen by the user |
+| 27 Dec: all formations of the lab units, timed and general abilities | 14 vanilla types | self | ✔ | button state / effect icon read from the UI | see "UI readback" below |
 | any ability the unit lacks (4 cases) / bogus key | — | — | ✘ engine error | speed ×0.92–1.05 | negative controls ✔ |
 | other 21 unit abilities (douse_fire, use_the_whip, steady_retreat, form_hoplite_phalanx, refill_ammo, …) | — | — | — | — | untested |
+
+**UI readback and rules (27 Dec 2026, scripted lab battles without an LLM; vanilla and Dawnless Days):**
+- Release the units, `ui_click review_DY/<1000+n>` selects unit n, then `ui_dump button_parent 3`: `selected` = formation on, `inactive` = recharging or changing, `active` = ready/off. For units with ammo, button 2 is fire-at-will. This takes control and changes the player's selection: labs only.
+- `effect_icon [positive|negative]` under `unit_id_holder/<id>` (own and enemy units) shows that an ability took effect.
+- `try_unit <id> is_behaviour_active s:<name>` works for `fire_at_will` and `defend`, not for formations.
+- Only the pike wall starts on. One formation at a time. Formations survive moving, attacking and script-forced routing. Static ones (table flag): square and shield screen ignore a move, stationary testudo ends on a move, all three end on an attack; off + move in one tick works.
+- Recharge counts from the moment of use; a recharging ability raises "does not support this special ability".
+- No target: encourage landed on its own unit, scare on the nearest enemy (45 m), rally / raise banner / inspire group / war cry group on units in range. `att_gen_inspire_01` was refused every time.
+
+**Ability table (`unit_data.ability_rows`, `db/unit_special_abilities_tables`, version 16):** decodes to the last byte for vanilla (133 rows), Dawnless Days (142) and MK1212 (142). Row: key, active s, recharge s, uses (-1 unlimited), range, own unit, friends affected, enemies affected, update flag, first use after s, optional projectile, clear flag, target friend / enemy / ground, target range, optional formation, "cannot move" flag, 5 bytes, row id. A pack with another layout is skipped with a message. Names and texts: `unit_abilities_tooltip_text_<key>` in the `.loc` files, `Name||Description`.
 
 | Shot type | Unit | Accepted | Effect |
 |---|---|---|---|

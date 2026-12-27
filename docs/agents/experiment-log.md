@@ -1668,6 +1668,226 @@ User request: confirm the branch's battle features with both mods. Mod lists: `c
 - **C3 (cheaper court talks & leaner prompt memory — implemented offline):** same-session `build_court_followup_prompt` omits `draft_orders` and accepts `{"keep_draft": true}` (fresh-session retry still includes the draft); `memory_for_prompt()` omits `locked_slots`, trims routine build/recruit echo lines + `0x...` pointers from `last_order_results.succeeded`, and strips routine receipt boilerplate from older `recent_history` entries (keeping the latest turn verbatim); unit tests pass.
 - **Teardown:** every run restored `auto_save.save`, `Quick Save.save`, and `used_mods.txt` with `sha256_ok=True` and removed the disposable save.
 
+## 19 December 2026 — Battle order formats with a real model (offline, no game)
+
+`python -m ai_agent.battle_ai.prompt_bench --reps 7` (Claude Code CLI `haiku`, `--effort low`, stateless `claude -p`, fixed system prompt). Three situations: mid-fight and opening (test fixtures, versus spec units), Ravenna (real `battle_state.json`, defenders). Same ASCII picture per format (`battle_prompt.py`); `cells` and `draw` add column/row numbers. 21 calls per format, 0 CLI errors. Times are the CLI's `duration_api_ms`. Replies: ignored `battle_bridge/runtime/prompt_bench*.jsonl`. No game was launched; nothing was executed.
+
+| Format | Fully valid | Median / max s | Median output tokens | Notes |
+|---|---|---|---|---|
+| `dirs` (`A move NE 100`) | 19/21 | 2.9 / 6.9 | 328 | bad lines: `D shooting`, `A,B,C hold position` |
+| `cells` (`A to 12,05 run`) | 18/21 | 3.5 / 5.3 | 431 | bad: `D,E wait`, `ammo hold`, `to 05,08 walk` |
+| `draw` (model redraws the map) | 13/21 | 9.6 / 16.5 | 2164 | grid shape kept 21/21, enemies never moved; Ravenna 7/7 moved nothing, 2 added prose |
+
+- Without `--effort` (default): `dirs` 4.2 s, `cells` 4.8 s median (12 calls each), slower than low.
+- Most output tokens are thinking: the visible orders are ~60 tokens.
+- Several replies ordered the same unit twice (`A,B attack d` then `A,B,C form line ...`): the executor needs a rule (last order per unit wins).
+- Order quality was not scored automatically. Samples: cells put the cavalry on exact flank cells in the opening; dirs used short relative steps (`move N 40`).
+
+## 19 December 2026 — Simple ASCII loop, live: cells vs directions (vanilla, haiku low)
+
+`python -m ai_agent.battle_ai.run_ascii --format cells|dirs --launch battle_bridge/specs/ascii_field.json` (new spec: Catalaunian Plains, ERE 8 units vs Vandals 8, skip deployment). Every ~3 s: whole battlefield as ASCII (`battle_prompt.py`) -> one stateless `claude -p` call (haiku, `--effort low`) -> order lines (`line_orders.py`, last order per unit wins) -> `client.send_many`. The model commands alliance 1; the Vandals are the native AI. Battle speed 1 throughout. Two launches, each stopped by its own run, protected files `unchanged` both times. Logs: ignored `battle_bridge/runtime/ascii_cells.jsonl`, `ascii_dirs.jsonl`.
+
+| | cells (`A to 12,05`) | dirs (`A move NE 100`) |
+|---|---|---|
+| Rounds / median model time | 119 / 2.9 s (max 6.3) | 128 / 3.3 s (max 7.5) |
+| Order lines accepted / rejected / refused by game | 487 / 18 / 0 | 605 / 2 / 8 (last round, army routing) |
+| First enemy seen / first losses | tick 216 / 346 | tick 84 / 229 |
+| Standing at tick ~479 | 977 v 1007 | 956 v 887 |
+| End | time limit 480 s (fight under way; kills 28 v 217 against us) | our army routed at ~556 s (kills 213 v 681 against us), results screen closed Attila |
+
+- **Control works.** Units moved, attacked and formed on every reply; the parser rejected invented verbs (`walk`, `hold position`).
+- **Formations: chosen, never held.** The model used `form` 102 / 99 times (line, archers_back, archers_front), but re-issued them almost every round. Each re-placement moved a unit's target a median 40 m (cells) / 39 m (dirs). A placement survived 12–25 s only 2 times (cells) and 0 times (dirs), so placement accuracy could not be measured live. Many replies contradicted themselves (`all form archers_back N` then single moves, or `all halt` last).
+- **Tactics seen:** cavalry scouting early (both), the two enemy cavalry units destroyed (dirs), several units focused on one target (both). **Mistakes:** engaged units ordered to walk away (rout cascade in dirs), infantry chasing a fleeing 20-man cavalry unit while the berserkers (237 kills) went unanswered, archers kept moving (moving units don't shoot): our sagittarii made 28 kills in dirs against ~180 by the enemy archers.
+- One battle per format: the difference between formats is smaller than the behaviour problems both share.
+
+## 19 December 2026 (later) — ASCII loop with order memory: haiku low vs Sonnet 5.5 low (live)
+
+Same spec (`ascii_field.json`, native-AI Vandals). New: fixed 20 m numbered map centred on our army (40×24 cells), each own unit shows its current order, a `PLAN:` line kept between calls, one order per unit per reply (first counts), repeats of the current order not re-sent, orders to routing units refused, `walk`/`hold` accepted; formations removed from the prompt. Logs: ignored `runtime/ascii_haiku_v2.jsonl`, `ascii_sonnet55.jsonl`. Protected files `unchanged` after both.
+
+- **haiku low** (`--model haiku`): 267 rounds to the 900 s limit, median ~2.5 s. Built its own line unit by unit, then held it: plan "hold line, let the enemy close into range" from ~370 s on. The native AI also held ~530 m north. **No contact, 0 losses either side.** Repeats were caught (many rounds `sent 0, unchanged 8`).
+- **Sonnet 5.5 low** (`--model claude-sonnet-5-5`): ~1.2 s per reply (87 output tokens on the offline check vs haiku 439). Same plan ("let the enemy come to us"); stopped by hand at 613 s, 0 losses. The user watching saw units walking back and forth: per unit the model alternated `to <cell>` and `halt` every 3–9 s (546 commands, 293 move / 253 halt, 6.8 per unit per minute). Halt stops a unit short of its cell, the next prompt shows it not in place, the model sends it again. The repeat filter treats halt and move as different orders.
+- The prompt never states the goal (win by killing or routing the enemy); both models chose to wait, and so did the native AI.
+- With the map centred on our army, an enemy ~530 m away is off the map (listed only).
+- Stopping the run by hand skipped its cleanup; Attila had already exited with the stopped process tree; protected files verified `unchanged` by hand.
+
+## 19 December 2026 (evening) — ASCII loop, haiku low as attacker (live)
+
+`python -m ai_agent.battle_ai.run_ascii --model haiku --role attacker --label haiku_v3 --launch battle_bridge/specs/ascii_field.json --max-battle-s 900`. Changes since the standoff runs: no halt for the model, goal line `GOAL: kill or rout the enemy army. You attack.`, map cells 20/40/80/160 m so both armies fit, map stays put until a unit leaves it. One launch; Attila closed via the results screen; protected files `unchanged`. Log: ignored `runtime/ascii_haiku_v3.jsonl`.
+
+- 83 rounds, median model time 4.1 s (max 7.5). 309 order lines accepted, 17 rejected, 0 refused by the game. 2.2 commands per unit per minute (13–14 in the first two runs).
+- The army advanced at once (enemy seen at 22 s, first losses at 89 s); archers were set on the enemy archers, the cavalry went round the east flank at them.
+- **Lost at 396 s:** we broke with 246 of 1200 men (0 standing); the Vandals kept 442 of 1040. Kills: ours 354, theirs ~800. Biggest drop 1127 -> 800 men between 140 s and 171 s. The enemy raiders (208 kills) and berserkers (265) did most of it; our sagittarii ended with 9 and 3 men (5 kills together), our cavalry was destroyed.
+- Rejected lines were mixed syntax: `A to 20,09 move`, `H run to 19,10`, `B to 17,04 attack f`, `A,B,C,D,E hold`, and `</br>`.
+
+## 19 December 2026 (night) — haiku low attacker with game facts, "fighting" and "coming" (live)
+
+Same spec and command as the evening run (`--label haiku_v4`). New in the prompt: five GAME FACTS lines; per unit `fighting b,c` (centres within 40 m) and `coming: g 60m` (enemy moving >= 2 m/s within 30° of that unit, <= 200 m; only the unit it heads for). The user ended the battle by hand at ~804 s; protected files `unchanged`, Attila closed. Log: ignored `runtime/ascii_haiku_v4.jsonl`.
+
+- 128 rounds, median model time 4.2 s (max 11.4). 478 order lines accepted, 18 rejected, 0 refused. 1.6 commands per unit per minute.
+- **Clear win on the field:** 753 of 1200 men standing vs 75 of 1040. Our units killed 814, lost ~450 (enemy kills 168 plus routed and fled men). Our archers ended with 85 and 66 men and 90 kills (5 kills, both units wiped, in the evening run). Our cavalry was lost.
+- Plans named flank attacks ("D and E hit archers e from the flank", "melee circles west to hit f's flank") and focused one target at a time.
+- **Why it did not end:** the enemy warlord (49 men) and one spear unit (26 men) were not routing. They stood ~1000 m south-east, out of sight, last seen 310 s earlier. The model kept the whole army on a routing archer unit with 3 men. No unit went to look for the two hidden ones, and the cavalry that could have scouted was dead. The user could not find them either and ended the battle.
+- One reject was `E move NE 0` (distance 0).
+
+## 19 December 2026 (late night) — haiku low attacker on very hard, all non-hiding enemies shown (live)
+
+Same spec and command (`--label haiku_v5`). Changes: game prefs `battle_difficulty -2` (very hard; not checked from game readback that command-line battles use it); enemies are shown unless the game reports them `is_hidden` and unseen; "Scout to find them" removed. The user ended the battle at 404 s (bad play; the win came from stronger Roman units). Protected files `unchanged`, Attila closed. Log: ignored `runtime/ascii_haiku_v5.jsonl`.
+
+- 72 rounds, median model time 4.3 s. 12 lines rejected, 0 refused by the game. **But attacks on out-of-sight enemies did nothing** (as on 17 Dec): the bridge accepted `A attack f` at 2 s, yet A stood idle 606 m away until it got a `to` order at 63 s. The whole army lost ~60 s.
+- **Ended by the user at 404 s**; the game reported `winner` alliance 1 (the UI `results_flag` read `loser`). Standing 428 of 1200 vs 345 of 1040; men left 440 vs 474. Every enemy unit routed except both archer units (155 and 157 men, never engaged) and the moorish cavalry (33).
+- Opening: infantry ordered straight at the enemy at 2 s. Cavalry swung wide east alone ("cavalry hits the enemy's east flank"), attacked archers e at 76 s, was caught by raiders g and moorish cavalry h at 105 s and routed at 137 s with 35 of 80. Our sagittarii routed with 9 and 3 men.
+- 7 of 12 rejects were `H run to 24,04` (the prompt syntax is `H to 24,04 run`).
+- **Why archers and cavalry went in:** both were given `attack e`, an enemy archer unit ~600 m away behind the enemy infantry. The game walks the unit toward the target until in range, so our archers walked 480 m into the enemy spears (still 2240 arrows at 142 s, nothing shot) and were caught at 148-175 s; the cavalry rode to the enemy rear and met both enemy cavalry units. The prompt does not say what `attack` does with a far target or what a missile unit's range is.
+
+
+## 19 December 2026 (late night) — engine group formations probe (live, no LLM)
+
+`ascii_field.json`, our 8 units as one controller (`1.1.*`). For each key: `formation <key>`, 2 s, one group `move` 150 m east/west (run), read positions after 70 s. Probe script in the session scratchpad; log ignored `runtime/formation_probe.log`. Protected files `unchanged`, Attila closed.
+
+- All replies `ok`. Shapes after the move, as depth x width around the centre: `single_line` 169 x 126, `column` 101 x 141, `triple_line_missile` 107 x 151, `wedge` 81 x 143, `mis_heavy_centre` 87 x 153, `skirmish` 71 x 149. From `column` on, the unit layout is the same (mirrored with the move direction): the key changes nothing. A single group `goto_location` collapses the army into a clump; our per-unit `move` offsets are what keeps a shape.
+- `is_moving` stayed true for some unit after 70 s in every step.
+- `missile_range` live: sagittarii 150, legio comitatenses 80 (javelins), equites promoti 80, palatina guards and spears 0.
+
+## 19 December 2026 (late night) — mirror battle, haiku low, persona prompt (live, stopped at 44 s)
+
+`ascii_mirror.json` (same 8 ERE units v WRE, native AI enemy), `--role attacker --persona --label mirror_persona`, very hard prefs, `form` back in the prompt. The battle ended at 44 s with 1200 v 1200 standing (results popup; `winner` 1, flag `loser`), apparently closed in game by the user. Protected files `unchanged`. Log: ignored `runtime/ascii_mirror_persona.jsonl`.
+
+- 11 rounds, median 3.0 s. No enemy was seen in 44 s.
+- The model marched the army **south, away from the enemy** (the enemy deployed north; nothing in the prompt says where it is), and sent the cavalry alone to scout south/south-east.
+- `form` used 6 times, but re-issued with new cells and facings (S, then E) every few rounds; units never settled.
+- Rejects: `H run to 30,18`, `F,G move N 0`, `F,G attack`. The last round's 8 commands timed out as the game closed.
+- The user stopped it because formation orders were sent again every round. Two causes in our code: (1) a repeated `form` was never counted as unchanged (`same_order` matched only `move`), so the identical `form line 20,13 S` at 20 s was sent again; (2) facing S mirrored the line, so the west unit was sent to the east end and units crossed each other; after 18 s they had moved ~20 m, and the model kept adjusting cell and facing. Fixed offline: same position and facing = unchanged; slots are given by each unit's current side (no crossing).
+
+## 19 December 2026 (night) — mirror battle, haiku low, persona, formations that wait (live)
+
+`ascii_mirror.json`, `--role attacker --persona --label mirror_persona2`, very hard prefs. New since the stopped run: every move runs; `form` units run and take no new orders until all are within 25 m of their place (max 60 s); "Enemy army deployed about N m DIR of your army" while no enemy is visible. Stopped at the 480 s limit; protected files `unchanged`, Attila closed. Log: ignored `runtime/ascii_mirror_persona2.jsonl`.
+
+- **Lost on the field:** 356 of 1200 standing vs 538 of 1200 at the stop. Our A, C, D routing; their c, f, h routing. Their guards (157 of 160) were cutting into our archers at the end.
+- 101 rounds, median 4.0 s (max 7.2), median 694 output tokens. 136 commands sent in 480 s.
+- **Passive for 250 s:** the deployment line worked (the army faced and moved north), but the plans were "hold the line and let the enemy come to us" despite "GOAL ... You attack"; the native AI defender stayed idle ~400 m away. First melee at 256 s.
+- **Formations:** 30 `form` lines; 38 order lines refused with "still forming". The model kept placing new lines at new rows (05, 11, 17, 14, 12), so the army spent most of the first 200 s forming. A unit ran ~3 m/s while forming (124 m in 41 s). At 206 s attacks on enemy archers 180 m away were refused because the units were still forming.
+- 20 rejects were prose sentences ("No new orders this tick. ...", one 600-character reasoning paragraph); `X hold`/`stay` lines too.
+- Bug found: `all form ...` with every unit forming gave an empty reason `()`; fixed offline.
+
+## 20 December 2026 — mirror battle, haiku low, plain prompt (live)
+
+Same spec, no persona (`--label mirror_plain`). Also new since the persona run: generals marked `(GENERAL)` from the battle XML (both sides), fact "Losing the general lowers the morale of the whole army", and "if nothing should change, reply with the PLAN line only". So it is not a clean persona-only comparison. Stopped at the 480 s limit, battle undecided; protected files `unchanged`, Attila closed. Log: ignored `runtime/ascii_mirror_plain.jsonl`.
+
+- **Ahead at the stop:** 630 of 1200 standing vs 362 of 1200 (persona run: 356 v 538 behind). Enemy archers f and cavalry h gone, archers g routing; our spears B routing. Standing 1166 v 1120 at 250 s, 1117 v 706 at 300 s, 679 v 395 at 450 s.
+- Still passive early: "hold ... let the enemy close" from ~90 s to 108 s; first melee at 228 s (persona 256 s). It advanced on its own at 111 s and 153 s, then charged the enemy archers with melee (185 s) and later put D and E on the enemy general.
+- 107 rounds, median 3.7 s, median 491 output tokens (persona 694). 95 commands sent. 68 replies were the PLAN line only; 0 prose rejects (persona 20). 5 `form` lines (persona 30), 8 "still forming" rejects (persona 38).
+- Rejects left: `X hold position`, `F,G move to 23,15`, `C,D,E,A,F,G,H all`, `</br>` x2.
+- Cavalry: plan "cavalry swings wide to hit the archers' flank", but the order was `H attack f` on archers ~315 m away behind the enemy line. The attack took the straight path: H hit spears c at 228 s and from 239 s showed "fighting" with 5–7 enemy units at once (a,b,c,d,e,f,h), 80 -> 50 men by 325 s. ("fighting" lists every enemy centre within 40 m, so it overstates real contacts in a crowd.)
+- Archers: `attack f` from 186 m: they walked into range and shot (2240 -> 1744 arrows by 298 s), then turned on the incoming cavalry h when it showed `coming: h` and helped rout it.
+- Melee: all five melee units were sent at the enemy archers f and g at 185 s, through the enemy line.
+- After the stop at 480 s the default `--max-battle-s` was removed (no limit; the game ends at 1800 s).
+
+## 20 December 2026 — mirror battle, Sonnet 5.5 low, plain prompt (live, stopped at 224 s)
+
+`--model claude-sonnet-5-5 --thinking low --label mirror_sonnet`, no time limit. New: fact "Move and attack orders go in a straight line, through anything in between"; goal "You are the attacker in this battle, the enemy is the defender". Stopped at the user's request (TaskStop on the runner); Attila was already gone with the process tree; `llm_battle_mods.txt` removed, protected files `unchanged`.
+
+- 74 rounds, median 1.4 s, median 52 output tokens. 16 commands in total, all in the first round (`form line` + cavalry to the flank).
+- From 5 s on every reply was the PLAN line only: "Hold the line at row 15 and let the enemy come to us ... No changes this turn", repeated word for word from ~150 s. The enemy (native defender) stood ~300 m north. 1200 v 1200 at 224 s.
+- The `YOUR PLAN` line echoed back each prompt seems to lock the plan in; the goal line alone did not move it.
+
+## 20 December 2026 — mirror battle, Sonnet 5.5 low, "nothing happens until you attack" until first clash (live)
+
+`--label mirror_sonnet2`. New: attacker goal adds "The defender stays where it is and waits for you: nothing happens until you attack." until any own unit is within 40 m of a visible enemy (then dropped). Attila closed at 325 s (by the user); protected files `unchanged`. Log: ignored `runtime/ascii_mirror_sonnet2.jsonl`.
+
+- 94 rounds, median 1.7 s, median 71 output tokens; 135 commands; 50 PLAN-only replies; 1 prose reject; 3 `form` lines.
+- The line worked for the advance: formed, advanced from ~50 s, attack orders at 116 s (melee at the enemy archers g and f, cavalry wide east). The native defender came forward when we closed in; first melee 178 s.
+- **Lost badly:** 279 v 970 standing at 325 s. 1199 v 1180 at 178 s; 974 v 1148 at 196 s; D routed at 196 s (159 -> 58 men in 18 s).
+- In contact it re-targeted melee units every few seconds: A was ordered g (116 s), a (173 s), c (178 s), b (182 s); C, D, E also switched (f -> c/d/e). Meanwhile enemy cavalry h and the enemy general a joined on C, D and E (D "fighting a,b,c,d,e,h"). Our cavalry H sat idle on the east side 24,08 from 129 s to 182 s and only went for h at 196 s. The enemy general (palatina guards) kept 159 of 160 men.
+- Very hard gives the native AI side stat/morale bonuses, so the mirror armies are not equal in this setting (not measured).
+
+## 20 December 2026 — mirror battle, Sonnet low orders + Sonnet medium background planner (live)
+
+`--model claude-sonnet-5-5 --thinking low --planner-model claude-sonnet-5-5 --planner-thinking medium --label mirror_planner`. Planner: starts once every enemy unit is in sight, then every 40 s of battle time and once after the first clash; writes PLAN + per-unit tasks in words, shown as `GENERAL'S PLAN`; the order model replies order lines only. Fact added: "A unit in melee fights whatever is next to it. Changing its attack target makes it turn and walk away from that fight." Battle decided at 474 s; protected files `unchanged`, Attila closed. Log: ignored `runtime/ascii_mirror_planner.jsonl` (planner calls as `kind: planner`).
+
+- **Lost at 474 s** (`winner` 2): 0 standing (441 men left, all routing) vs 496 standing.
+- 131 order rounds, median 2.2 s, 118 output tokens; 137 commands. 11 planner calls, 2.6–8.6 s each, 0 errors.
+- Plans were concrete and mostly sensible: "move the line up together, charge only when everyone is at row 13, so no unit arrives alone"; at 176 s "C is pinned by b and c, so A and B hit b in the flank"; later focus on the weakest enemy unit and keep the cavalry out after it was down to 17 men. The opening target was still the enemy archers.
+- **Ahead for most of the fight:** 1142 v 986 at 210 s, 1011 v 797 at 270 s, 729 v 624 at 390 s, 452 v 444 at 418 s.
+- **Collapse 418–452 s:** the enemy general a and fresh legion d (plans kept saying "do not chase a") hit our tired D and E; D routed at 409 s, E at 418 s. The 412 s plan then told our general A to "attack h ... move south, away from a ... hold at 12,13". A, in melee with a, d, e, was ordered to walk out (`A to 12,13` at 429 s and 438 s), lost 79 -> 41 men and routed at 449 s; the whole army broke within 6 s (standing 408 -> 31).
+- F, G and H were part of the opening `form line` of all 8 units and stayed locked "still forming" from 47 s to 89 s (18 refused lines) while the infantry finished.
+
+## 20 December 2026 — mirror battle, planner gives orders + review fixes: first win on very hard (live)
+
+Same command as `mirror_planner` (`--label mirror_planner2`). Changes since: map ignores routing units and plan cells are re-pointed if the map moves; rows show `at 19,10` and `(-24 men, +3 kills in 20s)` for own and enemy units; current order shows `(since Ns)`; `A,B face E`; formation lock per unit; planner replans on any new rout; the planner replies PLAN + order lines that are sent at once, shown to the 3 s model as `GENERAL'S PLAN ... Orders given: ...`; with a plan the 3 s model is told the orders are given and to change one only where the situation changed. Battle decided at 468 s; protected files `unchanged`, Attila closed. Log: ignored `runtime/ascii_mirror_planner2.jsonl`.
+
+- **Won** (`winner` 1, `results_flag` `default`): 481 standing (512 men) vs 0 standing (205 men). First LLM win in the very hard mirror battle.
+- Standing: 1109 v 1042 at 210 s; 800 v 987 at 240 s (our spears B routed at 241 s); 898 v 878 at 270 s; 745 v 538 at 330 s; 490 v 389 at 420 s; 481 v 116 at 450 s.
+- Our general survived (72 of 160, fighting to the end); the enemy general a was down to 57 and their army broke around 440–460 s.
+- 21 planner calls (2.8–8.0 s), 39 commands from the planner; the 3 s model sent 73 commands (previous battle 137) and answered `wait` 100 of 135 rounds; median 1.9 s, 91 output tokens.
+- Plans: at the clash (201 s) "retargeting each unit onto the enemy it is already fighting, to stop them turning their backs"; cavalry H intercepted the enemy cavalry h (routed ~260 s), then hunted the enemy archers in the north, then charged legion e in the rear (408–439 s; H +38 kills in 20 s at the end); melee and archers focused the enemy general a from 326 s.
+- Still: attack target changes per unit 7–12 over the battle (mostly planner refocusing); opening again aimed the infantry at the enemy archers (165 s plan kept it); 4 prose lines rejected.
+- One battle only: not yet evidence of a reliable win.
+
+## 20 Dec 2026 - mirror_planner3 (very hard, sonnet low officer + sonnet medium planner) - INVALID
+- New since planner2: defender "nearby units charge what comes close" fact; "fighting e 12m, b 19m" list.
+- Stood ~70 s in formation at row 13 (planner at 125 s deferred the attack to its next plan).
+- 170 s planner again sent infantry at the enemy archers (they stood in front of their infantry).
+- Cavalry H routed ~241 s (2 men left).
+- Claude usage limit hit at 257 s: no LLM orders after that. Battle ended 350 s, 912 v 885 standing,
+  bridge winner 1 but results flag "loser". Not a valid result. Protected files unchanged.
+
+## 20 Dec 2026 - mirror_planner4 (same setup as planner3) - WON
+- Winner 1 at 468 s: 595 v 0 standing (results flag default). Protected files unchanged. No usage-limit errors.
+- Standing: 1023 v 1079 at 213 s, 864 v 983 at 242 s, 884 v 838 at 268 s, 702 v 667 at 350 s, 625 v 317 at 437 s.
+- 21 planner calls; officer 120 rounds, 64 "wait", 102 commands.
+- 138 s: officer (not planner) sent all infantry + cav at enemy archers f,g right after the line reached row 12
+  (same as planner2 at 140 s; planner3 did it from the planner at 170 s).
+- Cavalry lost again: officer sent H at spears c (175, 195 s); routed ~226 s. Enemy cav h also killed.
+- From 208 s A,B (general + spears) on enemy general a: a routed ~276 s, again ~362 s. Our general survived (43 men).
+- Spears B 274 kills; archers F,G 63 + 51 kills, never touched.
+- 111 attack target switches (80 officer, 31 planner); only 4 pulled a unit off an enemy within 20 m (planner2: 6).
+- planner3 (invalid run) showed officer and planner reversing each other within seconds (209, 216/226, 236/241 s).
+
+## 20 Dec 2026 - mirror_planner5 (same setup as planner4 + order progress / "in the way") - WON
+- New since planner4: attack orders show `(since 9s, d was 32m away, now 68m)`; move/attack orders show
+  `| in the way: e 80m ahead` (visible enemy within 25 m of the order's straight line, not in melee).
+- Winner 1 at 393 s: 826 men (796 standing) v 0 standing. Best result so far (planner4: 595 v 0 at 468 s).
+  Protected files unchanged. No usage-limit errors. 14 planner calls; officer 86 rounds, 59 "wait".
+- 177 s: officer again opened by sending all infantry + cav H at the enemy archers f,g (same as planner2/4).
+- 192-198 s: "in the way: c/b ..." appeared on every attacking unit as the enemy spears screened the archers.
+  198 s officer switched A,B to spears c and H off archers g onto enemy cavalry h; 208 s planner:
+  "infantry is now fighting the enemy spears b and c, which screen the archers".
+- Cavalry survived for the first time in a planner run (54/80 at the end): H beat enemy cav h, then sat on the
+  enemy general a from 237 s (a 6 men routing at the end).
+- Archers F,G untouched (160/160). Enemy archers f the only enemy unit not routing at the end.
+- Noise: "in the way" also shows on our archers' attack orders (they shoot over, so it does not matter for them).
+
+## 20 Dec 2026 - difficulty check: 3 legio duels, very hard (-2) v easy (1) prefs (live, no LLM)
+- `python battle_bridge/live_tests.py difficulty` (spec `difficulty_duel.json`): 3 pairs of legio comitatenses
+  (ERE a1 v WRE a2), 300 m apart, both sides script-ordered to charge their partner at the same moment.
+  One valid run per setting (first -2 attempt crashed on shifting unit ids; fixed to XML names). User
+  fast-forwarded parts of both runs (times are wall seconds). Prefs restored to -2; protected files unchanged.
+- Very hard: our unit broke first in 2 of 3 (at break 47 v 67, 47 v 85; the third: enemy broke 47 v 68).
+- Easy: the enemy broke first in 3 of 3, twice while it still had MORE men (70 v 59, 95 v 73).
+- Losses at 80 s were similar under both settings (ours 56/79/60 v 50/69/50; enemy 33/33/44 v 27/32/33),
+  and favoured a2 both times (side or faction, not difficulty).
+- Conclusion: command-line battles do use `battle_difficulty`; the visible effect is morale (who breaks first),
+  not kill rate. Small sample (3 duels each).
+
+## 20 Dec 2026 - army_handicap readback + field_defend1 (LLM defends v native AI attacking, Vandals) - WON
+- Bridge snapshot now records `handicap = army:army_handicap()` per army (method found in empire.retail.dll;
+  Dawnless Days scripts use it, 1 easy .. -2 very hard). Command-line XML battle `ascii_field_defend.json`
+  with prefs `battle_difficulty -2`: **handicap 0.0 for both armies** (local alliance 1). So command-line battles
+  seem to run at normal regardless of prefs; the earlier 3-duel easy/very hard difference was probably chance.
+  Not yet re-checked at prefs 1 (would confirm the value never moves). `_kv_morale` difficulty_modifier_* rows
+  are all 0.0 in data.pack; `battle_difficulty_modifiers` has only a placeholder row (subagent, read-only).
+- `ascii_field_defend.json` = ascii_field (8 ERE v 8 Vandals) + `"timeout_winner": 0`: the native AI attacked
+  (centre z 217 -> -29 by 113 s). `--role defender`, Sonnet low officer + Sonnet medium planner, `--label field_defend1`.
+- Winner 1 at 459 s: 648 v 0 standing (enemy 384 men left, archers e,f untouched). Protected files unchanged.
+  114 officer rounds (70 wait), 13 planner calls, no errors. Officer in_tokens median 3,646 (planner5: ~5,000;
+  cropped map). Officer every 12 s until the nearest enemy was < 250 m (98 s), then every 3 s.
+- AI came down the west side and hit our left flank ~160 s; officer/planner turned the line NW onto spears b,c.
+  Our cav H + legio killed Moorish cav h (routed ~238 s); raiders g routed on our spears.
+- 292-431 s: almost every melee unit kept on the enemy general a (cavalry, 80 men) for ~140 s ("surrounded and
+  nearly dead" in 6 plans; a went 80 -> 43). Meanwhile enemy archers e,f (range 200 m v our 150 m) shot freely
+  all battle and finished 159/160, 157/160; our archers F ended 59/160, G out of ammo. Planner turned on them
+  only at 431 s. Cav H survived with 23/80.
+
 ## 2026-12-24: small speed and logging changes (offline and CLI checks only, no live game)
 
 - **Claude prompt cache 5 min** (`CLAUDE_CODE_PROMPT_CACHE_TTL=5m`): one real Sonnet call wrote all 20,612 cached tokens at the 5-minute rate. The effect on the subscription limit is not measured.
@@ -2098,3 +2318,109 @@ Ideas came from two read-only subagents (tokens, speed) and were checked against
 - **Change:** when the watcher connects during the player's turn, it takes one snapshot at once and drafts all factions of that round (`draft_on_connect`). What the player does later in that turn is only seen by the army check. Simulated only, not yet live.
 - **Turn 2 of the same game: the first fix did not work.** Franks held 30.2 s, 24.4 s of it waiting for their draft (about 375 s of player time unused). The bridge files show why: Attila reported the player's turn at 14:03:57.30 and took the turn-start snapshot at 14:03:57.43, so the rival check still ran first. It now waits until the snapshot was used, 5 s at most (`TURN_START_SNAPSHOT_WAIT_S`). A simulated game with this order fails with the old code and the first fix and works now. Not yet live.
 - **Live check of both changes (`first_faction_fix`):** disposable vanilla T1 save, observer `att_fact_axum`, Franks, Saxons and Geats on `gpt-6.1-terra` low, 45 s in each player turn, `run_live_test.py` wrapped so that the app's real `_rivals_need_change` ran at every player turn. 4 of 4 End Turns, no errors. All 12 drafts started in the player's turn (first round: 4 s after the watcher armed its holds), no faction waited for its draft (0.0 s, before 20-24 s for the Franks). Franks held 5.5 / 0.8 / 0.9 / 3.0 s; End Turns 33.7 / 48.0 / 33.3 / 36.8 s. The rival check still ran once per turn. Protected files restored with matching checksums. Not tested: the rebuilt app itself, Claude Sonnet, other mods.
+
+## 27 December 2026: battle `sassanid_defend1` (LLM defends, 8 ERE v 12 Sassanids at experience 2) - LOST
+
+- **Setup:** `ascii_sassanid_defend.json --role defender`, officer and general both `claude-sonnet-5-6` low, vanilla, one run. 49 officer calls, 8 general calls, no model errors. Protected files `unchanged`. Log: ignored `runtime/ascii_sassanid_defend1.jsonl`.
+- **Result:** results flag `loser` at 374 s. Last officer round 82 v 873 standing. `esc_menu_battle` was opened before the results screen, and the user confirmed ending it by hand; it was already lost. No Windows crash event. The runner reported `attila_exited`.
+- **Standing:** 1199 v 1379 at 196 s, 989 v 1190 at 251 s, 673 v 995 at 294 s, 405 v 954 at 314 s, 201 v 910 at 347 s.
+- **General too late:** first enemy visible at 2 s, 11 of 12 at 196 s, all 12 at 204 s. First plan asked at 204 s, applied at 212 s, when the cataphracts were already attacking.
+- **Formation lock hurt:** spears C got `form line` at 243 s and still showed `forming` while in melee in 9 officer rounds (251-300 s); its attack orders were refused.
+- **Cataphracts c:** A and B cut them to about 40 of 80, then left them at 251-257 s ("Stop chasing the broken cataphracts"). They came back into archers F and G and ended with 301 kills, the most of any unit, 34 men left.
+- **Enemy missile units were left alone:** two bowmen and two horse archer units ended at 160, 152, 80 and 80 men with 352 kills together. Our infantry spent the fight on the immortals and Dailamites.
+- **Good:** elephants shot down from 24 to 2 men by 237 s; cavalry H made 142 kills.
+- **Speed, Sonnet 5.6 low:** officer median 4.17 s (p90 6.6), general 5.81 s. Sonnet 5.5 officer in `field_defend1`: 2.38 s. 5.6 generates faster (92 v 46 tokens/s over the whole call) but used 375 v 120 output tokens per officer call. In the fight its visible reply was a median 21 characters, so nearly all of that is thinking. During the fight an officer call came every ~5.5 battle seconds, not 3.
+- Different enemy and scenario than `field_defend1`, so this does not compare how well the two models play.
+- **Changed after the run (not yet live):** the general starts when half of the enemy units are visible (was all); a forming unit takes orders again once a visible enemy is within 40 m.
+
+## 27 December 2026: battle `sassanid_fair1` (LLM defends, 8 ERE v 9 Sassanids, no experience) - WON
+
+- **Setup:** new spec `ascii_sassanid_defend_fair.json`: as `ascii_sassanid_defend.json` without one cataphract, one bowmen and one horse archer unit, experience 0. Officer and general `claude-sonnet-5-6` low. One run, 152 officer calls (93 `wait`), 25 general calls, no model errors. Protected files `unchanged`. Log: ignored `runtime/ascii_sassanid_fair1.jsonl`.
+- **Result:** winner 1 at 810 s, results flag `default`: 443 v 0 standing (218 enemy men left, all routing). Enemy commander dead, ours alive.
+- **The two changes of this day were not really tested:** the first plan was asked at 64 s, when all 9 enemies were already visible, and no unit was attacked while forming.
+- **Good:** archers shot the elephants from 24 to 2 and the bowmen from 160 to 57 before the main fight. The immortals d came forward alone and were surrounded (156 to 12 men, 478-539 s). In the long melee the general kept units in their fights and the officer mostly answered `wait`.
+- **Bad:** the horse archers i made 221 kills and lost 6 men; they were first given as a melee target at 685 s. The cataphracts broke archers F (160 to 14 men) around 408-478 s. Cavalry H was lost after joining the infantry melee. Three infantry units went for the enemy general from 721 s while i kept shooting.
+- **Gaps:** around the cataphract charge 24-30 battle seconds passed during single officer calls of at most 7 s, because the user fast-forwarded there (confirmed); the loss of F is not a fair measure of the models.
+- **Speed, Sonnet 5.6 low:** officer median 2.82 s (p90 4.2, 237 output tokens), general 4.14 s. Faster than in `sassanid_defend1` (4.17 s, 375 tokens); officer calls every 3 battle seconds in the fight.
+
+## 27 December 2026: battle `sassanid_attack1` (LLM attacks as 9 Sassanids v 8 ERE on native AI) - WON
+
+- **Setup:** new spec `ascii_sassanid_attack.json`: the armies of `ascii_sassanid_defend_fair.json` swapped, no `timeout_winner`, so the AI defends. `--role attacker`, officer and general `claude-sonnet-5-6` low. One run, 67 officer calls (37 `wait`), 13 general calls, no model errors. Protected files `unchanged`. Log: ignored `runtime/ascii_sassanid_attack1.jsonl`.
+- **Result:** winner 1 at 338 s, results flag `default`: 813 v 0 standing (106 enemy men left, all routing), 1064 v 1200 at the start. Enemy commander dead, ours alive (46 of 80, 337 kills). With `sassanid_fair1` the LLM has now won this matchup from both sides, one run each.
+- **Good:** general A and cataphracts B went wide to the west, rode around behind the line, destroyed both archer units (199-229 s) and then charged the rear of the infantry (266 s on). Infantry held the front meanwhile. A and B made 594 kills together.
+- **Bad:** horse archers I went alone to the east, were caught by the enemy cavalry at about 122 s and destroyed (80 to 5 men by 199 s).
+- **Elephants did not fight:** 24 of 24 men, 1 kill. They stood at about (-94, 119) from 101 to 298 s through six accepted attack orders on targets about 105-140 m away. They carry bows (`att_bow_composite_horse`, range 150 m, ammo); when a target was 161 m away they walked until it was about 149 m away and stopped. So `attack_unit` most likely makes them stop at bow range and shoot. The mounted general has the same bow but did charge. The unit row shows `busy` and no ammo or range for elephants, so the models could not see it and kept planning around an elephant charge.
+- **Speed, Sonnet 5.6 low:** officer median 3.37 s (p90 5.8, 308 output tokens), general 5.10 s; an officer call about every 4 battle seconds in the fight.
+
+## 27 December 2026: new order `charge` for units with bows (`live_tests.py charge`, no LLM)
+
+- **Order:** `A charge c` = bridge verb `charge`: melee mode on, then `attack_unit`. The unit's next attack, move, place or halt turns melee mode off. Elephant rows now show ammo and range. Spec `charge_lab.json`: 2 elephants, Persian bowmen and horse archers v 4 legio held by script.
+- **Run 1:** elephants on `charge` reached 11.9 m and made 105 kills. The rest is not usable: the native AI had gathered its units in the centre before the script took them, so lanes 1 and 4 were about 450 m from their targets. The foot archers did not move (target about 179 m away, visibility at the time of the order not recorded).
+- **Run 2** (legio teleported back, 134-141 m away): **elephants reached 3.1 m, foot archers 5.1 m.** The user saw them charge. After falling back, the archers shot 188 arrows on a plain `attack`, so the switch back works.
+- **Not checked:** the horse archers on `charge` and the control elephants on `attack` did not move or shoot; their targets were not visible to our side, and orders on unseen targets do nothing. The suite therefore ended `verified: false` for those lanes.
+- The charging elephants dropped from 24 to 2 men within 25 s against a standing legio (24 kills in run 2).
+- **Why flanks were cancelled in `sassanid_attack1`:** at 232 s the officer sent spears E around the east side (`E to 24,11`), but the general's plan, asked at 229 s, arrived at 239 s with `E attack b` and replaced it. At 266 s the officer moved general A around, and the plan asked at 274 s (which had seen that order) sent him straight at the enemy general.
+- Offline: parser and prompt checked by script. Unit tests for `charge` were added but not run; the Lua one also needs `lupa`, which is not installed.
+
+## 27 December 2026: `attack ... via`, officer orders kept, and battle `sassanid_attack_hard1` (LLM as 9 Sassanids v 11 ERE at experience 2) - WON
+
+- **New order:** `A attack c via 24,05` / `A charge c via 24,05` = bridge verb `attack_via`: go to the cell, then attack without a new order. The Lua tick starts the second leg within 30 m of the point once the target is visible; `via` per unit is in the state; any new order replaces it.
+- **Plans keep newer officer orders:** `apply_plan` drops the general's order for a unit the officer ordered at or after the tick the general was asked (`kept_officer_orders` in the log); the officer reads "Not changed, ordered by you meanwhile".
+- **Checks:** 68 tests in the four battle test files passed (Lua ones with `lupa` installed outside the project). Live `live_tests.py via`, no LLM: foot archers and horse archers went to their point and then started the charge on their own (horse archers to 6.6 m of the target); Attila was stopped early at the user's request, so the suite reads `verified: false`.
+- **Battle setup:** `ascii_sassanid_attack_hard.json`: as `ascii_sassanid_attack.json`, Romans plus one legio, one sagittarii, one equites promoti, all at experience 2. `--role attacker`, both models `claude-sonnet-5-6` low. 81 officer calls, 14 general calls, no model errors. Protected files `unchanged`. One run.
+- **Result:** winner 1 at 383 s, flag `default`: 657 v 0 standing (145 enemy men left, all routing), from 1064 v 1600. Enemy commander dead, ours alive.
+- **Cavalry:** A and B went around the west side, routed all three archer units one after the other (204-282 s), then came back into the infantry's rear. 768 kills together, 1 man lost.
+- **Elephants:** stood at bow range on `attack` from about 161 to 191 s (3 kills by arrows at most), then `charge e via 17,10` at 197 s. 330 kills by 362 s against units already fighting our infantry; worn down to 1 man by 362 s and gone by 365 s. Previous battle: 1 kill.
+- **`via`:** 5 orders given, 1 of them dropped by the rule above, 2 reached the second leg (elephants 213 s, cataphracts 317 s).
+- **Horse archers lost again:** sent alone to the east, caught by the enemy cavalry at 191 s, 80 to 10 men by 252 s, 4 kills. Same as `sassanid_attack1`.
+- **Side effect of the new rule:** when both models are asked from the same picture, the officer's order wins. That dropped the general's opening order for 6 units (27 s) and 5 orders at 191 s.
+- **Speed:** officer median 2.89 s (p90 5.4), general 5.27 s.
+
+## 27 December 2026: drawn formations, `pikewall`, orders shown only when usable (offline only)
+
+- `form` line/column/square/archers_* replaced by a drawing (`form 19,17 N gap 40` + rows of letters). Two faults of the old one: units were placed by where they already stood, not by letter order; neighbours were always 40 m apart while spec-built foot units are 20 m wide.
+- `pikewall on|off` (`form_pike_wall`); facts "Archers and horse archers lose in melee", "Spears and pikes ..." (only with pikes); a plan and an officer order from the same picture: the plan wins.
+- 35 tests in the order/prompt/planner files passed. No battle played with any of this yet; `sassanid_attack_hard2` was stopped while loading (no result, protected files `unchanged`).
+
+## 27 December 2026: battle `pike_defend1` (LLM as 4 menaulatoi + guards, 2 sagittarii, 1 cavalry v 9 Sassanids) - closed early, no result
+
+- `ascii_pike_defend.json`, `--role defender`, 22 officer and 2 general calls, no model errors. Closed from the Esc menu at 246 s, about 10 s into the melee: 1012 v 1055 standing (from 1200 v 1064). Protected files `unchanged`.
+- **Drawing used at once:** `form 18,12 N gap 24`, rows `B C D E / . F G . / . A H .`; all units reached their places.
+- **Pikes not used (seen by the user):** `form_pike_wall` was sent once per unit (B, C at 20 s; D, E at 161 s) and accepted, but all four units had 0 kills. Cause unknown: the engine gives no readback. D and E got `place`/`face` orders after it, B and C did not.
+- **Our map misled the officer:** 24 m spacing on 20 m cells drew the line as columns 16, 17, 19, 20. It read a hole and spent 20-161 s "closing the gap" with whole-cell moves; at the end C and D were ordered 6 m apart (on top of each other) and D, E got their wall 141 s after B, C.
+- `D to 18,12 facing N` was rejected 4 times (2 rounds), although our own order text is written that way.
+- Horse archers made 110 of their 187 kills.
+
+## 27 December 2026: `live_tests.py pikes` (no LLM) - pike units start in the pike wall, `form_pike_wall` is a toggle
+
+Four menaulatoi, each charged by savaran cataphracts, 40 s of fighting, one run. The user saw pikes down on the two outer units only (no order; sent twice).
+
+| Sent | Pike kills | Pike men left (160) | Cavalry left (80) |
+|---|---|---|---|
+| nothing | 30 | 145 | 50 |
+| wall once | 0 | 100 | 80 |
+| wall once, turned away and back | 0 | 109 | 80 |
+| wall twice | 31 | 141 | 49 |
+
+- So in `pike_defend1` our `pikewall on` took all four units OUT of the wall. Fixed: tracked as on from the start, `on` is sent only after `off`; prompt says so. 71 tests in the four battle files passed; not yet live.
+- Also changed: the picture shows a standing formation with its true gap; `A to 12,05 facing N` accepted.
+- Unknown: whether the wall survives a rout or a long move, and whether campaign battles start the same way. Protected files `unchanged`.
+
+## 27 December 2026: battle `pike_defend2` (same as `pike_defend1`, pike wall tracking and formation picture fixed) - LOST
+
+- 91 officer and 12 general calls, no model errors; winner 2 at 528 s, flag `loser`: 0 v 338 standing (from 1200 v 1064). Officer median 3.30 s, general 5.73 s. Protected files `unchanged`. One run.
+- **Formation:** `form 19,17 N gap 25`, `B C D E / . F A G / . . H .`, then no repositioning until contact (the false hole did not come back).
+- **Pikes worked:** final kills B 75, C 127, D 87, E 100 (0 each in `pike_defend1`). Elephants were gone before they did damage (2 kills seen). Cavalry H made 90 kills.
+- **Lead until about 440 s:** 578 v 478 standing at 425 s, 551 v 396 at 441 s; then 324 v 404 at 479 s. Our general's unit routed between 479 and 483 s, C and E by 519 s.
+- **436 s:** officer sent C and E out of their places with attack orders. C had 118 kills and got none for the next 30 s (its opponent d had just routed). **458 s:** the general took C out of the wall because "it has no kills so far"; the row only shows kills of the last 20 s. The officer did the same with E.
+- **Archers in melee:** the general sent G around to charge (313 s): 159 to 60 men and routed by 376 s, about no kills gained, although the prompt says archers lose in melee.
+- **Enemy shooters:** persian bowmen 99 kills with 1 man lost, horse archers 137 kills. Nobody attacked the bowmen.
+
+## 27 December 2026: abilities and formations for the LLMs (`ability_lab2`, `ability_lab_dd`; no LLM) - work
+
+- Four vanilla sessions and one Dawnless Days session, protected files `unchanged` each time. Two probe additions: `try_unit`, `ui_click parent/child`.
+- State was read from the game's own ability buttons and effect icons; rules in `battle_bridge_technical.md` §5b.
+- **Built:** `ai_agent/battle_ai/abilities.py` + `unit_data.ability_catalogue`. Data-driven, no ability keys in the code. The table (version 16) decodes fully for vanilla (133 rows), Dawnless Days (142) and MK1212 (142).
+- **Finished code, scripted replies, vanilla:** 14 units discovered with exactly their abilities; after two rounds of orders 9 of 9 formations matched the buttons. `inspire i` refused twice and no longer offered; second `frenzy` rejected ("ready in 189s"); `scare` rejected with no enemy in range.
+- **Dawnless Days, same code:** 8 units incl. Denethor and Balin with the mod's names and numbers; 7 of 7 formations matched twice; hero and unit abilities accepted, positive icons on four units that had none before.
+- **Not shown:** how strong any ability is; MK1212 live; single-enemy war cry; a unit whose formation the game itself ends (tracking would be wrong until toggled). 74 tests in the four battle files passed; full suite not run. No LLM has played with this yet.
