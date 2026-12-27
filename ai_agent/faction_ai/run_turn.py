@@ -21,6 +21,7 @@ from typing import Any, Callable, Iterable
 
 from . import config, diplomatic_chat, rolling_session
 from .briefing import build_briefing, hand_construction_to_native_ai
+from .unfinished_orders import REPLACING_ORDERS, refused_entries, show_unfinished_orders, unfinished_orders
 from .combat import acknowledged_characters, observe_attacks, reconcile_delayed_attacks
 from .executor import (
     NATIVE_CONSTRUCTION_REJECT_REASON,
@@ -76,7 +77,10 @@ from .terrain_map import TerrainMap, exposed_move_tile, load_or_probe_terrain_ma
 from .telemetry import TurnTiming, observed_turn_state
 from . import front_checks, settle, two_part_turn
 from .change_filter import army_changes, urgent_changes
-from .plan_ahead import apply_review, build_review_prompt, changed_holdings, diff_view, idle_armies, is_drift, project_turn_start
+from .plan_ahead import (
+    apply_review, build_review_prompt, changed_holdings, diff_view, idle_armies, is_drift, leave_muster_first,
+    project_turn_start,
+)
 from .split_turn import (
     build_preparation_prompt,
     build_tactical_split_briefing,
@@ -316,6 +320,7 @@ def _build_briefing_from_prepared(
         busy_slots=eff_busy or None,
         unbuilt_locked_slots=unbuilt_locked,
         buildable_by_slot=buildable_by_slot,
+        buildable_cost_by_slot=prepared_briefing.get("buildable_cost_by_slot"),
         buildable_meta=buildable_meta,
         faction_finance=faction_finance,
         incoming_offers=incoming_offers,
@@ -876,19 +881,23 @@ def _without(orders: list[dict[str, Any]], removed: list[Any]) -> list[dict[str,
 def settle_early_draft(
     draft: dict[str, Any], briefing: dict[str, Any], facts: dict[str, Any], *,
     terrain_map: TerrainMap | None, movement_goals: dict[str, Any] | None, native_construction: bool = False,
-    gold_is_estimate: bool = False,
+    gold_is_estimate: bool = False, busy_slots: set[str] | None = None,
 ) -> dict[str, Any]:
     """plan_ahead "early": split a drafted turn into economy orders to send now and army orders to check.
 
     `gold_is_estimate`: the treasury still moves before the orders are given (live: 12,400 less to 14,900 more), so no
     army order is called too expensive and the prompt says that the gold is not final.
+    `busy_slots`: where Attila already builds or repairs now; a repair drafted before that began is dropped.
 
     Returns the possible economy orders, buildings that wait for leftover gold, skipped orders, the army part of the
     draft without impossible orders, the gold left for armies, and the review prompt (None when nothing changed).
     """
     drafted = [dict(o) for o in draft["plan"].get("orders") or [] if isinstance(o, dict)]
     treasury = int((briefing.get("our_faction") or {}).get("treasury") or 0)
-    economy = two_part_turn.part_orders(drafted, economy=True)
+    economy = [
+        o for o in two_part_turn.part_orders(drafted, economy=True)
+        if o.get("type") != "repair_building" or f"{o.get('region_key')}:{o.get('slot_index')}" not in (busy_slots or ())
+    ]
     _, rejected = validate_orders([dict(o) for o in economy], briefing, terrain_map=terrain_map,
                                   native_construction=native_construction)
     kept = _without(economy, [item.get("order") for item in rejected])
@@ -899,7 +908,7 @@ def settle_early_draft(
     skipped = [item for item in rejected if item.get("order") not in waiting]
     gold = treasury - two_part_turn.spent_gold(kept, briefing)
 
-    armies = two_part_turn.part_orders(drafted, economy=False)
+    armies = leave_muster_first(two_part_turn.part_orders(drafted, economy=False), briefing)
     army_briefing = {**briefing, "our_faction": {**(briefing.get("our_faction") or {}), "treasury": gold}}
     orders, _later = split_later_orders([dict(o) for o in armies])  # orders after a move are checked when it is done
     invalid, goal_cqis = [], None
@@ -917,7 +926,7 @@ def settle_early_draft(
         if gold_is_estimate and any(mark in str(item.get("reason")) for mark in ("insufficient treasury", "no affordable")):
             continue
         order = _as_drafted(item.get("order") or {}, armies)
-        possible = options.get(order.get("cqi")) if order.get("type") == "recruit_unit" else None
+        possible = options.get(order.get("cqi")) if order.get("type") == "recruit_unit" and isinstance(order.get("cqi"), int) else None
         problems.append({**item, "order": order, **({"possible_now": possible} if possible else {})})
     impossible = [p.get("order") for p in problems]
     army_plan = {**draft["plan"], "orders": _without(armies, impossible), "diplomatic_messages": []}
@@ -1043,11 +1052,7 @@ def _draft_view(
     prev_snap = memory.get("_prev_snapshot") if isinstance(memory.get("_prev_snapshot"), dict) else {}
     prev_treasury = prev_snap.get("treasury")
     raw_own_fac = next((f for f in (state.get("factions") or []) if f.get("key") == faction_key), None)
-    cached_trade = (
-        _cached_trade_probe(memory, raw_own_fac, turn_num_raw)
-        if isinstance(raw_own_fac, dict)
-        else None
-    )
+    cached_trade = _last_trade_probe(memory, raw_own_fac) if isinstance(raw_own_fac, dict) else None
     briefing = _build_briefing_from_prepared(
         state,
         faction_key,
@@ -1071,13 +1076,14 @@ def _draft_view(
     turn_num = int(briefing.get("turn") or 0)
     reconcile_delayed_attacks(memory, state, faction_key)
     memory = record_turn_observations(memory, briefing, turn=turn_num, state=state)
+    show_unfinished_orders(memory, briefing)
     apply_ready_strategic_plan(memory, ready_strategic_plan, briefing)
     our_f = briefing.get("our_faction")
     if isinstance(our_f, dict) and not our_f.get("home_region") and memory.get("home_region"):
         our_f["home_region"] = memory["home_region"]
     # Fallback in case raw_own_fac lacked treaty fields populated only inside briefing.
-    if isinstance(our_f, dict) and cached_trade is None and (cached_trade := _cached_trade_probe(memory, our_f, turn_num)) is not None:
-        our_f["verified_trade_partners"], our_f["trade_eligibility_status"] = cached_trade
+    if isinstance(our_f, dict) and cached_trade is None:
+        our_f.pop("verified_trade_partners", None)  # not asked yet; an empty list would say "nobody"
 
     briefing, _inbox, inbox_sig = attach_chat_context(
         briefing,
@@ -1483,6 +1489,7 @@ def speculative_plan_step1(
         "strategic_plan": memory.get("strategic_plan"),
         "briefing": briefing,
         "initial_prompt": initial_prompt,
+        "shown": rolling_session.capture_snapshot(prompt_briefing),
         "prompt_facts": prompt_facts(memory, {
             **prompt_briefing, "diplomatic_court_chat": [*(prompt_briefing.get("diplomatic_court_chat") or []), *letters_read],
         } if letters_read else prompt_briefing),
@@ -1833,7 +1840,7 @@ def _followup_buildables(
         return {}
     dismantled_regions = {str(region_key) for region_key, _ in (executed_dismantles or ())}
     kept: dict[str, Any] = {}
-    for field in ("buildable_by_slot", "unbuilt_locked_slots"):
+    for field in ("buildable_by_slot", "buildable_cost_by_slot", "unbuilt_locked_slots"):
         raw = prepared_briefing.get(field)
         if not isinstance(raw, dict):
             continue
@@ -1901,6 +1908,7 @@ def _prepare_offline_retry_briefing(
         busy_slots=busy_slots,
         unbuilt_locked_slots=unbuilt_locked or None,
         buildable_by_slot=buildable_by_slot or None,
+        buildable_cost_by_slot=engine_buildables.get("buildable_cost_by_slot"),
         buildable_meta=buildable_meta,
         include_leader_profile=include_leader_profile,
     )
@@ -2115,6 +2123,19 @@ def _cached_trade_probe(
         return None
     partners = cached.get("partners")
     return (list(partners), "checked") if isinstance(partners, list) else None
+
+
+def _last_trade_probe(memory: dict[str, Any], own: dict[str, Any]) -> tuple[list[str], str] | None:
+    """For drafts: the last completed probe without present partners and enemies, however much changed since.
+
+    A draft cannot ask the game. Every accepted deal, war or new city invalidated the cache, and the draft then read an
+    empty list as "nobody to trade with" (live 27 Dec 2026). What is not possible is dropped when the turn starts.
+    """
+    last = memory.get("_trade_probe")
+    if not isinstance(last, dict) or last.get("status") != "checked" or not isinstance(last.get("partners"), list):
+        return None
+    gone = {*(own.get("at_war_with") or []), *(own.get("trading_with") or [])}
+    return [p for p in last["partners"] if p not in gone], "checked"
 
 
 def _store_trade_probe(
@@ -2464,6 +2485,7 @@ def _load_and_probe_briefing(
             busy_slots=eff_busy or None,
             unbuilt_locked_slots=unbuilt_locked,
             buildable_by_slot=buildable_by_slot,
+            buildable_cost_by_slot=(prepared_briefing or {}).get("buildable_cost_by_slot"),
             buildable_meta=buildable_meta,
             faction_finance=faction_finance,
             incoming_offers=incoming_offers,
@@ -2648,7 +2670,7 @@ def _hold_back_reason(cqi: int, combat_updates: list[dict[str, Any]], movement_o
         if fact.get("army_cqi") == cqi and fact.get("attacker_stance"):
             return "the attack did not start"
     for outcome in movement_outcomes:
-        if outcome["cqi"] == cqi and (outcome["status"] in ("blocked", "writer_rejected") or (
+        if outcome["cqi"] == cqi and (outcome["status"] in ("blocked", "writer_rejected", "merged_into_city_army") or (
                 outcome["status"] == "settlement_not_entered" and outcome.get("movement_left_pct") != 0)):
             return "the army did not get there"
     return None
@@ -2840,6 +2862,10 @@ def _apply_movement_estimates(
     """Replace the game's 'spent' reading for moved armies with an estimate from distance walked."""
     for army in (briefing.get("our_faction") or {}).get("armies") or []:
         cqi = army.get("cqi")
+        if army.get("movement_estimated") and (cqi in walked or cqi in exhausted):
+            # The briefing assumed a full turn because the game's reading was wrong; this army has moved since.
+            army.update(movement_remaining_pct=0, can_move=False)
+            army.pop("movement_estimated")
         if (cqi not in walked or cqi in exhausted or cqi not in per_turn or army.get("movement_remaining_pct")
                 or army.get("stance") not in ("DEFAULT", "MARCH") or army.get("is_navy") or army.get("is_at_sea")
                 or army.get("is_besieging")):
@@ -2851,6 +2877,7 @@ def _apply_movement_estimates(
 
 _PROMPT_MOVEMENT_FIELDS = (
     "cqi", "status", "to_xy", "requested_xy", "target_region_key", "movement_left_pct", "retry_method",
+    "units_before", "units_left",
 )
 
 
@@ -2937,7 +2964,7 @@ def _assess_step_and_build_delta(
     def _move_stuck(outcome: dict[str, Any]) -> bool:
         if outcome["status"] == "blocked" and prev_armies.get(outcome["cqi"], {}).get("movement_estimated"):
             return False  # estimated movement was not really there: out of movement, not stuck
-        if outcome["status"] in ("blocked", "writer_rejected"):
+        if outcome["status"] in ("blocked", "writer_rejected", "merged_into_city_army"):
             return True
         if outcome["status"] != "settlement_not_entered":
             return False
@@ -3235,6 +3262,7 @@ def _read_and_recover_moves(
                     **armies.get(cqi, {}), "x": before.get("x"), "y": before.get("y"),
                     "stance": str(before.get("stance") or "").removeprefix("MILITARY_FORCE_ACTIVE_STANCE_TYPE_"),
                     "movement_remaining_pct": 100 - before["movement_percent"],
+                    "unit_count": before.get("unit_count"),
                 }
     def observe(cqi: int, order: dict[str, Any], after: dict[str, Any] | None) -> dict[str, Any]:
         return move_readback(
@@ -3263,7 +3291,9 @@ def _read_and_recover_moves(
         goal = (movement_goals or {}).get(cqi)
         if goal and goal.get("force_cqi") is not None and positions.get(cqi, {}).get("force_cqi") != goal["force_cqi"]:
             continue
-        avoid = {(x, y) for attempted_cqi, x, y in attempted_moves if attempted_cqi == cqi}
+        avoid = {(x, y) for attempted_cqi, x, y in attempted_moves if attempted_cqi == cqi} | reserved_retries | {
+            tuple(o["to_xy"]) for other, o in outcomes.items() if other != cqi and o.get("to_xy")
+        }
         candidate = outer_staging_retry(order, outcomes[cqi], goal, briefing, terrain_map, avoid=avoid) or recovery_order(
             order, armies.get(cqi, {}), outcomes[cqi], briefing, terrain_map,
             avoid=avoid,
@@ -3459,6 +3489,7 @@ def run_faction_turn(
               **asdict(ai_settings))
     reconcile_delayed_attacks(memory, state, faction_key)
     memory = record_turn_observations(memory, briefing, turn=turn_num, state=state)
+    show_unfinished_orders(memory, briefing)
     apply_ready_strategic_plan(memory, ready_strategic_plan, briefing)
     our_f = briefing.get("our_faction")
     if isinstance(our_f, dict) and not our_f.get("home_region") and memory.get("home_region"):
@@ -3480,6 +3511,9 @@ def run_faction_turn(
             our["home_region"] = memory["home_region"]
         if isinstance(our_f, dict) and "treasury_change_last_turn" in our_f:
             our["treasury_change_last_turn"] = our_f["treasury_change_last_turn"]
+        show_unfinished_orders(memory, refreshed, replaced={
+            o.get("cqi") for o in valid_orders if o.get("type") in REPLACING_ORDERS
+        })
 
     curr_snap = snapshot_from_briefing(briefing)
     shock_reason = detect_strategic_shock(prev_snap, curr_snap, turn=turn_num)
@@ -3643,8 +3677,10 @@ def run_faction_turn(
     latest_diplomacy_policy: dict[str, Any] | None = None
     steps_executed = 0
     current_briefing = briefing
+    treasury_at_hold = (briefing.get("our_faction") or {}).get("treasury")  # before any order of ours is paid
     current_state = state
     combat_history: list[dict[str, Any]] = []
+    movement_history: list[dict[str, Any]] = []
     remaining_triggers: list[str] = []
     session_kind = "fallback"
     session = None
@@ -3720,7 +3756,7 @@ def run_faction_turn(
                     busy_slots=active_busy_slots(memory, turn_num), imperial_mode_override=imperial_mode,
                     prepared_briefing={
                         key: prepared_briefing[key]
-                        for key in ("buildable_meta", "buildable_by_slot", "unbuilt_locked_slots", "constructing_slots", "finance")
+                        for key in ("buildable_meta", "buildable_by_slot", "buildable_cost_by_slot", "unbuilt_locked_slots", "constructing_slots", "finance")
                         if prepared_briefing is not None and key in prepared_briefing
                     },
                     include_leader_profile=include_faction_lore, timing=timing, memory=memory,
@@ -3852,6 +3888,9 @@ def run_faction_turn(
         uses_split_system = bool(getattr(session, "uses_custom_system_prompt", False))
         with timing.measure("initial_prompt_build"):
             prompt_briefing = prompt_view(current_briefing)
+            shown_live = rolling_session.capture_snapshot(prompt_briefing)
+            # What this session knows of the map: next turn's "unchanged" parts are compared with it. A draft saw an older map.
+            shown = precomputed_step1["shown"] if spec_sess is not None and "shown" in precomputed_step1 else shown_live
             map_bytes = len(str(prompt_briefing.get("ascii_map") or "").encode("utf-8"))
             if imperial_mode == "council":
                 full_initial_prompt = ""
@@ -3915,6 +3954,7 @@ def run_faction_turn(
                 settled = settle_early_draft(
                     early, current_briefing, prompt_facts(memory, prompt_briefing), terrain_map=terrain_map,
                     movement_goals=movement_goals if directed_movement else None, native_construction=native_construction,
+                    busy_slots=turn_constructing_slots,
                 )
             economy_orders, economy_waiting, review_prompt = settled["economy"], settled["waiting"], settled["prompt"]
             audited_economy_orders = list(economy_orders)
@@ -3994,9 +4034,7 @@ def run_faction_turn(
                             if isinstance(opt, dict) and isinstance(opt.get("slot_index"), int)
                         }
                         spent_pre = sum(int(b.get("cost") or 0) for b in pre_ok_b) + sum(
-                            repair_cost_by_slot.get((str(r.get("region_key")), int(r["slot_index"])), 0)
-                            for r in pre_ok_r
-                            if r.get("region_key") is not None and isinstance(r.get("slot_index"), int)
+                            repair_cost_by_slot.get((rk, sidx), 0) for rk, sidx in pre_ok_r
                         )
                         own_b = current_briefing.get("our_faction")
                         if isinstance(own_b, dict) and isinstance(own_b.get("treasury"), (int, float)):
@@ -4008,6 +4046,9 @@ def run_faction_turn(
                         checked = early["check"].result(timeout=max(5.0, config.provider_timeout(ai_settings.agent, timeout)))
                         if checked["usage"]:
                             check_span["usage"] = checked["usage"]
+                    if checked["note"]:  # written on the map of the check: name the orders that were really skipped
+                        checked["note"] = front_checks.drafting_session_note(
+                            checked["review"], checked["impossible"], settled["skipped"])
                     late = settle_early_check(checked, settled, prompt_facts(memory, prompt_briefing), current_briefing)
                     settled["army_plan"], review_prompt = late["army_plan"], checked["prompt"]
                     if audit is not None:
@@ -4197,9 +4238,11 @@ def run_faction_turn(
                                     audit("front_followup", step=step, fronts=by_fronts["log"])
 
                         def whole_prompt() -> str:
-                            nonlocal reviewing_draft, early
+                            nonlocal reviewing_draft, early, shown
                             if step == 1:
-                                early = None
+                                shown = shown_live
+                                if not exchanges:  # after a talk `plan` holds army orders only: the drafted economy stays
+                                    early = None
                                 if checked is not None:
                                     checked["crew"] = None  # the front agents only know the old draft
                             reviewing_draft = False  # a fresh session never saw the draft: it plans the turn itself
@@ -4211,6 +4254,7 @@ def run_faction_turn(
                             context = full_initial_prompt
                             if step > 1:
                                 view = {**prompt_view(current_briefing), "diplomatic_court_chat": court_history}
+                                shown = rolling_session.capture_snapshot(view)
                                 options = {"debug_reasons": debug_reasons, "chat_recipients": recipients}
                                 context = (
                                     build_turn_user_prompt(memory, view, **options) if uses_split_system
@@ -4497,9 +4541,14 @@ def run_faction_turn(
                     )
 
                 def keep_gold(orders: list[dict[str, Any]]) -> dict[str, Any]:
-                    """The briefing without the gold that recruits after a move or attack will need."""
+                    """The briefing without the gold that recruits after a move or attack will need.
+
+                    Drafted economy orders come first: recruits only get what those leave.
+                    """
                     own = current_briefing.get("our_faction") or {}
-                    left = max(0, int(own.get("treasury") or 0) - recruit_cost(orders, current_briefing))
+                    economy_gold = two_part_turn.spent_gold(economy_orders, current_briefing) if step == 1 and army_only else 0
+                    treasury = int(own.get("treasury") or 0)
+                    left = max(min(treasury, economy_gold), treasury - recruit_cost(orders, current_briefing))
                     return {**current_briefing, "our_faction": {**own, "treasury": left}} if orders else current_briefing
 
                 step_valid, step_rejected = check_orders([*raw_orders, *leftover], keep_gold(later))
@@ -4507,7 +4556,8 @@ def run_faction_turn(
                     # Nothing to wait for when the move or attack itself was refused.
                     acting = acting_cqis(step_valid)
                     refused = {r["order"].get("cqi"): str(r.get("reason") or "") for r in [*step_rejected, *suppressed]
-                               if isinstance(r.get("order"), dict) and r["order"].get("cqi") not in acting}
+                               if isinstance(r.get("order"), dict) and isinstance(r["order"].get("cqi"), int)
+                               and r["order"]["cqi"] not in acting}
                     at_once = [o for o in later if o["cqi"] not in acting
                                and (o["type"] == "recruit_unit" or "already " in refused.get(o["cqi"], "already "))]
                     dropped = [o for o in later if o["cqi"] not in acting and o not in at_once]
@@ -4711,6 +4761,7 @@ def run_faction_turn(
                     dispatched_moves.update(acknowledged_characters(extra_batches, extra_acks, *MOVEMENT_ACTIONS))
                     if audit is not None:
                         audit("writer_receipts", step=step, purpose="movement_recovery", receipts=extra_acks)
+            movement_history.extend(movement_outcomes)
             for outcome in movement_outcomes:
                 if outcome.get("status") in ("entered_settlement", "arrived"):
                     movement_goals.pop(str(outcome["cqi"]), None)
@@ -4867,13 +4918,20 @@ def run_faction_turn(
             elif step >= step_limit or (
                 not other_followup_needed
                 and not any(
-                    o.get("status") in ("blocked", "writer_rejected", "settlement_not_entered")
+                    o.get("status") in ("blocked", "writer_rejected", "settlement_not_entered", "merged_into_city_army")
                     for o in movement_outcomes
                 )
             ):
                 # No live refresh needed and either this is the last step or no follow-up can fire:
                 # skip rebuilding an offline briefing that will never be sent to the model.
-                next_briefing = current_briefing
+                # Only the gold is updated: memory compares it with next turn's treasury.
+                own = current_briefing.get("our_faction") or {}
+                gold_change = sum(
+                    int(d.get("demand_gold") or 0) - int(d.get("offer_gold") or 0) for d in step_deals if d.get("accepted")
+                ) - sum(int(b.get("cost") or 0) for b in step_ok_builds)
+                next_briefing = {**current_briefing, "our_faction": {
+                    **own, "treasury": max(0, int(own.get("treasury") or 0) + gold_change),
+                }} if gold_change else current_briefing
                 live_refreshed = False
             else:
                 next_briefing = _prepare_offline_retry_briefing(
@@ -4956,6 +5014,7 @@ def run_faction_turn(
                     }
 
             attacks_finished = False
+            later_rejected: list[dict[str, Any]] = []
             if later:
                 done_after: set[int] = set()
                 held = {} if step >= step_limit else {
@@ -5001,7 +5060,7 @@ def run_faction_turn(
                 prev_briefing=current_briefing,
                 next_briefing=next_briefing,
                 step_valid=step_valid,
-                step_rejected=step_rejected,
+                step_rejected=[*step_rejected, *later_rejected],
                 step_acks=step_acks,
                 step_imm=step_imm,
                 succeeded_builds=step_ok_builds,
@@ -5016,8 +5075,6 @@ def run_faction_turn(
                 attacks_finished=attacks_finished,
                 recruits_queued=recruits_already_queued,
             )
-            if delta and later and later_rejected:
-                delta["validation_rejected"] = [*(delta.get("validation_rejected") or []), *later_rejected]
             if army_only and two_part_turn.ECONOMY_TRIGGERS.intersection(triggers):
                 triggers = [t for t in triggers if t not in two_part_turn.ECONOMY_TRIGGERS]
                 delta = {**{k: v for k, v in delta.items() if k not in ("updated_build_options", "updated_repair_options")},
@@ -5130,7 +5187,7 @@ def run_faction_turn(
             assert active_sessions is not None
             stack.pop_all()
             prev_r = getattr(session, "_rolling_state", None)
-            snap_regions, snap_distant, snap_map = rolling_session.capture_snapshot(prompt_view(current_briefing))
+            snap_regions, snap_distant, snap_map = shown
             session._rolling_state = rolling_session.RollingSessionState(
                 session=session,
                 agent=ai_settings.agent,
@@ -5170,6 +5227,11 @@ def run_faction_turn(
         memory["_movement_goals"] = current_goals(movement_goals, current_briefing)
     else:
         memory.pop("_movement_goals", None)
+    memory["_unfinished_orders"] = unfinished_orders(
+        valid_orders, movement_history, combat_history, (current_briefing.get("our_faction") or {}).get("armies") or [],
+        memory.get("_unfinished_orders") or {}, turn_num,
+    )
+    memory["_refused_entries"] = refused_entries(movement_history, memory.get("_refused_entries") or {}, turn_num)
     updated_memory = apply_memory_update(
         memory,
         final_memory_update,
@@ -5219,7 +5281,7 @@ def run_faction_turn(
         **asdict(ai_settings),
         "faction_key": faction_key,
         "turn": briefing.get("turn"),
-        "treasury_before": (briefing.get("our_faction") or {}).get("treasury"),
+        "treasury_before": treasury_at_hold,
         "thought_summary": first_thought_summary,
         "diplomacy_policy": latest_diplomacy_policy,
         "valid_orders": valid_orders,

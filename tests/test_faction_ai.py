@@ -1478,6 +1478,30 @@ class TestRunTurn(unittest.TestCase):
         self.assertFalse(valid)
         self.assertIn("besieged", rejected[0]["reason"])
 
+    def test_second_army_is_not_sent_into_a_city_that_holds_one(self) -> None:
+        from ai_agent.faction_ai.movement import move_readback
+
+        brief = {"our_faction": {
+            "key": "england", "regions": [{"key": "bordeaux", "x": 147, "y": 433}],
+            "armies": [{"cqi": 1, "x": 146, "y": 431, "can_move": True, "stance": "DEFAULT"},
+                       {"cqi": 2, "x": 147, "y": 433, "can_move": True, "stance": "DEFAULT",
+                        "in_settlement": True, "region_key": "bordeaux"}],
+        }}
+        enter = {"type": "enter_settlement", "cqi": 1, "target_region_key": "bordeaux"}
+        valid, rejected = ex.validate_orders([enter], brief)
+        self.assertEqual(valid, [])
+        self.assertIn("army 2 is already inside", rejected[0]["reason"])
+        # Allowed when the army inside leaves in the same plan.
+        valid, rejected = ex.validate_orders([{"type": "move_army", "cqi": 2, "x": 150, "y": 440}, enter], brief)
+        self.assertEqual((len(valid), rejected), (2, []))
+
+        order = {"cqi": 1, "x": 147, "y": 433, "target_region_key": "bordeaux"}
+        after = {"x": 146, "y": 432, "movement_percent": 20, "stance": "DEFAULT", "in_settlement": False, "unit_count": 1}
+        seen = move_readback(order, {"x": 140, "y": 430, "unit_count": 9}, after, dispatched=True, sent=[])
+        self.assertEqual((seen["status"], seen["units_before"], seen["units_left"]), ("merged_into_city_army", 9, 1))
+        seen = move_readback(order, {"x": 140, "y": 430, "unit_count": 1}, after, dispatched=True, sent=[])
+        self.assertEqual(seen["status"], "settlement_not_entered")
+
     def test_blocked_land_destination_is_replaced_before_dispatch(self) -> None:
         plain = tm.build_raw_tile(cgt=tm.CGT_GRASSLAND, land_passable=True)
         blocked = tm.build_raw_tile(cgt=tm.CGT_MOUNTAIN, land_passable=False)
@@ -4232,6 +4256,7 @@ class TestSmartCampaignFeatures(unittest.TestCase):
             st5["turn"] = 5
             state_path.write_text(json.dumps(st5), encoding="utf-8")
             with (
+                mock.patch.object(rt.config, "ROLLING_SESSION_TURNS", 1),  # this test is about one session per turn
                 mock.patch.object(pl, "send_codex_message", pl._ORIG_SEND_CODEX),
                 mock.patch.object(pl.codex_client, "CodexSession", side_effect=make_native),
                 mock.patch.object(rt, "_probe_live_recruit_pools", return_value={}),

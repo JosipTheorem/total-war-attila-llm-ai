@@ -57,6 +57,15 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(out["orders"], [*self.draft["orders"][2:], hold])
         self.assertEqual(out["memory_update"], {"current_goal": "a", "turn_note": "c"})
 
+    def test_drafted_recruits_survive_a_new_attack_but_not_new_recruits_or_a_cancel(self):
+        move = {"type": "move_army", "cqi": 1, "x": 1, "y": 1}
+        recruit, other = ({"type": "recruit_unit", "cqi": 1, "unit_key": k} for k in ("a", "b"))
+        attack = {"type": "attack_army", "cqi": 1, "target_cqi": 9}
+        draft = {"orders": [move, recruit]}
+        self.assertEqual(pa.apply_review(draft, {"orders": [attack]})["orders"], [attack, recruit])
+        self.assertEqual(pa.apply_review(draft, {"orders": [attack, other]})["orders"], [attack, other])
+        self.assertEqual(pa.apply_review(draft, {"orders": [attack], "cancel": [1]})["orders"], [attack])
+
     def test_cancel_by_army_region_and_faction(self):
         out = pa.apply_review(self.draft, {"orders": [], "cancel": [2, "r", "f"]})
         self.assertEqual(out["orders"], self.draft["orders"][:2])
@@ -64,6 +73,51 @@ class ReviewTests(unittest.TestCase):
     def test_new_plan_drops_the_draft(self):
         hold = {"type": "hold", "cqi": 2}
         self.assertEqual(pa.apply_review(self.draft, {"orders": [hold], "new_plan": True})["orders"], [hold])
+
+
+class LeaveMusterTests(unittest.TestCase):
+    """Live (MK 1212, Nicaea turn 3): the attack on a weak city was dropped because the army was in MUSTER again."""
+
+    attack = {"type": "attack_settlement", "cqi": 274, "target_region_key": "r"}
+    recruit = {"type": "recruit_unit", "cqi": 5, "unit_key": "u"}
+
+    def _briefing(self, stance):
+        flag = {"can_restore_move_via_default": True} if stance == "MUSTER" else {}
+        return {"our_faction": {"armies": [{"cqi": c, "stance": stance, **flag} for c in (274, 5)]}}
+
+    def test_a_drafted_march_gets_the_stance_order_it_needs(self):
+        out = pa.leave_muster_first([self.recruit, self.attack], self._briefing("MUSTER"))
+        self.assertEqual(out, [self.recruit, {"type": "set_stance", "cqi": 274, "stance": "DEFAULT"}, self.attack])
+
+    def test_nothing_is_added_when_it_is_not_needed(self):
+        own = [{"type": "set_stance", "cqi": 274, "stance": "MARCH"}, self.attack]
+        self.assertEqual(pa.leave_muster_first(own, self._briefing("MUSTER")), own)
+        self.assertEqual(pa.leave_muster_first([self.attack], self._briefing("DEFAULT")), [self.attack])
+
+
+class DraftTradeTests(unittest.TestCase):
+    def test_a_draft_keeps_the_last_trade_partners_after_a_deal_or_war(self) -> None:
+        from ai_agent.faction_ai import run_turn
+        probe = {"turn": 3, "status": "checked", "partners": ["a", "b", "c"], "inputs": {}}
+        own = {"trading_with": ["a"], "at_war_with": ["b"]}
+        self.assertEqual(run_turn._last_trade_probe({"_trade_probe": probe}, own), (["c"], "checked"))
+        self.assertIsNone(run_turn._last_trade_probe({}, own))
+
+
+class BusySlotTests(unittest.TestCase):
+    """Live: Attila began a repair after the draft was written, and the drafted repair was refused."""
+
+    def test_a_drafted_repair_is_dropped_once_attila_works_on_the_slot(self) -> None:
+        from ai_agent.faction_ai import run_turn
+        slots = [{"slot_index": i, "has_building": True, "health_pct": 50, "building_key": "b"} for i in (1, 2)]
+        briefing = {"our_faction": {"treasury": 1000, "regions": [{"key": "r", "slots": slots}]}}
+        orders = [{"type": "repair_building", "region_key": "r", "slot_index": i} for i in (1, 2)]
+        draft = {"plan": {"orders": orders}, "briefing": briefing, "prompt_facts": briefing}
+        def kept(busy):
+            return run_turn.settle_early_draft(draft, briefing, briefing, terrain_map=None, movement_goals=None,
+                                               busy_slots=busy)["economy"]
+        self.assertEqual(kept(None), orders)
+        self.assertEqual(kept({"r:1"}), orders[1:])
 
 
 if __name__ == "__main__":

@@ -1684,3 +1684,103 @@ Task 3 of the user's list ("combining small orders into bigger ones"). Goal: few
 - **Live after the fixes:** `review_live1`, 1 End Turn, Sonnet 5.6 low, 141.6 s (first round, East had no draft yet), West's draft read its answer in 3.4 s, no errors. `ping_live1` before them: 145.7 and 100.7 s. The two fixed situations themselves were not played.
 - **Tests:** `test_settle` passed (13) before the review. A wider run without the Lua tests had one failure, `test_overlay_setwindowpos_handles_64bit_hwnd_topmost_and_notopmost`, in overlay code that was not changed; not looked into. After the review fixes no unit tests were run, at the user's request, so the new `test_a_dropped_draft_sends_no_letters` has never been run.
 - **Own mistake:** one replay (`real_peace`) never became ready, probably because unit tests ran at the same time. Do not run tests while the game is open. Another replay was stopped halfway; its files were restored by hand and compared byte for byte.
+
+## 26 December 2026: final check before merging pull request 2 (`final_vanilla`, `final_mk1212`, `final_lotr`)
+
+- **Setup:** two LLM factions per world, 10 campaign turns each. Turns 1-5 in normal play, then the save was reloaded (turn 5 or 6 is played again) for the rest. Vanilla and MK 1212 played the second half with `--plan-ahead early` and a 45 s player turn; Dawnless Days stayed in normal play. The fixes of the code review were in the working tree.
+- **Crash found and fixed:** in `early` mode a building repair that was sent early ended the whole faction turn (`'tuple' object has no attribute 'get'`, cost sum in `run_turn.py`). Western Rome lost turns 6 and 10. After the fix turns 5-10 were replayed: repairs went out early on turns 6 and 10, no errors.
+- **Also fixed:** later recruits that were refused did not trigger a second look when the attack before them was only queued. Seen working in the replay (turn 5).
+
+| World | Faction, model | First half: orders, mean hold | Second half: orders, mean hold | Cities |
+|---|---|---|---|---|
+| Vanilla | Visigoths, `gemini-helium-low` | 29 valid, 4 refused, 9.3 s | 30 valid, 0 refused, 4.6 s | 0 to 6 |
+| Vanilla | Western Rome, `gpt-6-luna` low | 64 valid, 8 refused, 14.4 s | 81 valid, 7 refused, 7.5 s | 68 to 64 |
+| MK 1212 | Nicaea, `gemini-helium-low` | 38 valid, 0 refused, 9.5 s | 38 valid, 0 refused, 4.9 s | 4, at most 7, then 5 |
+| MK 1212 | France, `gpt-6-luna` low | 36 valid, 3 refused, 12.9 s | 25 valid, 0 refused, 6.0 s | 4 to 4 |
+| Dawnless Days | Gondor, Ollama `qwen3.5:9b`, then Player2 | 7 valid, 9 refused, 24.1 s | 54 valid, 12 refused, 106.5 s | 19 to 18 |
+| Dawnless Days | Rohan, Ollama `qwen3.5:9b`, then Player2 | 16 valid, 12 refused, 22.6 s | 38 valid, 4 refused, 76.9 s | 14 to 14 |
+
+- **End Turns:** vanilla 5 of 5 (37-62 s) and 6 of 6 in the replay (37-43 s); MK 1212 11 of 11 (46-92 s); Dawnless Days with Ollama 6 of 6 (39-101 s), with Player2 5 of 5 (160-248 s). Protected files restored with matching checksums after every block.
+- **Player2** used 117 Joules (815 to 698) for 10 faction turns. Single calls took up to 128 s.
+- **Play quality (read by hand, not blind-scored):** Helium was the best: it took and held cities, avoided stronger armies and calmed unrest, but Nicaea fell to two Georgian armies. Luna low was cautious and spent too little; France parked two armies next to a 20-unit army at shown odds of 0.5-0.58 and lost both. Player2 gave full, sensible turns (built, recruited, raised armies) but was slow. `qwen3.5:9b` named the right dangers and then sent few or impossible orders: Gondor built nothing in 6 turns and went from 9,000 to 31,185 gold. No faction repeated the same failing order without end.
+- **Open, start of the game:** the first launch of Dawnless Days failed. The start snapshot was written, but the first `state_reader` request got no answer in 20 s. The next launch worked. That code is not changed by the pull request; cause unknown.
+- **Open, no movement at the turn start:** in 7 of 46 listed armies of `final_lotr` (none in vanilla and MK 1212). Older than this branch: 36 of 813 in the two Dawnless Days runs of 6 December. Cause unknown.
+- **Not tested:** Age of Justinian 555 (needs a start save), Haiku (Luna and Helium did not run out), `early` mode with Player2 or Ollama, the same turns on the old code. The unit tests were not run, so the new `CodexClosedSessionTests` has never been run.
+
+## 26 December 2026: recordings of the final check read once more, four fixes for mode `early` (`verify_vanilla`, `verify_mk1212`)
+
+- **How:** three read-only reviews, one per campaign (`final_vanilla`, `final_mk1212`, `final_lotr`). Age of Justinian was dropped by the user.
+- **Fixed, all new with `early`:**
+  - Our own early buildings were counted as spending of Attila's AI, so the next draft was shown too little gold (Nicaea turn 6: 3,925 shown, 11,807 real). `treasury_before` is now read before our first order, and `force_management.treasury` is projected as well.
+  - A new move or attack from a front agent deleted the drafted recruits of that army (Western Rome turn 6: 6 recruits). They now stay unless the agent orders other recruits or cancels the army.
+  - Front agents attacked neutral factions. Their rules now say that this is refused, and they see the strategist's `avoid`.
+  - The note to the ruler about skipped orders came from an older map and could name the wrong ones. It is now written from the orders that were really skipped.
+- **Live, `early`, turns 1-3 each, Luna low and Helium low:** vanilla 41.7, 29.4, 37.6 s; MK 1212 62.3, 44.7, 55.7 s. No errors, files restored. MK 1212: 3 to 5 early orders per faction on turn 1 and spending of Attila's AI logged as 0; the gold in all 6 drafts was equal to the gold at the hold. Vanilla turn 3: the agent changed the march of army 250 and its 3 drafted recruits were kept (then refused, the unit was not on offer). `avoid` was in all 4 agent prompts of that turn. The corrected note and a refused attack on a neutral did not come up. France's first army check found no matching snapshot and was made at the hold instead.
+- **Left as it is (`early`):** a draft does not wait for a strategy review that is still running (2-25 s late in three cases); a slot freed by a demolition is built on in a later turn.
+- **Older problems, open:**
+  - An attack or march that runs out of movement goes on in the next turn although the model wants something else and is not told. Rohan lost Theodred's army this way (`final_lotr` turn 7). Next-turn battles of this kind: 4 of about 219 recorded ones.
+  - All Rohan forces have no movement on turns 4 and 7, in the runs of 6 December too. Probably the Rohan script of the mod, not proven.
+  - `enter_settlement` into a city with an army inside merges the armies and is reported as `settlement_not_entered`.
+  - Odds can name an army that cannot reach the target this turn; `exposure_1t` leaves out enemy armies at sea; `outer_staging_retry` can give two armies the same tile; prices in MK 1212 are often shown too high; `raise_army` accepts units the city does not offer.
+  - A strategy review on Ollama blocks the turn calls of the same local model (all three slow calls of `final_lotr`).
+- **Unit tests:** not run. New: `test_drafted_recruits_survive_a_new_attack_but_not_new_recruits_or_a_cancel` (its cases were checked once by hand).
+
+## 26 December 2026: eight older problems fixed (`fix8_lotr`, `fix8_mk`, no-LLM probes)
+
+- **Unfinished orders:** an attack or march that stopped short is now shown to the model on the next turn, and `hold` really cancels it (a one-tile step). Control run: Rohan's army 28 attacked on turn 6, got no orders on turn 7 and was gone on turn 8. With the real `hold` code it was alive on turn 8. A `move_to` onto its own tile did not cancel the attack.
+- **No movement for all Rohan forces:** the reading is wrong. On such a turn army 28 marched from (416,356) to (394,346). When every force of a faction, at least two garrisons included, reads as spent, its armies now count as full and are marked `movement_estimated`. Seen in 8 of 769 recorded faction turns.
+- **MK 1212 building prices:** the DLL now reads the game's own price from the build list. The first version read the wrong field (offset 4 instead of 8) and gave nothing. After the correction 4 of 4 buildings cost exactly the price read (3375, 2250, 1500, 3375).
+- **Odds** prefer an army within about one turn and otherwise show the distance (`far=`). **`exposure_1t`** counts enemy armies at sea for port cities. **Staging retries** no longer give two armies one tile. **Entering an occupied city** is reported as `merged_into_city_army` or refused beforehand.
+- **Ollama:** turn calls now interrupt a strategy review of the same model. Shown with a stand-in server only (about 1 s per turn call while a review runs); not proven with a real model.
+- **Live:** `fix8_lotr` 3 End Turns, 24 valid and 11 refused orders, no errors. `fix8_mk` in mode `early`, Terra low, 57.7 and 69.5 s, 35 valid and 0 refused, no errors. Files restored.
+- **Unit tests:** all test files run in parallel, the bridge tests on Lua 5.1 (the version Attila uses): 61 of 61. One outdated test (it expected one session per turn, the default is three) was corrected and passes. Still failing: `test_falls_back_to_another_loopback_address`, because a real Ollama runs on this PC.
+
+## 26-27 December 2026: night test, part 1 (`cmd_*`, `probe_deals*`, `ab_*`, `ab2_*`)
+
+- **Every order type without a model** (scripted answers through the real pipeline): `cmd_mk`, `cmd_lotr`, `cmd_van2`, 14 End Turns, 320 valid orders, no errors, files restored. Not covered: siege orders. `cmd_van` sent no orders (mistake in the test script) and serves as a timing baseline: 32-34 s per End Turn.
+- **`military_access` and `make_tributary` had never worked** (0 of 7 and 0 of 9 proposals reached the other side). Both need extra deal terms that the DLL did not set: the length of the access (the game's own deals use -1 in both directions) and who becomes the tributary. Fixed in `state_writer.cpp`. `probe_deals5`: 125 of 200 proposals are now evaluated, the rest is not allowed by the game. `probe_deals6`: access accepted twice for gold and listed on both sides by `query_treaty`. No faction agreed to become a tributary. The opposite flag was tested on purpose and made us the vassal (`probe_deals4`), so the direction used is right by elimination, not seen in an accepted deal.
+- **Mode `early` dropped good attacks:** the draft expects MUSTER to be over at the next turn start. When Attila's AI had mustered the army again, the drafted march was refused. Nicaea lost an attack on a city with 4 weakened units this way (`ab_early_mk1212_helium` turn 3). The missing `set_stance` DEFAULT is now added when the draft is checked (`leave_muster_first`), no prompt change.
+
+## 27 December 2026: night test, part 2 (`cmd_siege*`, `edge_*`, `long_*`, `probe_mt`, `probe_muster*`)
+
+- **Attack on a city taken earlier in the same turn:** two armies were sent against Montpellier, the first took it and the second would have attacked its own faction's army. The bridge now refuses that order. Seen live in `cmd_siege2` turn 3. Attila fought both walled cities at once, so no lasting siege arose: siege equipment and `maintain_siege` orders could not be tested (see part 3).
+- **Armies in MUSTER cannot march to an attack while recruits are in training** (`probe_muster` to `probe_muster4`). Théodred had ordered three units and one had arrived. The game kept him in MUSTER, `set_stance` DEFAULT gave back only his movement, and `attack` answered "ok" without effect. Plain marches worked, a march right beside the enemy did not. One turn later the recruits had arrived and he was in DEFAULT. In 61 recorded resets the stance changed once. Attacks on an enemy at the gate do work (4 recorded victories). The prompt had promised a same-turn attack; that sentence is corrected, and so is the follow-up message.
+- **Minas Tirith (Dawnless Days) lets no field army in:** 11 of 11 entries failed, by both commands, from every side, with full movement and no siege (`probe_mt`). The model kept trying and planned as if the army were inside. A city that refused an army now shows `entry_refused` with the turns; the first successful entry clears it.
+- **Timeout errors** carried the whole command line with the system prompt (18 KB) into the log. They now name only the program. A temporary folder still in use no longer ends the Codex client with a traceback.
+- **Edge cases:** four LLM factions with a 3 s player turn (69.9 s per End Turn, no errors), model calls that all time out (turn goes back to the game, 2 of 2 End Turns completed), modes `economy`, `click`, `next`, and continuing a saved campaign in `early`: no turn errors.
+- **MK 1212, England as the player:** End Turn stays grey on turn 11 without a visible window. It also happens without any LLM code (`blk_native`), so it belongs to the campaign. Long MK 1212 runs are compared up to turn 10.
+- **Mode `early` often saw nobody to trade with:** a draft cannot ask the game who accepts trade, and every accepted deal, war or new city discarded the last list. The draft then read an empty `verified_trade_partners`. Over six pairs of runs `early` proposed 125 deals and the old version 200 (accepted: 24 and 50). Drafts now use the last list without present partners and enemies; what is not possible is still dropped at turn start. All `early` rounds up to and including `long_early_mk1212_helium` have this handicap.
+- **Orders carried out** over the same six pairs are otherwise similar (recruits 430 in `early`, 382 old). The count of "valid" orders is lower in `early` only because orders sent ahead are not in it.
+- **`mtfix`:** `entry_refused` seen in the prompt from the turn after the failure; the model stopped trying to enter Minas Tirith and fought in the open instead.
+
+## 27 December 2026: night test, part 3 (`long_*_vanilla_terra`, `long2_early_lotr_helium`, `probe_horde*`, `probe_siege_leo`)
+
+- **Factions that began as a horde could not recruit after taking their first city** (old version too). The game keeps "may open a horde camp" set for them, so our DLL gave the army a camp, which ended its MUSTER, and the game refused every unit; the recruit list was empty as well. In `long_early_vanilla_terra` the Visigoths sat on 12,000 gold and were wiped out. The DLL now uses the recruitment of the province when the faction owns land there and the camp only otherwise. Same saved turn before and after (`probe_horde4`, `probe_horde5`): all recruits refused, then all accepted in MUSTER, and the army had 3 units instead of 1 on the next turn. An army raised this turn still cannot recruit before the next one.
+- **Shortened turns hid what the ruler can build.** With one conversation over three turns, turns 2 and 3 left out `build_options` and `adjacent` of a city when they had not changed. Over all recorded runs of this branch the model built in 20-41 % of the cities with a visible list and in 4-5 % of those that only said "same as last turn"; small factions ordered 1.14 instead of 1.82 buildings a turn. These two and the repair list of an unchanged city are now always listed, `slots` and the rest are still left out. No instruction was added.
+- **Vanilla, Terra low, 20 turns, before these two fixes:** `early` 61.9 s, old 92.3 s, Attila's AI alone 44.4 s per End Turn. Western Rome 68 -> 54, 59 and 43 cities; Visigoths 0, 2 and 5.
+- **Dawnless Days, Helium low, 20 turns, `early` with the trade fix (`long2_early_lotr_helium`):** 32.9 s, Gondor 19 -> 20, Rohan 14 -> 14 cities, no errors.
+- **Sieges:** of 74 recorded city attacks from within 10 tiles, 72 started with movement left and 69 of those led to a battle at once, walled or not, so for LLM factions no lasting siege forms and the siege equipment orders have nothing to act on. Isengard never started a battle when attacked by Leofwine (`probe_siege_leo`), like Minas Tirith a matter of that map.
+- **Unit tests:** `test_rolling_session`, `test_plan_ahead`, `test_unfinished_orders` 24 of 24, `test_faction_ai` 175 of 175.
+- **Second round, Helium low:** Dawnless Days, 20 turns: `early` 32.9 s (Gondor 19 -> 20, Rohan 14 -> 14), old 42.5 s (16, 13). MK 1212, 10 turns: `early` 66.2 s (France 4 -> 5, Nicaea 4 -> 6), old 79.1 s (4, 7). The MK 1212 `early` run is the first with the lists always shown; none was hidden in its 20 drafts. Nicaea crossed the sea with two armies and took Constantinople on turn 10. No turn errors.
+
+## 27 December 2026: night test, part 4 (`long3_*`, `long4_*`, `quota_early_vanilla_terra`)
+
+First pairs with every fix of the night. Same saves, Legend prompt, 20 turns each. "Median" is per End Turn. "Old" is `a84fa15` with the same installed bridge.
+
+| Pair | `early` mean / median | Old mean / median | Cities at the end, `early` | Cities at the end, old |
+|---|---|---|---|---|
+| `long3` Dawnless Days, Helium low | 37.8 / 35.4 s | 48.9 / 43.8 s | Gondor 20, Rohan 13 | Gondor 20, Rohan 13 |
+| `long3` vanilla, Terra low, turns 1-14 only | 61.0 / 54.8 s | 79.2 / 82.3 s | West Rome 55, Visigoths 6 | West Rome 55, Visigoths 4 |
+| `long4` vanilla, Terra low | 77.3 / 56.1 s | 123.0 / 87.4 s | West Rome 59, Visigoths 6 | West Rome 60, Visigoths 8 |
+
+- **`long3_old_vanilla_terra` counts only until turn 14:** the Terra quota ran out and every call failed from turn 15 on.
+- **Codex stalls:** in `long4` single calls hung for 318 and 323 s (old) and a draft wait lasted 252 s (`early`); follow-ups of 60 and 65 s in `early`. They make the means unreliable, so compare medians. The cause is not known; one log names an error event of the Codex app-server.
+- **Building gap closed:** West Rome's accepted buildings `early` / old: 70 / 64 (`long3`, 14 turns) and 85 / 94 (`long4`, 20 turns). The Visigoths now recruit (23 and 24 units in `early`, none in `long_early_vanilla_terra`).
+- **Fixed: repairs on a slot where Attila already works.** Only `early` had these refusals (7 in `long3_early_vanilla_terra`, 10 in `long_early_vanilla_terra`, none in ten old runs), because a draft is written before Attila starts its own repairs. They are now dropped when the draft is settled. `long4_early_vanilla_terra`: none in 20 turns.
+- **Quota used up (`quota_early_vanilla_terra`):** both End Turns completed in 42 and 43 s, the LLM factions got no orders, and the log names the usage limit and its reset time. The old version showed "no rollout found for thread id" instead.
+- **Won city attacks without a capture** happen in both versions (old 5, `early` 6 over all comparison runs), when several enemy forces stand at the city and are beaten one after another.
+- **Time of the first MK 1212 pair over 10 turns:** `early` 68.2 s, old 80.2 s. (The blocked turn 11 is not counted.)
+- **Tests with the game closed:** `test_faction_ai` 175 of 175, and the full suite by file afterwards: 714 of 715. The one failure, `test_falls_back_to_another_loopback_address`, also fails in `a84fa15` here, because a real Ollama is running on this computer. `test_state_writer` needed a `lupa` for Python 3.12; the copy in `gpt_tools/runtime` is for 3.13.
+- **Quota at the end:** Terra 55 % of the 5-hour window; stopped there because another campaign would have passed the agreed 70 %. Sonnet was not needed.
+- **Tokens, `early` against old, per LLM turn over all eight long pairs:** new input 10-39 % more, output 8 % less to 12 % more, and 15-46 % more input when a cached token counts as a tenth (an assumption, not a measured price). The drafts themselves need fewer new tokens than the old plan (15,000-16,000 against 18,000-20,000); the front agents add 6,000-11,000. Strategic reviews are left out on both sides, because the old version does not log theirs.
+- **`PLAN_AHEAD` is now `"early"` by default** (the user's decision). All tests pass with it, apart from the Ollama one above.

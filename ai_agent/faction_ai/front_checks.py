@@ -237,14 +237,15 @@ def build_front_system_prompt() -> str:
         "now. Keep what still works and correct what no longer does, in the spirit of the ruler's plan.",
         "", 'If the drafted orders still fit, return {"keep_draft":true}. Otherwise return only what changes:',
         '{"orders":[...],"cancel":[...],"note":"One short sentence on what changed and why."}',
-        "- `orders`: new or replacement orders for armies of this front. A new order for an army replaces all its drafted orders.",
+        "- `orders`: new or replacement orders for armies of this front. A new order for an army replaces its drafted "
+        "orders; its drafted recruits stay unless you order other recruits for it or cancel the army.",
         "- `cancel`: army cqis, region keys (`raise_army` there) or faction keys (war declarations) whose drafted orders "
         "should not be sent.",
         "- Drafted orders you do not mention are sent as they are. Orders listed as not possible are dropped: that army does "
         "nothing this turn unless you give it a new order.",
         "", "Order types:", *two_part_turn._army_order_examples(),
         "", "Rules:", *rules, *planner.DIRECTED_MOVEMENT_RULES.splitlines(),
-        "- War: `declare_war` only outside `at_war_with`. `break_treaty` cancels a treaty; trade and military access end by "
+        "- War: attack only factions in `at_war_with`; an attack on anyone else is refused. `declare_war` only outside `at_war_with`. `break_treaty` cancels a treaty; trade and military access end by "
         "themselves on `declare_war`.",
     ])
 
@@ -288,8 +289,9 @@ def build_front_prompt(
 def ruler_intent(plan: dict[str, Any], memory: dict[str, Any]) -> dict[str, Any]:
     """Why the draft looks the way it does, for agents that did not write it."""
     update = {**{k: memory.get(k) for k in ("current_goal", "plan_notes")}, **(plan.get("memory_update") or {})}
+    strategy = memory.get("strategic_plan") or {}
     return {"summary": plan.get("thought_summary"), "goal": update.get("current_goal"), "notes": update.get("plan_notes"),
-            "strategy": (memory.get("strategic_plan") or {}).get("focus")}
+            "strategy": strategy.get("focus"), "avoid": strategy.get("avoid")}
 
 
 def front_prompts(
@@ -386,7 +388,7 @@ def split_followup(delta: dict[str, Any], fronts: list[dict[str, Any]]) -> list[
                    or (o.get("cqi") is None and regions.get(o.get("region_key"), 0) == i)]
         armies = mine(changed)
         blocked = any(a.get("move_blocked") for a in armies)
-        ended_short = [m for m in mine(delta.get("movement_outcomes")) if m.get("status") in ("blocked", "writer_rejected", "settlement_not_entered")]
+        ended_short = [m for m in mine(delta.get("movement_outcomes")) if m.get("status") in ("blocked", "writer_rejected", "settlement_not_entered", "merged_into_city_army")]
         reasons = [name for name, there in (
             ("post_combat_or_siege", bool(fought & front["cqis"])),
             ("stuck_move", blocked or bool(ended_short)),

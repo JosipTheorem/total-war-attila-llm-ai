@@ -113,7 +113,10 @@ def can_reuse(
     return True
 
 
-_REGION_STATIC_FIELDS = ("slots", "build_options", "adjacent")
+# What the ruler can act on is repeated every turn. Recorded games up to 27 Dec 2026: it built in 20-41% of the cities
+# whose `build_options` were listed, but in 4-5% of those that only said "same as last turn".
+_REGION_CHOICE_FIELDS = ("build_options", "repair_options", "adjacent")
+_REGION_STATIC_FIELDS = ("slots",)
 
 
 def apply_rolling_diff(
@@ -124,8 +127,8 @@ def apply_rolling_diff(
 
     All volatile state (treasury, armies, tactical enemies, diplomacy, events, combat, live region
     stats like public_order/threatened/garrison/repair_options) stays full. Inside each region,
-    bulky semi-static fields (`slots`, `build_options`, `adjacent`) are omitted when identical to
-    the previous turn in the same rolling session.
+    `slots` is omitted when identical to the previous turn in the same rolling session. An identical
+    region is only named in `unchanged_regions`, plus its choices (`build_options`, `repair_options`, `adjacent`).
     """
     out = copy.deepcopy(briefing)
     own = out.get("our_faction")
@@ -141,6 +144,9 @@ def apply_rolling_diff(
             prev_reg = state.prev_regions.get(rk) if rk else None
             if prev_reg is not None and reg == prev_reg:
                 unchanged_keys.append(rk)
+                choices = {name: reg[name] for name in _REGION_CHOICE_FIELDS if reg.get(name)}
+                if choices:
+                    changed_regions.append({"key": rk, **choices})
                 continue
             if prev_reg is not None and isinstance(reg, dict):
                 same_fields: list[str] = []
@@ -196,6 +202,6 @@ def rolling_continuation_header(turn_num: int, *, prev_note: str = "") -> str:
         parts.append(prev_note.strip())
     parts.append(
         f"=== TURN {turn_num} CONTINUATION (same session; any `unchanged_regions`, `same_as_last_turn` region fields, "
-        "`distant_unchanged`, or `ascii_map_unchanged` keep their exact slots/build_options/values from the previous turn) ==="
+        "`distant_unchanged`, or `ascii_map_unchanged` keep the exact values of the last briefing in this session that listed them) ==="
     )
     return "\n\n".join(parts) + "\n\n"

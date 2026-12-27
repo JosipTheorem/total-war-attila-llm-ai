@@ -178,7 +178,7 @@ TRADE_PROBE_INTERVAL_TURNS: int = 5
 # Off by default: the speculative draft rarely matches the final turn state, so it mostly adds tokens.
 SPECULATIVE_PREPLAN_ENABLED: bool = False
 # Plan the turn early, then let the same session review the draft against the real turn start (plan_ahead.py):
-#   "off"         -> plan only when the faction is held (default).
+#   "off"         -> plan only when the faction is held.
 #   "next"        -> while one LLM faction plays, the ones that play after it draft their turn.
 #   "click"       -> every LLM faction drafts from the End Turn click. Faster, but the drafts are older and scored
 #                    about one point of ten lower in blind tests (docs/agents/reports/faster-end-turns.md).
@@ -187,9 +187,9 @@ SPECULATIVE_PREPLAN_ENABLED: bool = False
 #   "early"       -> every LLM faction drafts its whole turn shortly before it: the first one during the player's turn,
 #                    the others while the LLM faction before them plays, or from the End Turn click if that
 #                    leaves too little time (draft_timing.py). At its own turn buildings and diplomacy are
-#                    sent as drafted (impossible ones are skipped) and only army orders can still be changed.
+#                    sent as drafted (impossible ones are skipped) and only army orders can still be changed (default).
 PLAN_AHEAD_MODES = ("off", "next", "click", "economy", "early")
-PLAN_AHEAD: str = "off"
+PLAN_AHEAD: str = "early"
 # "early" mode: start the army check when the faction's turn starts, while Attila still runs its own start of that turn.
 # Python compares the map again before anything is sent. False = start the check after that phase, as before.
 EARLY_ARMY_CHECK: bool = True

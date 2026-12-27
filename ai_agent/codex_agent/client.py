@@ -715,6 +715,7 @@ class CodexSession:
         self._owns_workdir = False
         self.thread_id: str | None = None
         self._used_exec_fallback = False
+        self._closed = False
         self._step = 0
         self._app: CodexAppServerSession | None = None
         # One empty folder for the whole session so `exec resume` runs where the thread began.
@@ -781,7 +782,7 @@ class CodexSession:
                     self._app.close(kill=True)
                     self._app = None
                 self._use_app_server = False
-                if self._step > 0:
+                if self._step > 0 or self._closed:  # closed by another thread: no new call after a stop
                     raise
                 self.thread_id = None  # the app-server's thread is gone with it: `codex exec` starts a new one
         executable = find_codex()
@@ -804,7 +805,7 @@ class CodexSession:
             and not _fits_exec_instructions_arg(self.system_prompt, executable=executable)
         ):
             exec_prompt = f"{self.system_prompt}\n\n{prompt}"
-        with tempfile.TemporaryDirectory(prefix=f"codex_s{self._step}_") as tmp:
+        with tempfile.TemporaryDirectory(prefix=f"codex_s{self._step}_", ignore_cleanup_errors=True) as tmp:
             out_file = Path(tmp) / "last-message.txt"
             cmd = build_command(
                 executable,
@@ -838,6 +839,7 @@ class CodexSession:
             return text
 
     def close(self) -> None:
+        self._closed = True
         if self._app is not None:
             self._app.close()
             self._app = None
@@ -908,7 +910,7 @@ def send_message(
             "timeout": timeout,
         }
 
-    with tempfile.TemporaryDirectory(prefix="codex_") as tmp:
+    with tempfile.TemporaryDirectory(prefix="codex_", ignore_cleanup_errors=True) as tmp:
         out_file = Path(tmp) / "last-message.txt"
         if workdir is not None:
             wd_path = Path(workdir)
@@ -930,7 +932,7 @@ def send_message(
                 orig_run=_ORIG_SUBPROCESS_RUN,
             )
         else:
-            with tempfile.TemporaryDirectory(prefix="tw_codex_") as tmp_workdir:
+            with tempfile.TemporaryDirectory(prefix="tw_codex_", ignore_cleanup_errors=True) as tmp_workdir:
                 overrides = isolation_overrides(executable) + catalog_overrides(executable, tmp_workdir)
                 cmd = build_command(
                     executable,

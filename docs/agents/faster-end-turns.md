@@ -1,6 +1,6 @@
 # Faster End Turns: state and handover
 
-Branch `experiment/faster-end-turns-ideas`, updated 26 December 2026. Read this first when you continue the work.
+Branch `experiment/faster-end-turns-ideas`, updated 27 December 2026. Read this first when you continue the work.
 Raw results: the 25 and 26 December entries in [`experiment-log.md`](experiment-log.md). Longer local report (gitignored):
 `docs/agents/reports/faster-end-turns.md`.
 
@@ -18,7 +18,7 @@ State of the user's list (`plan.txt` on the desktop):
 | Sending drafted buildings before the army check ends | Measured and **not built**: buildings are not what makes a packet slow (see below) |
 | Combining small orders | Done and played: `count` for recruits, attacks after marches, orders that run after a move. No measurable time gain (`combined2`: 118 s, like `pa_fronts1`) |
 | Fewer follow-up calls | Partly, through the line above. Open: `DEFAULT` stance plus `enter_settlement` in one step, no call for tiny refusals |
-| Rolling sessions over 3-5 turns | Open, later |
+| Rolling sessions over 3-5 turns | Done for 3 turns (`rolling_session.py`, `ROLLING_SESSION_TURNS`), on by default. Turns 2-3 always list `build_options`, `repair_options` and `adjacent`: hiding unchanged ones cost about a third of the buildings of small factions |
 | Shorter prompts | Done (`COMPACT_PROMPT_TEXT`). About 10 % fewer input tokens, no measurable time gain |
 | Fewer Lua file checks in AI turns | Done: about 1,400 reads per End Turn less. A cleanup, no measurable time gain |
 | More automatic refusals of offers | Open; the gain was not measured |
@@ -48,7 +48,8 @@ What was learned on 26 December:
   3 of 3 in `combined2`. The drafting session then checks everything.
 - **Look for a GPU miner before you compare times.** Kryptex was running during both blocks of 26 December with
   `gpt-6.1-terra`; Attila then needed 40 s instead of 23 s until East Rome's turn. Check `nvidia-smi`.
-- **There is no measurement of `gpt-6.1-terra` without `early`,** so the gain of `early` is known only for Sonnet.
+- **Night test of 27 December, `early` against `a84fa15`:** 15-37 % less mean time per End Turn over eight long pairs (Terra and Helium), with about the
+  same number of cities once the bugs found that night were fixed. Few runs, large spread: see parts 1-4 in the log.
 
 ## Goal and rules from the user
 - Much shorter End Turns, without taking any ability away from the LLMs.
@@ -92,7 +93,7 @@ Before `start_live1` WRE waited about 22 s per turn for its own draft. Now 4.2 a
 ## Switches (`ai_agent/faction_ai/config.py`)
 | Switch | Default | Meaning |
 |---|---|---|
-| `PLAN_AHEAD` | `"off"` | `"early"` is the user's design. `"next"`, `"click"`, `"economy"` are older experiments |
+| `PLAN_AHEAD` | `"early"` | `"early"` is the user's design, default since 27 December 2026. `"next"`, `"click"`, `"economy"` are older experiments |
 | `EARLY_ARMY_CHECK` | `True` | check during Attila's start phase (only in `early`) |
 | `FRONT_AGENTS` | `True` | small agents do that check |
 | `FRONT_AGENT_TIMEOUT_S` | `60.0` | longest wait for one small agent; recorded answers took 2-18 s |

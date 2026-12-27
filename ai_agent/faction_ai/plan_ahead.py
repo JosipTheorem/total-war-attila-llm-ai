@@ -20,6 +20,7 @@ _COMPACT_JSON: dict[str, Any] = {"ensure_ascii": True, "separators": (",", ":")}
 _ID_FIELDS = ("cqi", "key")
 # Stances the engine ends at the faction's next turn start (movement is refilled as well).
 _ENDS_AT_TURN_START = ("DEFAULT", "MUSTER")
+_MARCHES = frozenset({"move_army", "enter_settlement", "attack_settlement", "attack_army", "rally_with", "stage_near_settlement"})
 
 
 def project_turn_start(briefing: dict[str, Any], *, native_spend_share: float = 0.0) -> None:
@@ -40,6 +41,29 @@ def project_turn_start(briefing: dict[str, Any], *, native_spend_share: float = 
     treasury = own.get("treasury")
     if isinstance(treasury, (int, float)) and treasury > 0 and 0.0 < native_spend_share < 1.0:
         own["treasury"] = int(treasury * (1.0 - native_spend_share))
+        if isinstance(own.get("force_management"), dict) and "treasury" in own["force_management"]:
+            own["force_management"] = {**own["force_management"], "treasury": own["treasury"]}
+
+
+def leave_muster_first(orders: list[dict[str, Any]], briefing: dict[str, Any]) -> list[dict[str, Any]]:
+    """Add `set_stance` DEFAULT before drafted marches of armies that start the turn in MUSTER after all.
+
+    The draft was told that MUSTER is over by then (`project_turn_start`), but Attila's own AI can muster the army again.
+    """
+    mustering = {
+        a.get("cqi") for a in (briefing.get("our_faction") or {}).get("armies") or []
+        if isinstance(a, dict) and a.get("stance") == "MUSTER" and a.get("can_restore_move_via_default")
+    }
+    marching = {o.get("cqi") for o in orders if o.get("type") in _MARCHES}
+    has_stance = {o.get("cqi") for o in orders if o.get("type") == "set_stance"}
+    todo = (mustering & marching) - has_stance
+    out: list[dict[str, Any]] = []
+    for order in orders:
+        if order.get("cqi") in todo:
+            todo.discard(order["cqi"])
+            out.append({"type": "set_stance", "cqi": order["cqi"], "stance": "DEFAULT"})
+        out.append(order)
+    return out
 
 
 # Left out of a review: derived from other fields, or never a reason to change a drafted order.
@@ -173,8 +197,9 @@ def build_review_prompt(
         "tier, a few men, slightly different odds). The map was not redrawn: use coordinates. Only the changes need "
         "thought: check which of them affect a drafted order or call for a new one, and leave the rest of the draft alone.",
         "If the draft still fits, return {\"keep_draft\":true}. Otherwise return only your changes in the usual JSON shape:",
-        "- `orders`: new or replacement orders. A new order for an army replaces all draft orders of that army; the same "
-        "goes for a building slot and for diplomacy with one faction.",
+        "- `orders`: new or replacement orders. A new order for an army replaces its draft orders; its drafted "
+        "recruits stay unless you order other recruits for it or cancel the army. For a building slot and for diplomacy "
+        "with one faction a new order replaces everything.",
         "- `cancel`: army cqis, region keys (building and raise_army orders there) or faction keys (diplomacy) whose "
         "draft orders should not be sent.",
         "- Draft orders you do not mention are sent as they are. Add \"new_plan\":true if `orders` replaces the whole draft.",
@@ -205,9 +230,13 @@ def _subject(order: dict[str, Any]) -> tuple[Any, ...] | None:
 
 
 def apply_review(draft: dict[str, Any], review: dict[str, Any]) -> dict[str, Any]:
-    """Combine a draft plan with the model's review of it."""
+    """Combine a draft plan with the model's review of it.
+
+    Drafted recruits survive a new move, attack or stance of their army: models change the march and expect to keep them.
+    """
     changes = [o for o in review.get("orders") or [] if isinstance(o, dict)]
     drafted = [o for o in draft.get("orders") or [] if isinstance(o, dict)]
+    recruits: list[dict[str, Any]] = []
     if review.get("new_plan") is True and changes:
         kept: list[dict[str, Any]] = []
     else:
@@ -218,15 +247,21 @@ def apply_review(draft: dict[str, Any], review: dict[str, Any]) -> dict[str, Any
             o for o in drafted
             if (subject := _subject(o)) not in replaced and not (subject and str(subject[1]) in cancel)
         ]
+        recruiting = {_subject(o) for o in changes if o.get("type") == "recruit_unit"}
+        recruits = [
+            o for o in drafted
+            if o.get("type") == "recruit_unit" and (subject := _subject(o)) in replaced
+            and subject not in recruiting and str(subject[1]) not in cancel
+        ]
     memory = {**(draft.get("memory_update") or {}), **(review.get("memory_update") or {})}
     out = {
         **draft,
-        "orders": kept + changes,
+        "orders": kept + changes + recruits,  # recruits last: they run after the new march or attack
         "thought_summary": review.get("thought_summary") or draft.get("thought_summary"),
         "diplomacy_policy": review.get("diplomacy_policy") or draft.get("diplomacy_policy"),
         "diplomatic_messages": review["diplomatic_messages"] if isinstance(review.get("diplomatic_messages"), list)
         else draft.get("diplomatic_messages") or [],
-        "draft_review": {"drafted": len(drafted), "kept": len(kept), "changed": len(changes)},
+        "draft_review": {"drafted": len(drafted), "kept": len(kept) + len(recruits), "changed": len(changes)},
     }
     if memory:
         out["memory_update"] = memory

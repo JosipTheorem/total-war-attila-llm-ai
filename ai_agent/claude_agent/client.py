@@ -544,7 +544,7 @@ def send_message(
             orig_run=_ORIG_SUBPROCESS_RUN,
         )
     else:
-        with tempfile.TemporaryDirectory(prefix="tw_claude_") as tmp_workdir:
+        with tempfile.TemporaryDirectory(prefix="tw_claude_", ignore_cleanup_errors=True) as tmp_workdir:
             res = run_with_tree_timeout(
                 cmd,
                 input=prompt,

@@ -44,6 +44,7 @@ from . import run_turn as _rt_mod  # noqa: E402
 from .draft_timing import CLICK, DraftTiming, PLAYER_START  # noqa: E402
 from .briefing import build_briefing, proposer_diplomatic_standing
 from .split_turn import matches_held_turn
+from ..ollama_agent import client as ollama_client  # noqa: E402
 from ..usage_limits import is_usage_limit, limited_model, reset_time  # noqa: E402
 from .telemetry import TurnTiming
 from .faction_lore import get_faction_description, inject_faction_lore  # noqa: E402
@@ -4223,7 +4224,7 @@ def watch_turns(
                                     review_status = "failed"
                                     call_info: dict[str, Any] = {}
                                     try:
-                                        with review_timing.measure("background_strategist_call"):
+                                        with review_timing.measure("background_strategist_call"), ollama_client.background_calls():
                                             sout = plan_strategic_review(
                                                 agent=ai.agent,
                                                 personality_prompt=personality,

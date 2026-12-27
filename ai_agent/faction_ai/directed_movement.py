@@ -203,7 +203,9 @@ def _not_a_land_army(order: dict, army: dict | None, regions: dict, armies: dict
     reason = "movement goal requires an available land army"
     if not army or army.get("is_besieging"):
         return reason
-    target = regions.get(order.get("target_region_key")) or armies.get(order.get("target_cqi")) or {}
+    region_key, target_cqi = order.get("target_region_key"), order.get("target_cqi")
+    target = (regions.get(region_key) if isinstance(region_key, str) else None) or (
+        armies.get(target_cqi) if type(target_cqi) is int else None) or {}
     place = f"; the target is at {_xy(target)}" if _xy(target) else ""
     return (f"{reason}: army {order.get('cqi')} is at sea. move_army works at sea, also towards a place that takes "
             f"several turns to reach{place}")

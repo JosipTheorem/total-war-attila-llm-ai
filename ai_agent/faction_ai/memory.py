@@ -37,6 +37,8 @@ _CHECKPOINT_KEYS = (
     "_last_strategic_shock_turn",
     "_retired_turn_plan",
     "_movement_goals",
+    "_unfinished_orders",
+    "_refused_entries",
 )
 
 
@@ -379,10 +381,13 @@ def sync_memory_for_turn(memory: dict[str, Any], current_turn: int) -> bool:
         memory.pop("_last_strategic_shock_turn", None)
         memory.pop("_retired_turn_plan", None)
         memory.pop("_movement_goals", None)
+        memory.pop("_unfinished_orders", None)
+        memory.pop("_refused_entries", None)
         return True
 
     checkpoints = memory.get("_turn_checkpoints")
     memory.pop("_movement_goals", None)
+    memory.pop("_unfinished_orders", None)
     if isinstance(checkpoints, dict):
         valid_turns: list[int] = []
         future_keys: list[str] = []

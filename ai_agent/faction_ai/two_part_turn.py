@@ -297,8 +297,9 @@ def build_answers_prompt(answers: list[dict[str, Any]]) -> str:
         "Your turn has not started and nothing of your draft has been sent to the game. The map is still the one you planned on; "
         "you will see what changed when your turn starts. Check only whether these answers call for a change.",
         'If your draft still fits, return {"keep_draft":true}. Otherwise return only your changes in the usual JSON shape:',
-        "- `orders`: new or replacement orders of any kind. A new order for an army replaces all drafted orders of that army; "
-        "the same goes for a building slot and for diplomacy with one faction.",
+        "- `orders`: new or replacement orders of any kind. A new order for an army replaces its drafted orders; its drafted "
+        "recruits stay unless you order other recruits for it or cancel the army. For a building slot and for diplomacy with one "
+        "faction a new order replaces everything.",
         "- `cancel`: army cqis, region keys (building and raise_army orders there) or faction keys (diplomacy) whose drafted "
         "orders should not be sent.",
         "- Drafted orders you do not mention stay as they are.",
@@ -325,7 +326,8 @@ def build_army_review_prompt(
         "This step takes army orders only: movement, attacks, sieges, stances, recruitment, new or disbanded armies, "
         "`declare_war` and `break_treaty`.",
         'If the drafted army orders still fit, return {"keep_draft":true}. Otherwise return only your changes in the usual JSON shape:',
-        "- `orders`: new or replacement army orders. A new order for an army replaces all drafted orders of that army.",
+        "- `orders`: new or replacement army orders. A new order for an army replaces its drafted orders; its drafted recruits "
+        "stay unless you order other recruits for it or cancel the army.",
         "- `cancel`: army cqis, region keys (`raise_army` there) or faction keys (war declarations) whose drafted orders should not be sent.",
         "- Drafted army orders you do not mention are sent as they are.",
         "Include `thought_summary` or `memory_update` only if they change. Write a letter only if an army order depends on the answer.",

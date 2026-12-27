@@ -132,6 +132,8 @@ def run_with_tree_timeout(
     try:
         out, err = proc.communicate(input=input, timeout=timeout)
     except subprocess.TimeoutExpired as exc:
+        # The whole command line holds the system prompt (18 KB); errors only need the program name.
+        exc.cmd = os.path.basename(str(cmd[0] if isinstance(cmd, (list, tuple)) and cmd else cmd))
         kill_process_tree(proc)
         try:
             rem_out, rem_err = proc.communicate(timeout=1.0)

@@ -371,6 +371,28 @@ def recruit_cost(orders: list[dict[str, Any]], briefing: dict[str, Any]) -> int:
     return sum(prices.get(o["unit_key"], 0) for o in recruits if isinstance(o.get("unit_key"), str))
 
 
+def _step_aside(army: dict[str, Any], briefing: dict[str, Any], terrain_map: TerrainMap | None) -> tuple[int, int] | None:
+    """A free land tile next to a field army, or None when it stands in a city, at sea or in a siege."""
+    if (army.get("in_settlement") or army.get("is_navy") or army.get("is_at_sea") or army.get("is_besieging")
+            or not (_is_number(army.get("x")) and _is_number(army.get("y")))):
+        return None
+    x, y = int(round(army["x"])), int(round(army["y"]))
+    own = briefing.get("our_faction") or {}
+    taken = {
+        (int(round(o["x"])), int(round(o["y"])))
+        for group in (own, *(briefing.get("notable_factions") or []))
+        for field in ("armies", "regions", "nearby_armies", "nearby_regions")
+        for o in group.get(field) or [] if isinstance(o, dict) and _is_number(o.get("x")) and _is_number(o.get("y"))
+    }
+    for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (1, 1), (-1, 1), (1, -1)):
+        tile = (x + dx, y + dy)
+        if tile not in taken and (terrain_map is None or (
+            terrain_map.is_land_passable(*tile) and not terrain_map.is_water(*tile)
+        )):
+            return tile
+    return None
+
+
 def validate_orders(
     orders: list[dict[str, Any]],
     briefing: dict[str, Any],
@@ -469,6 +491,15 @@ def validate_orders(
     roster_mutated_cqis: set[int] = set()
     moved_or_attacked_cqis: set[int] = set()
     transfer_dst_cqis: set[int] = set()
+    # A city holds one army: a second one entering has its units moved into the first by the game.
+    city_holder = {
+        str(a["region_key"]): c for c, a in own_armies.items()
+        if a.get("in_settlement") and a.get("region_key") in own_regions and not a.get("is_navy")
+    }
+    leaving_cqis = {
+        o.get("cqi") for o in orders
+        if isinstance(o, dict) and o.get("type") in ("move_army", "enter_settlement", "attack_army", "attack_settlement")
+    }
     recruit_counts: dict[int, int] = {}
     muster_cqis: set[int] = set()
     stance_reset_to_default: set[int] = set()
@@ -1096,14 +1127,15 @@ def validate_orders(
 
         if otype == "hold":
             seen_cqis.add(cqi)
-            valid.append(
-                {
-                    "type": "hold",
-                    "cqi": cqi,
-                    "is_besieging": bool(army.get("is_besieging") or army.get("is_blockading")),
-                    "reason": order.get("reason", ""),
-                }
-            )
+            held: dict[str, Any] = {
+                "type": "hold",
+                "cqi": cqi,
+                "is_besieging": bool(army.get("is_besieging") or army.get("is_blockading")),
+                "reason": order.get("reason", ""),
+            }
+            if army.get("unfinished_order") and (step := _step_aside(army, briefing, terrain_map)):
+                held["step_to"] = list(step)
+            valid.append(held)
             continue
 
         if otype in ("maintain_siege", "build_siege_equipment"):
@@ -1421,6 +1453,12 @@ def validate_orders(
                 if own_regions[target_city].get("under_siege"):
                     rejected.append({"order": order, "reason": f"cannot enter {target_city} while it is besieged. Stage nearby or lift the siege."})
                     continue
+                holder = city_holder.get(target_city)
+                if holder is not None and holder != cqi and holder not in leaving_cqis:
+                    rejected.append({"order": order, "reason": (
+                        f"army {holder} is already inside {target_city} and a city holds one army; entering would move your "
+                        "units into it. Use move_army to a tile beside the city, or merge_units/transfer_units when close.")})
+                    continue
             start = (int(round(army["x"])), int(round(army["y"]))) if (
                 _is_number(army.get("x")) and _is_number(army.get("y"))
             ) else None
@@ -1465,6 +1503,8 @@ def validate_orders(
                 # The game's own "enter this city" order, from any distance. Aimed at coordinates, an army stops
                 # beside the city and can jump from one side to the other every turn (Salona, WRE/ERE run T13-25).
                 valid_move["target_region_key"] = target_city
+                city_holder[target_city] = cqi
+                leaving_cqis.discard(cqi)
                 valid_move["join_settlement"] = True
             if routed_waypoints and routed_waypoints != [(ix, iy)]:
                 valid_move["requested_xy"] = [ix, iy]
@@ -1899,6 +1939,15 @@ def build_state_writer_batches(
                 normal_actions.append(rec_act)
             lock_and_unlock(cqi)
         elif otype == "hold":
+            if order.get("step_to"):
+                # The game forgets a march or attack left over from last turn only when it gets a new destination.
+                step_action = {
+                    "type": "move_to", "faction_key": faction_key, "character_cqi": order["cqi"],
+                    "x": order["step_to"][0], "y": order["step_to"][1], "queued": False, "enable_movement": True,
+                }
+                if mid_turn:
+                    step_action["enable_faction_movement"] = False
+                (immediate_actions if mid_turn else start_actions).append(step_action)
             if mid_turn and order.get("is_besieging"):
                 immediate_actions.append(
                     {
@@ -2346,7 +2395,8 @@ def _wait_for_default_stance(
 ) -> None:
     """Pause until the engine shows DEFAULT, for well under a second.
 
-    MUSTER can stay visible after the army is free to move, so the caller attacks even without confirmation.
+    An army whose recruits are still in training stays in MUSTER (live 27 Dec 2026): it can march and fight an adjacent
+    enemy, but the game ignores an attack that needs a march. The caller attacks even without confirmation.
     """
     pending = set(waiting_for)
     for _ in range(STANCE_RESET_POLLS):

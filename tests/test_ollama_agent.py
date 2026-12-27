@@ -268,6 +268,23 @@ class OllamaClientTests(unittest.TestCase):
         session.close()
         self.assertFalse(session.is_alive)
 
+    def test_turn_call_interrupts_a_background_review_which_then_starts_again(self) -> None:
+        self.fake.delay_s = 0.6
+        replies: list[str] = []
+
+        def review() -> None:
+            with oc.background_calls():
+                replies.append(oc.OllamaSession(model="plain:3b", timeout=10).ask("review"))
+
+        with mock.patch.object(oc, "REVIEW_QUIET_S", 0.0):
+            worker = threading.Thread(target=review)
+            worker.start()
+            time.sleep(0.2)
+            oc.OllamaSession(model="plain:3b", timeout=10).ask("turn")
+            worker.join(10)
+        self.assertEqual([c["messages"][-1]["content"] for c in self.fake.chats()], ["review", "turn", "review"])
+        self.assertEqual(len(replies), 1)
+
     def test_planner_uses_native_ollama_session(self) -> None:
         with planner.TurnSession(agent="ollama", model="qwen-think:9b", thinking="none", timeout=5) as session:
             self.assertEqual(session.session_kind, "ollama_session")

@@ -1603,7 +1603,10 @@ local function run_single_action(cm, model, world, action)
                     end
                 end
             end
-            if type(target_lookup) ~= "string" or target_lookup == "" then
+            if resolved_target_owner and resolved_target_owner == ch_before.faction then
+                -- Two armies had the same target and the first one took it: never attack our own army inside.
+                detail = "target already belongs to this faction: " .. tostring(action.target_region_key)
+            elseif type(target_lookup) ~= "string" or target_lookup == "" then
                 local native_attack_done = false
                 local nat = ensure_native()
                 if type(action.target_region_key) == "string" and action.target_region_key ~= ""
@@ -4224,6 +4227,7 @@ local function collect_faction_prep_data(cm, model, world, target_fk, prep)
     local constructing_slots = {}
     local unbuilt_locked_slots = {}
     local buildable_by_slot = {}
+    local buildable_cost_by_slot = {}
     local buildable_meta = {}
     local has_recruit = false
     local has_siege_cqi = false
@@ -4277,6 +4281,12 @@ local function collect_faction_prep_data(cm, model, world, target_fk, prep)
                                                 if ok_bj and type(blist) == "table" then
                                                     buildable_by_slot[skey] = blist
                                                     has_buildables = true
+                                                    if type(n_info.buildable_cost_json) == "string" then
+                                                        local ok_bc, costs = pcall(json.decode, n_info.buildable_cost_json)
+                                                        if ok_bc and type(costs) == "table" and next(costs) ~= nil then
+                                                            buildable_cost_by_slot[skey] = costs
+                                                        end
+                                                    end
                                                     if has_twase_bld then
                                                         for _, bk in ipairs(blist) do
                                                             if type(bk) == "string" and bk ~= "" and buildable_meta[bk] == nil then
@@ -4387,6 +4397,7 @@ local function collect_faction_prep_data(cm, model, world, target_fk, prep)
     if has_constructing then p.constructing_slots = constructing_slots end
     if has_locked_slots then p.unbuilt_locked_slots = unbuilt_locked_slots end
     if has_buildables then p.buildable_by_slot = buildable_by_slot end
+    if next(buildable_cost_by_slot) ~= nil then p.buildable_cost_by_slot = buildable_cost_by_slot end
     if has_buildable_meta then p.buildable_meta = buildable_meta end
     return p
 end
@@ -4525,6 +4536,7 @@ local function build_prepared_briefing(cm, model, world, fkey, prep, cmd_id)
         out.constructing_slots = self_data.constructing_slots
         out.unbuilt_locked_slots = self_data.unbuilt_locked_slots
         out.buildable_by_slot = self_data.buildable_by_slot
+        out.buildable_cost_by_slot = self_data.buildable_cost_by_slot
         out.buildable_meta = self_data.buildable_meta
     end
 

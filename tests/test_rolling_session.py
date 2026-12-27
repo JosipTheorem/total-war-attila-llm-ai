@@ -91,12 +91,13 @@ class RollingPolicyTests(unittest.TestCase):
         # Turn 2: r1 changed (public_order 10 -> 8) but its slots/build_options are unchanged; r2 identical
         b2 = _briefing(treasury=6200, reg1_po=8, map_text="MAP_A")
         diff, stats = rolling_session.apply_rolling_diff(b2, state)
-        self.assertEqual([r["key"] for r in diff["our_faction"]["regions"]], ["r1"])
-        r1 = diff["our_faction"]["regions"][0]
+        r1, r2 = diff["our_faction"]["regions"]
+        # What the ruler can build is always listed, also for the identical region
+        self.assertEqual(r2, {"key": "r2", "build_options": b2["our_faction"]["regions"][1]["build_options"]})
         self.assertEqual(r1["public_order"], 8)
         self.assertNotIn("slots", r1)
-        self.assertNotIn("build_options", r1)
-        self.assertEqual(r1["same_as_last_turn"], ["slots", "build_options"])
+        self.assertEqual(r1["build_options"], b2["our_faction"]["regions"][0]["build_options"])
+        self.assertEqual(r1["same_as_last_turn"], ["slots"])
         self.assertEqual(diff["our_faction"]["unchanged_regions"], ["r2"])
         self.assertEqual(diff["our_faction"]["treasury"], 6200)
         self.assertNotIn("distant", diff["notable_factions"])
@@ -104,7 +105,7 @@ class RollingPolicyTests(unittest.TestCase):
         self.assertNotIn("ascii_map", diff)
         self.assertTrue(diff["ascii_map_unchanged"])
         self.assertEqual(stats["regions_omitted"], 1)
-        self.assertEqual(stats["region_fields_omitted"], 2)
+        self.assertEqual(stats["region_fields_omitted"], 1)
         self.assertEqual(stats["map_omitted"], 1)
         self.assertGreater(stats["chars_saved"], 0)
         # Input briefing was not mutated
@@ -125,6 +126,22 @@ class CodexRolloutCleanupTests(unittest.TestCase):
                 codex_client._cleanup_exec_rollout("019b5abc12345678")
             self.assertFalse(target.exists())
             self.assertTrue(other.exists())
+
+
+class CodexClosedSessionTests(unittest.TestCase):
+    def test_a_session_closed_while_it_answers_starts_no_new_call(self):
+        session = codex_client.CodexSession(timeout=5)
+        app = mock.Mock(thread_id="t")
+
+        def closed_by_another_thread(_prompt):
+            session.close()
+            raise RuntimeError("codex app-server ended stream unexpectedly")
+
+        app.ask.side_effect = closed_by_another_thread
+        session._app = app
+        with mock.patch.object(codex_client, "run_with_tree_timeout") as run, self.assertRaisesRegex(RuntimeError, "ended stream"):
+            session.ask("front prompt")
+        run.assert_not_called()
 
 
 if __name__ == "__main__":
