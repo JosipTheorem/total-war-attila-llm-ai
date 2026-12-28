@@ -76,6 +76,8 @@ def _format_assault_odds(ao: dict[str, Any]) -> str:
         rcqis = ",".join(str(c) for c in (ao.get("rally_cqis") or []))
         odds_str += f"/rally={ao['rally_ratio']}x[{rcqis}]"
     odds_str += f"({ao.get('verdict')})"
+    if ao.get("also"):
+        odds_str += "|also=" + ",".join(f"cqi{cqi}:{ratio}x" for cqi, ratio in ao["also"].items())
     if ao.get("far_tiles") is not None:
         odds_str += f"|far={ao['far_tiles']}t"
     if ao.get("enemy_1turn_units"):
@@ -627,18 +629,18 @@ def _order_schema_text(
     "current_goal": "Short multi-turn goal",
     "plan_notes": "Key reminders for next turn",
     "turn_note": "1-line summary of this turn",
-    "lessons": ["Optional max 8 short rules after major battles/repeated failures; omit if unchanged"]
+    "lessons": ["Optional full list, max 8 short, different rules from major battles/repeated failures; omit if unchanged"]
   }}
 }}
 
 Rules:
 - Copy `cqi`, `region_key`, `slot_index`, `building_key`, `unit_key`, `target_faction_key` EXACTLY from briefing; never invent IDs.{legend}
-- Memory & strategy. You command the forces in the field. The Strategist gives you objectives based on an earlier campaign view. Use the latest briefing and confirmed order results to decide what is feasible this turn. Follow the strategic objective while its assumptions hold. If ownership, diplomacy, army readiness, a blocked approach, or a new threat changes what makes sense, adapt immediately. Explain the change in your turn summary and replace stale `current_goal` and `plan_notes` in `memory_update`. `prepare_war` means stage first and declare only once your armies are ready to strike. Check `declined_deals` before repeating rejected deals. Add lasting lessons after major outcomes or repeated failures.
+- Memory & strategy. You command the forces in the field. The Strategist gives you objectives based on an earlier campaign view. Use the latest briefing and confirmed order results to decide what is feasible this turn. Follow the strategic objective while its assumptions hold. If ownership, diplomacy, army readiness, a blocked approach, or a new threat changes what makes sense, adapt immediately. Explain the change in your turn summary and replace stale `current_goal` and `plan_notes` in `memory_update`. `prepare_war` means stage first and declare only once your armies are ready to strike. `declined_deals` lists who refused in the last few turns, with the gold you offered. The same offer rarely works that soon, but for trade or a non-aggression pact they often accept with 500-2000 gold added. Add lasting lessons after major outcomes or repeated failures.
 {economy_rule}
-- Reinforcements: `solo_ratio` is the attacker's own strength. `grp=` estimates support already near the target; `rally=` is potential after repositioning. For a direct fight at tight odds, first stage supporting armies within ~5-6 tiles of the target (for a hostile city, prefer `stage_near_settlement` so they are placed on the closest valid staging ring). Wait for refreshed positions, then include their integer CQIs in the attack's optional `support_cqis` list. A move order alone does not confirm arrival. Check reinforcements and `1t_relief` before committing a weak force. `far=` no army of yours is within about one turn of it. `if_war_declared` estimates the fight if you open the war and reach the target. Check the approach separately. `1t_relief` is a rough estimate using a {config.THREAT_1TURN_RADIUS:g}-tile straight-line cutoff. Check visible `farther_relief` armies and the terrain before assuming time to hold or replenish.
+- Reinforcements: one army attacks, from anywhere in its movement range. Other armies of both sides join if they stand near the target: within ~7 tiles of an army, or `staged` at a city. `support_cqis` (optional) lists your armies already there. Odds count visible armies only: `solo_ratio` = the attacker alone, `grp=` with support in place, `rally=` if nearby armies move up, `also=` other armies in reach strong enough alone. `far=` no army of yours is within about one turn of it. `if_war_declared` estimates the fight if you open the war and reach the target. Check the approach separately. `1t_relief` is a rough estimate using a {config.THREAT_1TURN_RADIUS:g}-tile straight-line cutoff. Check visible `farther_relief` armies and the terrain before assuming time to hold or replenish.
 - Combat reporting & retreats: rely on `combat_updates`/`combat_history` for real results; writer ACK only means dispatched. Claim capture only after ownership changes. An attacked field army can retreat once per turn, without a battle or losses (`battle_result: "target_retreated"`, now at `target_position`). It cannot retreat again that turn, so a further `attack_army` on it the same turn becomes a battle. Any of your armies with movement left and in reach can make that attack. No battle took place, so armies named in `support_cqis` the first time can support again if they are within range of its new position, or attack themselves. `attempts_without_battle` counts attacks by the same army on the same target that never led to a battle. If recent `combat_history` has `stalled_attempts` on this army and target, change the approach, landfall, or target before retrying. If an embarked army cannot make progress, use a different viable landing or return to a safe shore.
 - At most ONE movement/attack/siege/hold order per `cqi`. `recruit_unit`, `MUSTER`, `SET_CAMP`, `AMBUSH` and `RAIDING` for the same army run after its move or attack, and are skipped if not possible there. Use `enter_settlement` only for a land army with an owned city key. Fleets must use `move_army` for naval movement. Use `move_army` to stage on a field tile. Check `movement_outcomes` for confirmed entry and remaining AP. Movement and attacks require `can_move: true` (unless already besieging with `siege.can_assault: true`).
-- Stances: `MUSTER` works in owned/allied territory (in settlement or open field); `SET_CAMP`/`AMBUSH`/`RAIDING` require open field (`RAIDING` only in non-owned regions). `MARCH` extends move range (`cannot_attack_in_march`). Armies in `MUSTER`/`RAIDING`/`SET_CAMP`/`AMBUSH` (`can_restore_move_via_default: true`) show `can_move: false` / `movement_remaining_pct: 0` until you issue `set_stance: DEFAULT`, which can restore movement for a same-turn `move_army`/`enter_settlement`/`attack_*`. While its recruits are still in training an army stays in `MUSTER`: it can march, but attack only an adjacent enemy.
+- Stances: `MUSTER` works in owned/allied territory (in settlement or open field); `SET_CAMP`/`AMBUSH`/`RAIDING` require open field (`RAIDING` only in non-owned regions). `MARCH` extends move range (`cannot_attack_in_march`). Armies in `MUSTER`/`RAIDING`/`SET_CAMP`/`AMBUSH` (`can_restore_move_via_default: true`) show `can_move: false` / `movement_remaining_pct: 0` until you issue `set_stance: DEFAULT`, which can restore movement for a same-turn `move_army`/`enter_settlement`/`attack_*`. `recruits_in_training: true`: the army stays in `MUSTER` until its new units arrive; it can march, but attack only an adjacent enemy.
 - `recruit_unit`: up to {config.MAX_RECRUITS_PER_ARMY_PER_TURN} per army per turn from `recruit_options`, subject to the game queue (requires friendly owned region); sets `MUSTER` stance for queued recruits. {one_order} `MARCH` is incompatible.
 - Sieges & besieged cities. `attack_settlement` assaults an unwalled city directly. At a defended walled city, artillery or completed siege equipment can allow an immediate assault. Without them, the order starts an encirclement. Use `SIEGE_VIABLE` (`>= 0.72x`) or `rally=` (`>= 1.05x`) to assess staging for a siege. Confirm any supporting armies are in range before counting on them.
 - Compare `assault_odds` with `sally_odds` when available. In `sally_odds`, a city-to-besieger ratio above 1x favors the city in a field fight. The ratio if the garrison joins is conditional, and nearby support is estimated. Use `1t_relief` and visible armies to assess enemy relief. If you can beat a sally and likely relief, use `maintain_siege` to wait for attrition or surrender even when `siege.can_assault` is true. Check both timers and reassess each turn. Use `build_siege_equipment` if needed. When `siege.can_assault` is true, assault with `attack_settlement` when the odds are in your favour already.
@@ -695,12 +697,8 @@ DIRECTED_MOVEMENT_RULES = (
     'position, or {"type":"stage_near_settlement","cqi":38,"target_region_key":"r"} to stage outside an owned or '
     'visible foreign city, also before declaring war on its owner. Use move_army coordinates for landings, ambushes or exact field positions. An ongoing '
     'march can resume if no new order is given. Issue hold, shelter, or a replacement order to stop it. '
-    'Check actual positions and movement after staging. Name support_cqis only for armies already close '
-    'enough to the battle and leave those armies in position. Shelter or use SET_CAMP when attrition warrants it. '
-    'The game refuses field moves inside a hostile city ZoC (typically ~5 tiles, or ~7+ tiles on some maps). '
-    'stage_near_settlement starts on the closest ring (~5-6 tiles) and steps outward if the game refuses. Check '
-    'the staged distance before naming support_cqis. The attacker reaches the city through its own attack_settlement. Two attack '
-    'orders on one city do not combine: attack with one army and keep the staged armies in place.'
+    'Shelter or use SET_CAMP when attrition warrants it. '
+    'At an enemy city, stage_near_settlement brings a supporting army as close as the game allows (`staged`).'
 )
 
 
@@ -1086,7 +1084,7 @@ def build_followup_prompt(
     if "deal_followup" in triggers:
         tags.append("SAME-TURN DIPLOMACY FOLLOW-UP: counter-offer, try a single treaty, pivot, or invest newly received gold.")
     if "stuck_move" in triggers:
-        tags.append("SAME-TURN MOVE REROUTE: use `movement_outcomes` and `changed_armies` to see where the army ended and how much movement is left. If the requested or automatic alternate failed, choose a different destination or approach, or hold if out of movement. A field army beside a city is still outside. `merged_into_city_army`: its units joined the army already inside.")
+        tags.append("SAME-TURN MOVE REROUTE: use `movement_outcomes` and `changed_armies` to see where the army ended and how much movement is left. If the requested or automatic alternate failed, choose a different destination or approach, or hold if out of movement. An army blocked on its way to a hostile city can still try attack_settlement at good odds. A field army beside a city is still outside. `merged_into_city_army`: its units joined the army already inside.")
     if any(isinstance(a, dict) and a.get("movement_estimated") for a in delta.get("changed_armies") or []):
         tags.append(
             "ESTIMATED MOVEMENT: the game reports any army that moved as fully spent, so `movement_estimated` armies "
@@ -1095,11 +1093,7 @@ def build_followup_prompt(
         )
     if "support_staged" in triggers:
         tags.append(
-            "SUPPORT STAGED: review the observed positions in `support_staged` and current combat odds. "
-            "An army counts as support only near the attack target itself (within ~6 tiles, or the active city "
-            "staging ring), not near the army it rallied to; check that distance before naming it in "
-            "support_cqis. Support already in range can "
-            "stay in its present position."
+            "SUPPORT STAGED: `support_staged` lists armies that arrived and the armies they can support."
         )
     if "army_raised" in triggers:
         tags.append("NEW ARMY READY: use the general's `cqi` from `changed_armies` for orders. Never put `force_cqi` in the `cqi` field. Choose recruits from that army's `recruit_options`.")
@@ -2820,6 +2814,8 @@ def build_strategic_summary(
     mem_copy = _prepare_memory_for_turn_prompt(memory, briefing)
     for drop_k in ("faction_key", "last_turn", "locked_slots", "last_order_results"):
         mem_copy.pop(drop_k, None)
+    if config.COMPACT_PROMPT_TEXT and isinstance(mem_copy.get("declined_deals"), dict):
+        mem_copy["declined_deals"] = prompt_format.declined_deals(mem_copy["declined_deals"])
     hist = mem_copy.get("recent_history")
     if isinstance(hist, list):
         mem_copy["recent_history"] = hist[-max(5, config.STRATEGIC_PLAN_INTERVAL):]
@@ -2894,7 +2890,7 @@ def build_strategic_plan_prompt(
         "  ],",
         '  "economy_focus": "1 short rule on treasury, upkeep, stack size (16-20u), or army cap",',
         '  "avoid": "1 short specific mistake, bad coalition war, or solo piecemeal attack to avoid",',
-        '  "lessons": ["Optional 0-2 permanent strategic rules from recent battles/failures"]',
+        '  "lessons": ["Optional 0-2 new permanent rules from recent battles/failures, only if memory `lessons` has no similar one"]',
         "}",
         "",
         "=== STRATEGIC CAMPAIGN OVERVIEW ===",
@@ -3091,7 +3087,7 @@ def build_strategic_plan_messages(
         "  ],",
         '  "economy_focus": "1 short rule on treasury, upkeep, stack size (16-20u), or army cap",',
         '  "avoid": "1 short specific mistake, bad coalition war, or solo piecemeal attack to avoid",',
-        '  "lessons": ["Optional 0-2 permanent strategic rules from recent battles/failures"]',
+        '  "lessons": ["Optional 0-2 new permanent rules from recent battles/failures, only if memory `lessons` has no similar one"]',
         "}",
     ]
     user_sections = [

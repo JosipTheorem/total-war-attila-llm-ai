@@ -1020,7 +1020,7 @@ def apply_memory_update(
     declined = {
         k: dict(v)
         for k, v in (memory.get("declined_deals") or {}).items()
-        if isinstance(v, dict) and (turn <= 0 or (turn - int(v.get("last_turn") or 0)) <= 10)
+        if isinstance(v, dict) and (turn <= 0 or (turn - int(v.get("last_turn") or 0)) <= config.DECLINED_DEAL_TURNS)
     }
     pending_human = [dict(d) for d in (memory.get("pending_human_deals") or []) if isinstance(d, dict)]
     for do in deal_outcomes or []:
@@ -1039,6 +1039,7 @@ def apply_memory_update(
                 "last_turn": turn,
                 "max_gold": max(int(prev_rec.get("max_gold") or 0), int(do.get("offer_gold") or 0)),
                 "fails": int(prev_rec.get("fails") or 0) + 1,
+                **({"unavailable": True} if do.get("unavailable") else {}),
             }
             if do.get("auto_fallback"):
                 # Make it explicit to the model that Python already tried this paid offer for it.

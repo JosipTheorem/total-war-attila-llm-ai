@@ -1272,7 +1272,7 @@ class TestRunTurn(unittest.TestCase):
         fact, = combat.observe_attacks([first], {1}, {"turn": 70}, {"turn": 70}, before, after)
         self.assertEqual(fact["battle_result"], "target_retreated")
         self.assertEqual([(a["name"], a["distance"], a["can_move"], a["in_support_range"]) for a in fact["own_armies_nearby"]],
-                         [("Support", 4.0, True, True), ("First", 7.0, False, False), ("Second", 9.0, True, False)])
+                         [("Support", 4.0, True, True), ("First", 7.0, False, True), ("Second", 9.0, True, False)])
         self.assertEqual(fact["assault_odds"]["best_cqi"], 3)
 
         # The same supporter backs a second attacker, or attacks itself.
@@ -6619,7 +6619,7 @@ class TestCompassInitiativeAndPrewarm(unittest.TestCase):
 
         prompt = pl.build_turn_prompt("Be bold.", mem.default_memory("mk_fact_scotland"), brief)
         self.assertIn("Home-territory intruders", prompt)
-        self.assertIn("within ~5-6 tiles of the target", prompt)
+        self.assertIn("within ~7 tiles of an army, or `staged` at a city", prompt)
         self.assertIn('|home_raid', prompt)
 
     def test_agy_session_prestart_spawns_once_and_watch_turns_closes_unused(self) -> None:
@@ -7579,7 +7579,7 @@ class TestCompassInitiativeAndPrewarm(unittest.TestCase):
             with self.subTest(archetype=archetype):
                 personality = path.read_text(encoding="utf-8")
                 prompt = pl.build_turn_prompt(personality, mem.default_memory("mk_fact_scotland"), briefing)
-                self.assertIn("first stage supporting armies within ~5-6 tiles of the target", prompt)
+                self.assertIn("Other armies of both sides join if they stand near the target", prompt)
 
     def test_siege_viable_rally_odds_and_peacetime_anti_hoarding_expansion_cues(self) -> None:
         # 1. Walled city with 2 own stacks within 35 tiles (>12 tiles apart) surfaces SIEGE_VIABLE + rally_ratio + rally_cqis
@@ -8106,7 +8106,7 @@ class TestCompassInitiativeAndPrewarm(unittest.TestCase):
         self.assertEqual(without_lore, "Base personality.")
 
     def test_homeless_crisis_siege_attrition_vassals_6tile_reinforce_and_no_human_leak(self) -> None:
-        self.assertEqual(cfg.REINFORCEMENT_CANDIDATE_RADIUS, 6.0)
+        self.assertEqual(cfg.REINFORCEMENT_CANDIDATE_RADIUS, 7.5)
         st = json.loads(json.dumps(_sample_state()))
         # Mark Scotland besieged with a damaged garrison -> siege_attrition_risk + garrison_avg_strength_pct exposed
         eildon = next(r for r in st["regions"] if r["key"] == "att_reg_eildon")
@@ -8139,7 +8139,7 @@ class TestCompassInitiativeAndPrewarm(unittest.TestCase):
         self.assertNotIn("is_human_player", turn_p)
         self.assertNotIn('"human":true', turn_p)
         self.assertIn('|vassals=mk_fact_wales', turn_p)
-        self.assertIn("within ~5-6 tiles of the target", turn_p)
+        self.assertIn("within ~7 tiles of an army, or `staged` at a city", turn_p)
         self.assertIn("`enter_settlement` only for a land army", turn_p)
 
         # Homeless non-horde faction gets homeless_survival_crisis=True in briefing, diplomacy, and chat

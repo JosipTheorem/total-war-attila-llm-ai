@@ -84,7 +84,7 @@ from .plan_ahead import (
     project_turn_start,
 )
 from .directed_movement import (
-    GOAL_ORDERS, current_goals, next_goal_leg, outer_staging_retry, resolve_orders, support_staged, validated_goals,
+    GOAL_ORDERS, current_goals, next_goal_leg, note_closest_staging, resolve_orders, support_staged, validated_goals,
 )
 
 from ..proc_utils import take_call_info
@@ -2312,8 +2312,6 @@ def _raise_army_needs_followup(acks: list[dict[str, Any]], valid_orders: list[di
     return False
 
 
-# Live probes (1 Dec 2026): ~37 open-ground tiles per turn at action_points_per_turn 3168.
-TILE_AP_COST = 86.0
 MIN_ESTIMATED_MOVE_PCT = 20
 
 
@@ -2350,7 +2348,7 @@ def _apply_movement_estimates(
                 or army.get("stance") not in ("DEFAULT", "MARCH") or army.get("is_navy") or army.get("is_at_sea")
                 or army.get("is_besieging")):
             continue
-        left = round(100 * (1 - walked[cqi] / (per_turn[cqi] / TILE_AP_COST)))
+        left = round(100 * (1 - walked[cqi] / (per_turn[cqi] / config.TILE_AP_COST)))
         if left >= MIN_ESTIMATED_MOVE_PCT:
             army.update(movement_remaining_pct=left, can_move=True, movement_estimated=True)
 
@@ -2764,6 +2762,9 @@ def _read_and_recover_moves(
     methods = {}
     reserved_retries: set[tuple[int, int]] = set()
     for cqi, order in moves.items():
+        if order.get("approach_region_key"):
+            note_closest_staging(order, outcomes[cqi], briefing)
+            continue  # the march already tried every closer tile
         if order.get("terrain_fallback"):
             retries_used.add(cqi)
         if cqi in retries_used or cqi in recruiting:
@@ -2774,7 +2775,7 @@ def _read_and_recover_moves(
         avoid = {(x, y) for attempted_cqi, x, y in attempted_moves if attempted_cqi == cqi} | reserved_retries | {
             tuple(o["to_xy"]) for other, o in outcomes.items() if other != cqi and o.get("to_xy")
         }
-        candidate = outer_staging_retry(order, outcomes[cqi], goal, briefing, terrain_map, avoid=avoid) or recovery_order(
+        candidate = recovery_order(
             order, armies.get(cqi, {}), outcomes[cqi], briefing, terrain_map,
             avoid=avoid,
         )
@@ -4006,9 +4007,6 @@ def run_faction_turn(
                     req_xy = o.get("requested_xy")
                     if isinstance(req_xy, list) and len(req_xy) == 2:
                         attempted_moves.add((o["cqi"], int(req_xy[0]), int(req_xy[1])))
-                    snapped_from = o.get("ring_snapped_from")
-                    if isinstance(snapped_from, list) and len(snapped_from) == 2:
-                        attempted_moves.add((o["cqi"], int(snapped_from[0]), int(snapped_from[1])))
                 elif ot == "construct_building":
                     done_city_slots.add((o["region_key"], o["slot_index"], "construct_building"))
                 elif ot == "repair_building":
@@ -4067,7 +4065,10 @@ def run_faction_turn(
                         audit("writer_receipts", step=step, purpose="movement_recovery", receipts=extra_acks)
             movement_history.extend(movement_outcomes)
             for outcome in movement_outcomes:
-                if outcome.get("status") in ("entered_settlement", "arrived"):
+                if outcome.get("status") in ("entered_settlement", "arrived", "staged") or (
+                    outcome.get("status") == "blocked" and outcome.get("movement_before_pct") == 100
+                    and (proposed_goals.get(outcome["cqi"]) or {}).get("type") == "stage_near_settlement"
+                ):  # refused with full movement: do not send the same approach again next turn
                     movement_goals.pop(str(outcome["cqi"]), None)
             _record_walked(movement_outcomes, current_briefing, walked_tiles, ap_per_turn, movement_exhausted)
             if blocker:
@@ -4444,6 +4445,7 @@ def run_faction_turn(
                                 o["cqi"]: tuple(o.get("requested_xy") or [o["x"], o["y"]])
                                 for o in step_valid
                                 if o.get("type") == "move_army" and isinstance(o.get("cqi"), int)
+                                and not o.get("approach_region_key")
                             }
                             for a in delta.get("changed_armies") or []:
                                 if not isinstance(a, dict) or not a.get("move_blocked"):

@@ -352,6 +352,7 @@ local M = {
     last_result = nil,
     locked_offer_factions = {},
     turn_start_armies = {},
+    turn_start_projects = {},
 }
 
 local function log_msg(msg)
@@ -1766,6 +1767,7 @@ local function run_single_action(cm, model, world, action)
             detail = ok_mf and (action.faction_key .. " ret=" .. tostring(ret)) or ("cm:" .. action.type .. " error: " .. tostring(ret))
             res.return_value = ret
             if ok_call and action.type == "disable_movement_for_faction" and type(world.faction_by_key) == "function" then
+                pcall(M.snapshot_turn_start_projects, model, world, action.faction_key)
                 local ok_f, fac_obj = pcall(world.faction_by_key, world, action.faction_key)
                 if ok_f and safe_interface_exists(fac_obj) and type(fac_obj.military_force_list) == "function" then
                     local ok_ml, mlist = pcall(fac_obj.military_force_list, fac_obj)
@@ -4402,6 +4404,70 @@ local function collect_faction_prep_data(cm, model, world, target_fk, prep)
     return p
 end
 
+-- Call fn(region_name, slot_index, slot, probe_info) for every slot of the faction that is being worked on.
+local function each_slot_project(model, world, fkey, fn)
+    local nat = ensure_native()
+    if not nat or type(nat.probe_slot) ~= "function" then return end
+    local rlist = world:faction_by_key(fkey):region_list()
+    for i = 0, rlist:num_items() - 1 do
+        local region = rlist:item_at(i)
+        local slots = region:slot_list()
+        for j = 0, slots:num_items() - 1 do
+            local slot = slots:item_at(j)
+            local ok_p, ok, info = pcall(nat.probe_slot, model, slot)
+            if ok_p and ok == true and type(info) == "table" and info.project_kind then
+                fn(region:name(), j, slot, info)
+            end
+        end
+    end
+end
+
+local function project_id(info)
+    return tostring(info.project_ptr) .. "|" .. info.project_kind .. "|" .. tostring(info.project_key)
+end
+
+function M.snapshot_turn_start_projects(model, world, fkey)
+    local ids = {}
+    each_slot_project(model, world, fkey, function(rname, idx, _, info)
+        ids[rname .. ":" .. idx] = project_id(info)
+    end)
+    M.turn_start_projects[fkey] = { turn = model:turn_number(), ids = ids }
+end
+
+local function building_level(key)  -- Dawnless Days keys can end in a word: rom_gon_military_cavalry_3_major
+    return tonumber(string.match(key, "_(%d+)$") or string.match(key, "_(%d+)_%a+$"))
+end
+
+-- Attila's own AI plays before the LLM and likes to dismantle buildings or swap them for others of the same or a
+-- lower level, also ones the LLM just paid for. Cancel (with refund) such work it ordered this turn. Its upgrades,
+-- new buildings and repairs stay, and so does work that was already running when the turn started.
+local function cancel_cai_downgrades(model, world, fkey)
+    local start = M.turn_start_projects[fkey]
+    M.turn_start_projects[fkey] = nil
+    local nat = ensure_native()
+    if not start or start.turn ~= model:turn_number() or not nat or type(nat.cancel_construction) ~= "function" then
+        return nil
+    end
+    local cancelled = {}
+    each_slot_project(model, world, fkey, function(rname, idx, slot, info)
+        if start.ids[rname .. ":" .. idx] == project_id(info) or not slot:has_building() then return end
+        local current = slot:building():name()
+        local target = tostring(info.project_key)
+        local level, target_level = building_level(current), building_level(target)
+        local is_loss = info.project_kind == "dismantle"
+            or (info.project_kind == "construct" and level and target_level and target_level <= level
+                and not string.match(current, "generic"))  -- 4-arg string.find corrupts Attila's Lua stack
+        if is_loss then
+            local ok_c, ok, msg = pcall(nat.cancel_construction, model, slot)
+            cancelled[#cancelled + 1] = {
+                region_key = rname, slot_index = idx, building_key = current, ordered = info.project_kind .. " " .. target,
+                ok = ok_c and ok == true, message = tostring(ok_c and msg or ok),
+            }
+        end
+    end)
+    return #cancelled > 0 and cancelled or nil
+end
+
 local function restore_stolen_cai_muster(cm, model, world, fkey)
     local start_map = M.turn_start_armies and M.turn_start_armies[fkey]
     local audit = { start_snapshot_present = type(start_map) == "table", eligible_armies = 0,
@@ -4493,6 +4559,15 @@ local function build_prepared_briefing(cm, model, world, fkey, prep, cmd_id)
         if ok_rm then out.muster_guard_audit = audit end
         if ok_rm and type(restored) == "table" and #restored > 0 then
             out.restored_cai_muster = restored
+        end
+    end
+
+    if prep.prevent_cai_downgrades == true then
+        local ok_cd, cancelled = pcall(cancel_cai_downgrades, model, world, fkey)
+        if ok_cd then
+            out.cancelled_cai_downgrades = cancelled
+        else
+            log_msg("cancel_cai_downgrades failed: " .. tostring(cancelled))
         end
     end
 

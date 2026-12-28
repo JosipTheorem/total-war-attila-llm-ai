@@ -255,6 +255,9 @@ def _compute_own_army_support(own_armies: list[dict[str, Any]]) -> dict[int, str
     return out
 
 
+_RUIN_TAG = "RUIN (resettling halves the army)"
+
+
 def _faction_tag(
     owner_key: str,
     *,
@@ -433,7 +436,10 @@ def build_campaign_topology(
         if rk in spotted_reg_by_key:
             fk, nr = spotted_reg_by_key[rk]
             rname = str(nr.get("name") or (fallback_adj or {}).get("name") or rk)
-            attrs = [_faction_tag(fk, own_key=own_key, war_set=war_set, our=our, fac_by_key=fac_by_key)]
+            attrs = [
+                _RUIN_TAG if nr.get("is_ruin")
+                else _faction_tag(fk, own_key=own_key, war_set=war_set, our=our, fac_by_key=fac_by_key)
+            ]
             w = _detect_walled(nr)
             if w is True:
                 attrs.append("walled")
@@ -952,7 +958,7 @@ def build_campaign_topology(
         for nr in n_regs_sorted[:3]:
             nrk = str(nr["key"])
             nr_name = str(nr.get("name") or nrk)
-            t_bits: list[str] = []
+            t_bits: list[str] = [_RUIN_TAG] if nr.get("is_ruin") else []
             w_nr = _detect_walled(nr)
             if w_nr is True:
                 t_bits.append("walled")

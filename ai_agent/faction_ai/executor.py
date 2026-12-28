@@ -18,9 +18,8 @@ import write as sw_write  # noqa: E402
 from . import config, settle
 from .prompt_format import MAX_RECRUIT_COUNT, expand_recruit_counts
 from .terrain_map import (
-    TerrainMap, check_cross_sea_embark,
+    TerrainMap, check_cross_sea_embark, city_approach_tiles, collect_astar_obstacles,
     nearby_land_move, nearest_boarding_tile, route_move_waypoints,
-    snap_outside_hostile_ring,
 )
 from .telemetry import TurnTiming
 
@@ -1351,6 +1350,8 @@ def validate_orders(
                     f"(movement_remaining_pct={army.get('movement_remaining_pct')}); "
                     f"issue set_stance DEFAULT on cqi {cqi} first to restore movement points before move_army/attack"
                 )
+                if cur_stance == "MUSTER":
+                    rej_msg += ". Its recruits are still in training: until they arrive it can march, but attack only an adjacent enemy"
             else:
                 rej_msg = f"army {cqi} cannot move (stance={army.get('stance')}, movement_remaining_pct={army.get('movement_remaining_pct')})"
             rejected.append(
@@ -1422,7 +1423,10 @@ def validate_orders(
                 continue
             if target_city is None and land_army:
                 target_city = city_at.get((ix, iy))
-            ring_snapped_from: list[int] | None = None
+            # Only our own goal translation may supply these; the model's fields are ignored.
+            is_goal = bool(directed_goal_cqis and cqi in directed_goal_cqis)
+            approach = list(order.get("approach") or []) if is_goal else []
+            approach_region = order.get("approach_region_key") if is_goal else None
             if (
                 target_city is None and land_army and terrain_map is not None
                 and not (army.get("is_besieging") or army.get("is_blockading"))
@@ -1430,26 +1434,29 @@ def validate_orders(
                 and _is_number(army.get("x")) and _is_number(army.get("y"))
                 and not terrain_map.is_open_sea(ix, iy) and not terrain_map.is_water(ix, iy)
             ):
-                hostile_cities = [
-                    (str(r["key"]), (int(round(r["x"])), int(round(r["y"]))))
+                # The game refuses a field move this close to an enemy city: march up to it as far as it allows.
+                here = (int(round(army["x"])), int(round(army["y"])))
+                hostile_city = next((
+                    (str(r["key"]), city)
                     for fkey in effective_war
                     for r in (notable_by_key.get(fkey) or {}).get("nearby_regions") or []
                     if r.get("key") and _is_number(r.get("x")) and _is_number(r.get("y"))
-                ]
-                snap = snap_outside_hostile_ring(
-                    terrain_map, briefing, str(own_key or ""),
-                    (int(round(army["x"])), int(round(army["y"]))), (ix, iy),
-                    hostile_cities, config.active_hostile_staging_ring(briefing.get("campaign_name")),
-                ) if hostile_cities else None
-                if snap is not None and snap[0] == (int(round(army["x"])), int(round(army["y"]))):
-                    rejected.append({"order": order, "reason": (
-                        f"army {cqi} is already staged outside {snap[1]}; the game refuses field moves closer to a "
-                        "hostile city. Attack it with attack_settlement (naming staged supporters) or hold.")})
-                    continue
-                if snap is not None:
-                    # The game refuses field moves this close to an enemy city; stage on the ring instead.
-                    ring_snapped_from = [ix, iy]
-                    ix, iy = snap[0]
+                    and 0 < math.dist((ix, iy), city := (int(round(r["x"])), int(round(r["y"]))))
+                    < (config.closest_staging(briefing.get("campaign_name"), r["key"]) or 5.0)
+                    < math.dist(here, city) + 0.1
+                ), None)
+                if hostile_city is not None:
+                    approach_region, city = hostile_city
+                    learned = config.closest_staging(briefing.get("campaign_name"), approach_region)
+                    blocked, _ = collect_astar_obstacles(briefing, str(own_key or ""))
+                    tiles = [] if learned is not None and math.dist(here, city) <= learned + 0.1 else city_approach_tiles(
+                        terrain_map, here, city, blocked - {here})
+                    if not tiles:
+                        rejected.append({"order": order, "reason": (
+                            f"army {cqi} is already staged outside {approach_region}; the game refuses field moves closer to a "
+                            "hostile city. Attack it with attack_settlement (naming staged supporters) or hold.")})
+                        continue
+                    (ix, iy), approach = tiles[0], tiles[1:]
             if target_city:
                 if army.get("in_settlement") and army.get("region_key") == target_city:
                     rejected.append({"order": order, "reason": f"army {cqi} is already inside {target_city}"})
@@ -1514,9 +1521,11 @@ def validate_orders(
             if routed_waypoints and routed_waypoints != [(ix, iy)]:
                 valid_move["requested_xy"] = [ix, iy]
                 valid_move["waypoints"] = [[wx, wy] for wx, wy in routed_waypoints]
-            if ring_snapped_from is not None:
-                # requested_xy stays the ring tile so readback and onward legs never aim inside the ring.
-                valid_move["ring_snapped_from"] = ring_snapped_from
+            if approach_region:
+                # Far to near in one queued march: the game skips refused tiles and keeps the closest accepted one.
+                valid_move["requested_xy"] = [ix, iy]
+                valid_move["waypoints"] = [*valid_move.get("waypoints", [[vx, vy]]), *(list(tile) for tile in approach)]
+                valid_move["approach_region_key"] = approach_region
             valid.append(valid_move)
             continue
 
@@ -1561,7 +1570,7 @@ def validate_orders(
             rc_check = target_region_coords.get(reg_key)
             support_error = _attack_support_error(
                 order, own_armies, army, rc_check,
-                config.active_settlement_support_radius(briefing.get("campaign_name")),
+                config.settlement_support_radius(briefing.get("campaign_name"), reg_key),
             )
             if support_error:
                 rejected.append({"order": order, "reason": support_error})
@@ -1665,6 +1674,12 @@ def validate_orders(
                 continue
             tinfo = target_army_info.get(target_cqi) or {}
             txy = (tinfo["x"], tinfo["y"]) if _is_number(tinfo.get("x")) and _is_number(tinfo.get("y")) else None
+            if (army.get("recruits_in_training") and txy and _is_number(army.get("x")) and _is_number(army.get("y"))
+                    and math.dist((army["x"], army["y"]), txy) > 2):
+                rejected.append({"order": order, "reason": (
+                    f"army {cqi} stays in MUSTER until its recruits arrive, so it cannot march to an attack now. "
+                    "It can still march, or another army can attack")})
+                continue
             support_error = _attack_support_error(order, own_armies, army, txy)
             if support_error:
                 rejected.append({"order": order, "reason": support_error})

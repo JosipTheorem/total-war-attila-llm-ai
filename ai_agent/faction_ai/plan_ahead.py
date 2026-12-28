@@ -35,6 +35,7 @@ def project_turn_start(briefing: dict[str, Any], *, native_spend_share: float = 
         army["movement_remaining_pct"] = 100
         army["can_move"] = True
         army.pop("can_restore_move_via_default", None)
+        army.pop("recruits_in_training", None)
     treasury = own.get("treasury")
     if isinstance(treasury, (int, float)) and treasury > 0 and 0.0 < native_spend_share < 1.0:
         own["treasury"] = int(treasury * (1.0 - native_spend_share))

@@ -45,11 +45,11 @@ def build_option(text: Any, slots: dict[str, str]) -> Any:
     first, *more = text.split("|")
     slot, kind, key, price = first.split(":")
     cost, *rest = price.split("/")
-    out: dict[str, Any] = {"kind": {"u": "upgrade", "n": "new_building"}[kind], "slot_index": _value(slot), "building_key": key,
+    out: dict[str, Any] = {"kind": {"u": "upgrade", "s": "swap", "n": "new_building"}[kind], "slot_index": _value(slot), "building_key": key,
                            "cost": _number(cost[:-1])}
     for part in rest:
         out.update({"upkeep_cost": _number(part[3:])} if part.startswith("upk") else {"create_time": _number(part[:-1])})
-    if kind == "u" and slot in slots:
+    if kind in ("u", "s") and slot in slots:
         out["from_building"] = slots[slot]
     for part in more:
         name, _, value = part.partition("=")

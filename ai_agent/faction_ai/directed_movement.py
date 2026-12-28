@@ -7,7 +7,9 @@ import math
 from . import config
 from .config import REINFORCEMENT_CANDIDATE_RADIUS, THREAT_1TURN_RADIUS
 from .executor import validate_orders
-from .terrain_map import TerrainMap, collect_astar_obstacles, exposed_move_tile, route_move_waypoints
+from .terrain_map import (
+    TerrainMap, city_approach_tiles, collect_astar_obstacles, exposed_move_tile, route_move_waypoints,
+)
 
 
 GOAL_ORDERS = {"enter_settlement", "rally_with", "stage_near_settlement"}
@@ -35,10 +37,11 @@ def _region_targets(briefing: dict) -> dict[str, dict]:
     return targets
 
 
-def _reach(kind: str, target_owner: str | None, own_key: str, campaign_name: str | None = None) -> float:
-    """Distance at which a goal counts as staged: hostile cities refuse closer field moves."""
-    if kind == "stage_near_settlement" and target_owner != own_key:
-        return config.active_settlement_support_radius(campaign_name)
+def _reach(goal: dict, briefing: dict) -> float:
+    """Distance at which a goal counts as staged; at an enemy city only the closest tile the game accepts does."""
+    if goal["type"] == "stage_near_settlement" and goal.get("target_owner") in (briefing["our_faction"].get("at_war_with") or []):
+        learned = config.closest_staging(briefing.get("campaign_name"), goal["target_region_key"])
+        return 3.0 if learned is None else learned + 0.1
     return REINFORCEMENT_CANDIDATE_RADIUS
 
 
@@ -84,7 +87,7 @@ def current_goals(goals: dict, briefing: dict) -> dict:
         else:
             continue
         if (kind != "enter_settlement" and here and there
-                and math.dist(here, there) <= _reach(kind, goal.get("target_owner"), own["key"], briefing.get("campaign_name"))):
+                and math.dist(here, there) <= _reach(goal, briefing)):
             continue
         active[key] = goal
     return active
@@ -161,15 +164,22 @@ def resolve_orders(
         if not terrain or center is None or start is None:
             rejected.append({"order": order, "reason": "rally requires known army positions and a terrain map"})
             continue
-        reach = _reach(kind, goal.get("target_owner"), own_key, briefing.get("campaign_name"))
-        if 0 < math.dist(start, center) <= reach and start not in zoc:
+        if 0 < math.dist(start, center) <= _reach(goal, briefing) and start not in zoc:
             rejected.append({"order": order, "reason": "army is already in the rally area"})
             continue
         if kind == "stage_near_settlement" and goal.get("target_owner") != own_key:
-            # Inward-first adaptive ring: starts at (5.1, 5.8) and promotes to (7.28, 7.62) if the map's ZoC refuses.
-            low, high = config.active_hostile_staging_ring(briefing.get("campaign_name"))
-        else:
-            low, high = 2.0, 5.0
+            tiles = city_approach_tiles(terrain, start, center, (blocked | reserved) - {start})
+            if not tiles:
+                rejected.append({"order": order, "reason": (
+                    "no walkable tile lies closer to this city on the army's side; use attack_settlement or move_army")})
+                continue
+            reserved.update(tiles)
+            goal["staging_xy"] = list(tiles[0])
+            proposed[cqi] = goal
+            translated.append({"type": "move_army", "cqi": cqi, "x": tiles[0][0], "y": tiles[0][1], "approach": tiles[1:],
+                               "approach_region_key": goal["target_region_key"], "reason": order.get("reason", "")})
+            continue
+        low, high = 2.0, 5.0
         span = math.ceil(high)
         candidates = sorted(
             ((center[0] + dx, center[1] + dy) for dx in range(-span, span + 1) for dy in range(-span, span + 1)
@@ -239,7 +249,7 @@ def support_staged(outcomes: list[dict], goals: dict, briefing: dict, engaged: s
         cqi = outcome["cqi"]
         goal = goals.get(cqi)
         if (not goal or not outcome.get("writer_acknowledged") or not outcome.get("to_xy") or cqi not in armies
-                or outcome.get("status") not in ("arrived", "arrived_nearby", "moved", "waypoint_reached")):
+                or outcome.get("status") not in ("arrived", "arrived_nearby", "moved", "waypoint_reached", "staged")):
             continue
         kind = goal["type"]
         if kind == "stage_near_settlement" and goal["target_owner"] != own["key"]:
@@ -247,7 +257,7 @@ def support_staged(outcomes: list[dict], goals: dict, briefing: dict, engaged: s
             center = _xy(target)
             leads = armies.values()
             # The attacker reaches the city through its own attack order, so it need not stand in the ring.
-            support_radius = config.active_settlement_support_radius(briefing.get("campaign_name"))
+            support_radius = config.settlement_support_radius(briefing.get("campaign_name"), goal["target_region_key"])
             lead_radius = THREAT_1TURN_RADIUS
         elif kind == "rally_with" and goal["target_cqi"] in armies:
             lead = armies[goal["target_cqi"]]
@@ -303,48 +313,20 @@ def next_goal_leg(
     return retry, "next_waypoint"
 
 
-def outer_staging_retry(
-    order: dict, observed: dict, goal: dict | None, briefing: dict, terrain: TerrainMap | None,
-    *, avoid: set[tuple[int, int]],
-) -> tuple[dict, str] | None:
-    """The closest reachable ring differs per city (7.3 tiles at Philippopolis, 9 at Eblana): step outward once."""
-    own_key = (briefing.get("our_faction") or {}).get("key")
-    if (not goal or goal.get("type") != "stage_near_settlement" or goal.get("target_owner") == own_key
-            or terrain is None or observed.get("status") not in ("blocked", "writer_rejected")
-            or observed.get("movement_left_pct") in (None, 0)):
-        return None
-    city = _xy(_region_targets(briefing).get(goal.get("target_region_key")) or {})
-    here = observed.get("to_xy")
-    if city is None or here is None:
-        return None
-    here = tuple(here)
-    aimed = math.dist(city, tuple(order.get("requested_xy") or (order["x"], order["y"])))
-    blocked, zoc = collect_astar_obstacles(briefing, own_key)
-    outer_low, outer_high = config.HOSTILE_SETTLEMENT_STAGING_RING_OUTER
-    if aimed < outer_low - 0.5:
-        config.promote_hostile_staging_ring(briefing.get("campaign_name"))
-        band_low, band_high = outer_low, outer_high
-    else:
-        band_low, band_high = aimed + 1.2, aimed + 3.0
-    span = math.ceil(band_high)
-    options = [
-        (city[0] + dx, city[1] + dy) for dx in range(-span, span + 1) for dy in range(-span, span + 1)
-        if band_low <= math.hypot(dx, dy) <= band_high
-    ]
-    options = [t for t in options if t not in avoid | blocked | zoc and t != here and terrain.is_land_passable(*t)
-               and not terrain.is_water(*t)]
-    if not options and band_high < aimed + 3.0:
-        span2 = math.ceil(aimed + 3.0)
-        options = [
-            (city[0] + dx, city[1] + dy) for dx in range(-span2, span2 + 1) for dy in range(-span2, span2 + 1)
-            if aimed + 1.2 <= math.hypot(dx, dy) <= aimed + 3.0
-        ]
-        options = [t for t in options if t not in avoid | blocked | zoc and t != here and terrain.is_land_passable(*t)
-                   and not terrain.is_water(*t)]
-    if not options:
-        return None
-    tile = min(options, key=lambda t: (math.dist(here, t), math.dist(city, t)))
-    retry = {**order, "x": tile[0], "y": tile[1], "requested_xy": list(tile)}
-    retry.pop("waypoints", None)
-    retry.pop("join_settlement", None)
-    return retry, "outer_staging_ring"
+def note_closest_staging(order: dict, observed: dict, briefing: dict) -> None:
+    """Mark an army `staged` when the game let it go no closer to an enemy city, and remember that distance.
+
+    A full turn's march may simply have run out, so only a march shorter than this army's range proves a refusal.
+    """
+    key = order["approach_region_key"]
+    region = _region_targets(briefing).get(key) or {}
+    city, start, end = _xy(region), observed.get("from_xy"), observed.get("to_xy")
+    per_turn = observed.get("movement_per_turn")
+    march_range = per_turn / config.TILE_AP_COST if per_turn else THREAT_1TURN_RADIUS
+    if (city is None or start is None or end is None or not observed.get("writer_acknowledged")
+            or region["owner"] not in (briefing["our_faction"].get("at_war_with") or [])
+            or observed.get("movement_before_pct") != 100 or observed.get("stance_after") not in ("DEFAULT", "MARCH")
+            or math.dist(start, end) > 0.85 * march_range or math.dist(city, end) > config.MAX_CITY_STAGING_TILES):
+        return
+    config.learn_closest_staging(briefing.get("campaign_name"), key, math.dist(city, end))
+    observed["status"] = "staged"

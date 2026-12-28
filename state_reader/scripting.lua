@@ -775,6 +775,8 @@ local function collect_live_api(cm, model, world, cai, sample_faction, sample_re
     return api
 end
 
+local known_attitudes = {}  -- "faction>other" -> last non-zero attitude
+
 local function dump_state(req_id, opts)
     local t0 = os and type(os.clock) == "function" and os.clock() or 0
     opts = opts or {}
@@ -836,7 +838,10 @@ local function dump_state(req_id, opts)
                     if try_m(f, "is_trading_with", other) then trade_list[#trade_list + 1] = okey end
                     if has_faction_attitude then
                         local att = try(twase.faction_attitude, f, other)
-                        if att ~= nil then attitudes[okey] = att end
+                        -- During AI turns the game answers 0 for many pairs; then keep the last real value.
+                        local pair = key .. ">" .. okey
+                        if att ~= nil and att ~= 0 then known_attitudes[pair] = att end
+                        if att ~= nil then attitudes[okey] = known_attitudes[pair] or att end
                     end
                     if full and not_null(cai) then
                         local st = try_m(cai, "strategic_stance_between_factions", key, okey)

@@ -9,7 +9,7 @@ from typing import Any
 from . import config
 
 
-MOVEMENT_FLAGS = ("can_restore_move_via_default", "cannot_attack_in_march", "movement_estimated")
+MOVEMENT_FLAGS = ("can_restore_move_via_default", "recruits_in_training", "cannot_attack_in_march", "movement_estimated")
 ATTACK_ORDERS = ("attack_army", "attack_settlement")
 SAME_TURN_FIELDS = ("target_position", "own_armies_nearby", "assault_odds")  # stale next turn, so memory drops them
 

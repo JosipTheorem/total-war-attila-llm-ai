@@ -142,14 +142,15 @@ class MemoryAndFollowupTests(unittest.TestCase):
     def test_memory_keeps_field_names_and_values(self) -> None:
         memory = {
             "combat_history": [{"turn": 9, "army": "Alexander", "captured": False, "distance_to_target_before_after": [9.8, 0.0], "stalled_attempts": 2}],
-            "declined_deals": {"england:peace": {"last_turn": 8, "max_gold": 0, "fails": 2}, "odd": {"note": "a|b"}},
+            "declined_deals": {"england:peace": {"last_turn": 8, "max_gold": 0, "fails": 2}, "france:trade_agreement,payments": {"last_turn": 8, "max_gold": 500, "fails": 1},
+                               "wales:trade_agreement": {"last_turn": 8, "max_gold": 0, "fails": 1, "unavailable": True}},
             "last_order_results": [{"order_counts": {"move_army": 2}, "dispatched": ["move_to: dispatched"] * 2, "failures": [{"reason": "x"}]}],
             "recent_history": ["Turn 8: Unverified planner note — T8: marched"],
         }
         before = copy.deepcopy(memory)
         self.assertEqual(prompt_format.compact_memory(memory), {
             "combat_history": ["turn=9|army=Alexander|captured=false|distance_to_target_before_after=[9.8,0.0]|stalled_attempts=2"],
-            "declined_deals": {"england:peace": "last_turn=8|max_gold=0|fails=2", "odd": {"note": "a|b"}},
+            "declined_deals": {"peace": "england", "trade_agreement": "france 500g, wales (not possible)"},
             "last_order_results": [{"order_counts": {"move_army": 2}, "dispatched": ["2x move_to: dispatched"], "failures": [{"reason": "x"}]}],
             "recent_history": ["Turn 8: Unverified: T8: marched"],
         })

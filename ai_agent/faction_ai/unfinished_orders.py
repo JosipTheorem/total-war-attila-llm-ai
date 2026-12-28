@@ -32,12 +32,18 @@ def unfinished_orders(
         pending.pop(str(cqi), None)
         if str(cqi) not in alive:
             continue
-        if kind in MOVES and _march_continues(moved.get(cqi) or {}):
+        outcome = moved.get(cqi) or {}
+        if order.get("approach_region_key") and outcome.get("status") == "blocked" and outcome.get("movement_before_pct") == 100:
+            entry = {"turn": turn, "refused": True, "what": (
+                f"approach to {order['approach_region_key']}, refused by the game from here; attack_settlement may still "
+                "reach it, otherwise choose another target")}
+        elif kind in MOVES and _march_continues(outcome):
             goal = list(moved[cqi]["requested_xy"])
             entry = {
                 "turn": turn,
                 "xy": goal,
-                "what": f"march to {order.get('target_region_key') or tuple(goal)}",
+                "what": (f"approach to {order['approach_region_key']}" if order.get("approach_region_key")
+                         else f"march to {order.get('target_region_key') or tuple(goal)}"),
                 "enter_settlement": bool(order.get("target_region_key")),
             }
         elif kind in ATTACKS and _attack_continues(attacked.get(cqi) or {}):
@@ -119,6 +125,9 @@ def show_unfinished_orders(memory: dict[str, Any], briefing: dict[str, Any], *, 
         if (there or army.get("is_besieging")
                 or not xy and (army["cqi"], entry.get("target_region"), entry.get("target_cqi")) in fought):
             del pending[key]
+            continue
+        if entry.get("refused"):
+            army["unfinished_order"] = f"{entry['what']} (turn {entry['turn']})"
             continue
         army["unfinished_order"] = (
             f"{entry['what']} (turn {entry['turn']}) continues this turn unless you order a move, attack or hold"

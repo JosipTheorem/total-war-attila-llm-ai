@@ -91,6 +91,13 @@ constexpr uint32_t OFF_World_MoveOrderMgr = 0x1C30;
 constexpr uint32_t OFF_Char_FactionRef = 0x1C8;
 constexpr uint32_t OFF_Faction_Economics = 0x168;
 constexpr uint32_t OFF_Site_Vtbl_GetBuildable = 0x78;
+// CCQ_REGION_BUILDING_CANCEL_CONSTRUCTION (0x00AE36B0) calls site->vtable[0x10](refund); the UI passes 1.
+constexpr uint32_t OFF_Site_Vtbl_Cancel = 0x10;
+constexpr uint32_t RVA_VT_RegionSite = 0x01B9A800;  // hordes use 0x01B9D148
+constexpr uint32_t RVA_VT_ProjectConstruct = 0x01B9A890;       // on a slot that has a building
+constexpr uint32_t RVA_VT_ProjectConstructEmpty = 0x01B9A938;  // on an empty slot
+constexpr uint32_t RVA_VT_ProjectDismantle = 0x01B9A900;
+constexpr uint32_t OFF_Project_TargetLevel = 0x24;             // building_level record, construct projects only
 constexpr uint32_t SIZE_BuildableEntry = 0x28;
 constexpr uint32_t OFF_BuildableEntry_Cost = 0x08;
 
@@ -740,6 +747,8 @@ struct SlotProbeInfo {
     uintptr_t site_ptr;
     uintptr_t project_ptr;
     uintptr_t building_ptr;
+    const char* project_kind;
+    char project_key[128];
     char buildable_json[4096];
     char buildable_cost_json[8192];
 };
@@ -803,6 +812,22 @@ void DumpSlotBuildablesJson(uintptr_t base, void* site, char* out, size_t cap, c
     }
 }
 
+// What a slot's active project does: "construct" (with the ordered building key), "dismantle" or "other".
+const char* ReadProject(uintptr_t base, void* proj, char* key_out, size_t key_cap) {
+    key_out[0] = '\0';
+    const uintptr_t vt = *reinterpret_cast<uintptr_t*>(proj);
+    if (vt == base + RVA_VT_ProjectDismantle) return "dismantle";
+    if (vt != base + RVA_VT_ProjectConstruct && vt != base + RVA_VT_ProjectConstructEmpty) return "other";
+    void* rec = *reinterpret_cast<void**>(static_cast<uint8_t*>(proj) + OFF_Project_TargetLevel);
+    if (!IsAlignedPtr(rec)) return "construct";
+    const uint32_t klen = *reinterpret_cast<const uint32_t*>(rec);
+    const char* kptr = *reinterpret_cast<const char* const*>(static_cast<const uint8_t*>(rec) + 8);
+    if (!IsCanonicalPtr(kptr) || klen == 0 || klen >= key_cap) return "construct";
+    std::memcpy(key_out, kptr, klen);
+    key_out[klen] = '\0';
+    return "construct";
+}
+
 int SehProbeSlot(uintptr_t base, void* world, void* slot, const char* building_key,
                  bool want_buildables, SlotProbeInfo* out, char* err_out, size_t err_cap) {
     std::memset(out, 0, sizeof(*out));
@@ -823,6 +848,9 @@ int SehProbeSlot(uintptr_t base, void* world, void* slot, const char* building_k
         out->building_ptr = reinterpret_cast<uintptr_t>(bld);
         out->has_building = IsAlignedPtr(bld);
         out->is_constructing = IsAlignedPtr(proj);
+        if (out->is_constructing) {
+            out->project_kind = ReadProject(base, proj, out->project_key, sizeof(out->project_key));
+        }
         if (building_key && building_key[0]) {
             void* tbl = ResolveDbTable(base, world, RVA_DB_BuildingLevels);
             out->building_key_found = (tbl != nullptr && DbFindRecord(base, tbl, building_key) != nullptr);
@@ -961,6 +989,40 @@ int SehConstructBuilding(uintptr_t base, void* world, void* slot, const char* bu
         return 0;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         std::snprintf(msg_out, msg_cap, "SEH exception 0x%08lX during construct_building", GetExceptionCode());
+        return 0;
+    }
+}
+
+int SehCancelConstruction(uintptr_t base, void* slot, char* msg_out, size_t msg_cap) {
+    __try {
+        void* site = *reinterpret_cast<void**>(static_cast<uint8_t*>(slot) + OFF_Slot_Site);
+        if (!IsAlignedPtr(site)) {
+            std::snprintf(msg_out, msg_cap, "slot site pointer is null or invalid");
+            return 0;
+        }
+        const uintptr_t vt = *reinterpret_cast<uintptr_t*>(site);
+        if (vt != base + RVA_VT_RegionSite) {
+            std::snprintf(msg_out, msg_cap, "not a region building site (vtable rva=0x%08lX)",
+                          static_cast<unsigned long>(vt - base));
+            return 0;
+        }
+        void** proj_ptr = reinterpret_cast<void**>(static_cast<uint8_t*>(site) + OFF_Site_Project);
+        if (!IsAlignedPtr(*proj_ptr)) {
+            std::snprintf(msg_out, msg_cap, "slot has no active project");
+            return 0;
+        }
+        char key[128] = {};
+        const char* kind = ReadProject(base, *proj_ptr, key, sizeof(key));
+        using fn_Site_Cancel = void(__thiscall*)(void*, int);
+        reinterpret_cast<fn_Site_Cancel>((*reinterpret_cast<void***>(site))[OFF_Site_Vtbl_Cancel / 4])(site, 1);
+        if (*proj_ptr != nullptr) {
+            std::snprintf(msg_out, msg_cap, "engine kept the project (%s %s)", kind, key);
+            return 0;
+        }
+        std::snprintf(msg_out, msg_cap, "cancelled %s %s", kind, key);
+        return 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        std::snprintf(msg_out, msg_cap, "SEH exception 0x%08lX during cancel_construction", GetExceptionCode());
         return 0;
     }
 }
@@ -1457,7 +1519,7 @@ int __cdecl l_probe_slot(lua_State* L) {
     }
 
     g_state.lua.pushboolean(L, 1);
-    g_state.lua.createtable(L, 0, 11);
+    g_state.lua.createtable(L, 0, 13);
     SetTableBool(L, -1, "has_site", info.has_site);
     SetTableBool(L, -1, "has_building", info.has_building);
     SetTableBool(L, -1, "is_constructing", info.is_constructing);
@@ -1470,6 +1532,10 @@ int __cdecl l_probe_slot(lua_State* L) {
     if (info.probed_buildables) {
         SetTableStr(L, -1, "buildable_json", info.buildable_json);
         SetTableStr(L, -1, "buildable_cost_json", info.buildable_cost_json);
+    }
+    if (info.project_kind) {
+        SetTableStr(L, -1, "project_kind", info.project_kind);
+        SetTableStr(L, -1, "project_key", info.project_key);
     }
     SetTableStr(L, -1, "status", msg);
     return 2;
@@ -1541,6 +1607,21 @@ int __cdecl l_construct_building(lua_State* L) {
 
     char msg[256] = {};
     const int ok = SehConstructBuilding(g_state.base, world, slot, key, msg, sizeof(msg));
+    return PushBoolMsg(L, ok != 0, msg);
+}
+
+int __cdecl l_cancel_construction(lua_State* L) {
+    EnsureInit();
+    if (!g_state.ok) return PushBoolMsg(L, false, g_state.status);
+    if (g_state.lua.gettop(L) < 2) {
+        return PushBoolMsg(L, false, "expected (model, slot)");
+    }
+    char ud_err[192] = {};
+    void* slot = SehUnwrapUdDiag(L, 2, "slot", ud_err, sizeof(ud_err));
+    if (!slot) return PushBoolMsg(L, false, ud_err);
+
+    char msg[256] = {};
+    const int ok = SehCancelConstruction(g_state.base, slot, msg, sizeof(msg));
     return PushBoolMsg(L, ok != 0, msg);
 }
 
@@ -4685,6 +4766,7 @@ extern "C" int __cdecl luaopen_state_writer(lua_State* L) {
     RegisterFn(L, "attack_garrison", l_attack_garrison);
     RegisterFn(L, "construct_building", l_construct_building);
     RegisterFn(L, "repair_building", l_repair_building);
+    RegisterFn(L, "cancel_construction", l_cancel_construction);
     RegisterFn(L, "probe_character_recruit", l_probe_character_recruit);
     RegisterFn(L, "recruit_unit", l_recruit_unit);
     RegisterFn(L, "probe_negotiation", l_probe_negotiation);

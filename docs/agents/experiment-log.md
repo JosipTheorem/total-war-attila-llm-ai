@@ -1853,3 +1853,117 @@ Ideas came from two read-only subagents (tokens, speed) and were checked against
 - **Change:** when the watcher connects during the player's turn, it takes one snapshot at once and drafts all factions of that round (`draft_on_connect`). What the player does later in that turn is only seen by the army check. Simulated only, not yet live.
 - **Turn 2 of the same game: the first fix did not work.** Franks held 30.2 s, 24.4 s of it waiting for their draft (about 375 s of player time unused). The bridge files show why: Attila reported the player's turn at 14:03:57.30 and took the turn-start snapshot at 14:03:57.43, so the rival check still ran first. It now waits until the snapshot was used, 5 s at most (`TURN_START_SNAPSHOT_WAIT_S`). A simulated game with this order fails with the old code and the first fix and works now. Not yet live.
 - **Live check of both changes (`first_faction_fix`):** disposable vanilla T1 save, observer `att_fact_axum`, Franks, Saxons and Geats on `gpt-6.1-terra` low, 45 s in each player turn, `run_live_test.py` wrapped so that the app's real `_rivals_need_change` ran at every player turn. 4 of 4 End Turns, no errors. All 12 drafts started in the player's turn (first round: 4 s after the watcher armed its holds), no faction waited for its draft (0.0 s, before 20-24 s for the Franks). Franks held 5.5 / 0.8 / 0.9 / 3.0 s; End Turns 33.7 / 48.0 / 33.3 / 36.8 s. The rival check still ran once per turn. Protected files restored with matching checksums. Not tested: the rebuilt app itself, Claude Sonnet, other mods.
+
+## 28 December 2026: native CAI no longer undoes buildings of LLM factions
+
+- **Problem:** in both 50-turn playtests buildings of LLM factions lost levels or were swapped without an LLM order. Reproduced with no LLM at all (`--native`, vanilla T18 save): Attila's own AI queues a dismantle or a same/lower-level swap in its phase, before the `FactionAboutToEndTurn` hold; the loss shows at the next turn start.
+- **Tried, does not work:** `add_restricted_building_level_record_for_faction` (51 records). Dismantling went on.
+- **Change:** `state_writer.dll` has `cancel_construction(model, slot)` (the engine's own `CCQ_REGION_BUILDING_CANCEL_CONSTRUCTION` path, `site->vtable[0x10](1)`, refund included) and `probe_slot` returns `project_kind` / `project_key`. At the hold, `cancel_cai_downgrades` in `state_writer/scripting.lua` cancels dismantles and swaps to the same or a lower level that were queued this turn. Upgrades, new buildings, repairs, buildings with `generic` in the key and work already running at turn start are left alone. Prep flag `prevent_cai_downgrades`, off with `--construction native`.
+- **Live check, `gpt-6.1-terra` low, 3 turns each:** `guard_vanilla` (T18-20, Sassanids) 17 of 17 cancelled; `guard_mk1212` (T38-40, France, Hungary, Nicaea) 36 of 36 cancelled. No crash or turn error, LLM construction still started. Losses still seen came at the first turn change, from work queued before the run, plus one swap at Cyzicus (T40) that was probably also queued earlier (not confirmed).
+- **Own mistake on the way:** the first version used 4-argument `string.find`, which corrupts Attila's Lua stack (already noted in `state_reader/scripting.lua`). It crashed vanilla and froze MK 1212. Use `string.match`.
+- **Not tested:** long campaigns, hordes (their slots use another vtable and are refused), captured cities whose foreign buildings the native AI would convert.
+
+## 28 December 2026 — When does a second army join a city assault? (scripted live probes, no LLM, no code changed)
+
+Raw bridge orders in one held AI turn, from the 50-turn playtest checkpoints (disposable copy, protected files restored after each run). "Joined" = the supporter lost strength in the battle without attacking.
+
+| City (campaign, turn) | Supporter distance | Result |
+|---|---|---|
+| Sinope (MK, T32) | 10.8 tiles | joined (100 → 88.4%), city taken |
+| Sinope (MK, T32) | 12.8 and 13.6 tiles | did not join, same attack **lost** (20 → 10 units) |
+| Sinope (MK, T27) | 12.0 tiles | did not join, decisive defeat |
+| Sinope (MK, T27), automatic approach | 10.8 tiles | joined, decisive victory |
+| Segontium (vanilla, T42) | 10.6 tiles | joined (100 → 92.3%), city taken |
+| Susa (vanilla, T13), automatic approach | 9.1 tiles | joined (90.1 → 74.7%), decisive victory (city not yet taken) |
+| Nancy (MK, T33), same side / far side of the city | 7.2 / 8.1 tiles | joined both times, identical losses |
+| York (vanilla, T14) | 7.6 tiles | not measurable: nobody lost strength against the tiny garrison |
+
+- **No fixed radius works.** 10.8 tiles joined at Sinope, while 10 did not at Philippopolis and 7.2 did not at Minas Morgul. In every measurable case a supporter on the closest tile the game accepts did join. This is an observed pattern, not the engine's documented rule.
+- **Automatic approach:** one command with a list of `move_to` tiles from far to near, first `queued=false`, the rest `queued=true`. The engine skips refused tiles, so the army ends on the last accepted one. With `queued=false` throughout, the army did not move closer. From about 40 tiles both Nicaean armies reached 8.1 and 9.1 tiles from Sinope in one turn.
+- **Bologna (MK, T32):** the list moved one army only from 17.8 to 14.9 tiles and the other not at all. A direct `attack` from 15.8 tiles took the city (decisive victory).
+- **`attack` returns ok but does nothing** without a declared war, in camp stance, or from an army that began the turn in march stance (Segontium T33; that last cause is inferred).
+- **Not tested:** besieging first and bringing the second army closer. Every `attack` in these probes that reached a city started a battle at once.
+
+### Same day: the approach is now in the program (Dawnless Days probes plus a real LLM test)
+
+| Same checkpoint, scripted orders | Armies left where they stood | Supporters sent on the approach |
+|---|---|---|
+| Minas Morgul (T42) | lost, attacker 20 → 12 units, supporters untouched | 5.1 and 5.0 tiles: joined, city taken |
+| Isengard (T29) | lost in the original run | 5.8 tiles across the river: did not join, lost. Straight-line version, 4.1 tiles: joined, city taken |
+
+- The Isengard failure shaped the final version: the list goes straight at the city and down to 3 tiles. Sinope (T27, 10.6 tiles) and Susa (T13, 9.0 tiles) were repeated with it: both supporters joined, both battles were won.
+- **Code:** `city_approach_tiles` and `note_closest_staging` replace the two fixed rings, the outward retry and `snap_outside_hostile_ring`. A refused approach is dropped and shown to the model next turn as `unfinished_order`. No Lua or DLL change.
+- **Real LLM test** (Codex `gpt-6.1-terra`, low, 3 turns each, no memory from earlier turns, no turn errors, protected files restored): Nicaea staged both armies at Sinope on T22 and won with support on T23 (original run: T32). Gondor staged three armies at Minas Morgul on T42, took it on T43 and took Cirith Ungol on T44.
+- **Afterwards** the march length that proves a refusal was lowered from 37 to 31.5 tiles; checked offline only. The unit tests in `tests/test_directed_movement.py` were updated but not run.
+- **Seen, not fixed:** after the T23 victory Sinope went to `mk_fact_candar`, not Nicaea. The scripted T27 victories ended the same way. The cause was not investigated.
+
+### Same day: reinforcement range in a field battle (MK 1212, Hungary T36, attack on Sisto beside Bologna, scripted)
+
+- An enemy army in Bologna, 7.3 tiles from the target, lost strength in every repeat (95.4 to about 90.6%): it joined. Our own army at 8.6, 9.4 and 13.9 tiles lost nothing: it did not. The game refused our field moves to six closer tiles (5.8 to 8.1 from the target).
+- `REINFORCEMENT_CANDIDATE_RADIUS` is therefore 7.5 instead of 6.0. Cities keep 6.0 until their own closest distance is learned. One battle on one map; vanilla and Dawnless Days field battles were not measured.
+- **Prompt:** the reinforcement instructions in three places became one short factual paragraph (one army attacks, armies near the target join, odds count visible armies only).
+- **Real LLM test** (Codex `gpt-6.1-terra`, low, 2 turns each, no turn errors, protected files restored): Hungary T36 now reads 0.45x `OUTNUMBERED` for the attack on Sisto (was 1.68x `FAVORABLE`); it withdrew both armies instead of losing one. Gondor T42 staged two armies and attacked Minas Morgul with the third in the same turn and took it (one turn earlier than with the previous text). One run per case.
+
+### 28 December 2026 — Armies whose recruits are still in training
+
+- **Logs of the recent runs:** 83 of 86 armies that started their turn in MUSTER and were set to DEFAULT stayed in MUSTER. In the two 50-turn playtests 32 of 36 such armies gained units within two turns. Listed training time is no guide: a one-turn unit ordered on T8 arrived on T11. Counting ordered minus arrived units missed 14 of 26 cases (Attila's own AI recruits too).
+- These armies marched in 76 of 92 cases, but 19 of 27 attacks never started; all those with a known target type were on field armies.
+- **Change:** an own army in MUSTER carries `recruits_in_training: true`; `attack_army` from such an army on a target more than 2 tiles away is returned with the reason, as already done for MARCH. City attacks are not blocked.
+- **Real LLM test** (Codex `gpt-6.1-terra`, low, Nicaea T9 to T10, no turn errors, protected files restored): with the flag alone the model still confirmed an attack drafted before its turn. With the rule no attack was sent in vain on T9; it moved one army up, waited, and attacked on T10 with the army whose recruits had arrived (the target retreated). Two marches were refused before one succeeded.
+
+### 28 December 2026 — Why the WRE/ERE starting alliance ends on turn 1
+
+- **Question:** in the filmed Claude run the two Romes start allied, yet the ERE proposes an alliance on T1. Base save `AI_VANILLA_AKSUM.save`, vanilla, native AI only (no LLM, no watcher, no offer lock, no diplomacy hook), one run per variant.
+- **Variant A, no diplomacy command of ours at all** (observer protection also off, 5 End Turns, run `alliance_nolock_native`): allied on T1, not allied on T2 through T6. New WRE wars before T2: Picts, Suebi, Alamanni; no new ERE war. The observer (Aksum) had no war on T1 through T6 even without its protection.
+- **Variant B, war declarations by and on both Romes blocked** (`force_diplomacy` "war", 3 End Turns, run `alliance_nowar_native`): no new wars for either Rome, still allied on T2, T3 and T4.
+- **Result:** the T1 break is native ATTILA behaviour triggered by new wars. It needs neither an LLM nor our locks. The step in between (the ally not joining the war) is inferred; no event records it.
+- **Not tested:** whether the LLM offer lock ("join war" can_offer=false) or the hook contributes to later breaks (T2, T5 and T26 snapshots of `wre_opus_ere_sonnet_100t`).
+- Protected files restored with `sha256_ok=True` after both runs.
+- **Counter-example, same day (user's own game, read-only state read on T2):** Aksum, `main_attila`, started from the main menu, one manual End Turn. No new war for either Rome, and the Romes were still allied. So the T1 break is not guaranteed; it goes with new wars on a Rome. The earlier recorded starts, all with a new WRE war on T1, mostly reuse one base save and are not independent samples. Not known: whether this game was that save or a new campaign, and why nobody attacked the WRE.
+- **Same save, played by hand (user, read-only state read on T2):** `AI_VANILLA_AKSUM.save` loaded from the menu, one manual End Turn: not allied, new WRE wars Picts, Suebi, Alamanni, treasuries WRE 32,087 / ERE 23,315. All identical to variant A, so the harness launch and End Turn method did not cause the break, and this save replays the same T1. The user's earlier game that stayed allied had different treasuries and wars, so its T1 played out differently.
+
+### 28 December 2026 — Odds for more than the strongest army
+
+- **Problem:** `odds` named only the strongest army in reach. In the vanilla playtest two Sassanid armies stood 7 tiles from Susa on T17 to T23 while the odds named a third army; on T24, when that army had left, the odds named one of the two, which attacked and took the city.
+- **Change:** `also=` adds up to two other armies in one-turn reach whose own ratio is at least 0.9x. One phrase in the rules explains it.
+- **Real LLM test** (Codex `gpt-6.1-terra`, low, Sassanids T21 to T22, no turn errors, files restored): Susa read `cqi761:2.52x ... also=cqi193:1.56x,cqi194:1.29x`; army 193 attacked and took it on T21, three turns earlier than in the playtest. Added text: 85 of 24,163 and 54 of 29,461 characters in the two drafts, plus the phrase in the rules.
+
+### 28 December 2026 — Shorter refusal list and no repeated lessons
+
+- **Refused deals:** the prompt lists them grouped by deal, for example `"trade_agreement":"mk_fact_trier T40 x2, mk_fact_venice T38"` (`prompt_format.declined_deals`). The saved memory keeps its old form. France's saved list went from 1,105 to 389 characters, the Sassanids' from 434 to 185. Repeated offers are not blocked. Checked on saved memory only, not in a live turn.
+- **Lessons:** the strategist repeated the same lesson in new words at almost every review, so France's eight slots held two different lessons. It is now asked for new rules only, when memory has no similar one.
+- **Real LLM check** (Codex `gpt-6.1-terra`, low, recorded strategist prompts replayed with only this wording changed): France T43, France T46 and Sassanids T49 each repeated two lessons before; all three now returned none. No game run. Whether a really new lesson still gets written was not tested.
+
+### 28 December 2026 — Refusal list cut to five turns, and gold for refused deals
+
+Replaces the list format of the entry above.
+
+- **Two 50-turn playtests, chance that an offer is accepted:** first offer 85 of 212; asked again after 1 to 3 turns 2 of 29, after 4 to 10 turns 12 of 44, after 11 or more 23 of 91.
+- **Change:** a refusal is kept for `config.DECLINED_DEAL_TURNS` (5, was 10) turns and shown as names only, with the gold if any was offered: `"trade_agreement":"mk_fact_pisa, mk_fact_venice 500g"`. The model asks nobody on the list again for free.
+- **Model check** (Codex `gpt-6.1-terra`, low, nine recorded drafts): 5 offers with the old list, 16 with the new one, 14 of them to factions that had refused 6 to 11 turns earlier.
+- **Scripted offers in the game** (five checkpoints, no model): refused trade, pacts and alliances repeated for free: accepted by 1 of 10 that refused 1 to 5 turns earlier and 3 of 26 that refused 6 to 11 turns earlier. Of 15 that refused again and were offered rising gold, 3 accepted by 500, 4 by 1000 and 9 by 2000. Peace with gold: 0 of 3, up to 2000.
+- **Gold note in the rules:** as a general sentence it changed nothing (0 of 21 replayed offers, 0 of 6 in a two-turn France game). Next to the refusal list, 1 of 21 replayed offers had gold: the Sassanids, by far the richest, 1000 to the Eastern Roman Empire. That wording was not run in a live game.
+- **Open:** three offers by France on T25 (to `mk_fact_alania`, `mk_fact_thessalonica`, `mk_fact_armenia`) returned a caught `0xC0000005` in `propose_deal` stage 2. The game kept running; cause unknown.
+
+### 28 December 2026 — Strategist: real relations and ruins
+
+- **Relations:** while an AI faction's turn is held, the game's `faction_attitude` answers 0 for many pairs; on the player's turn it answers the real value. The strategist's briefing is read during the held turn. In the two 50-turn playtests about 2,050 relations in its prompts were 0, and for 86% of them the commander's prompt, read earlier, had another value. `state_reader/scripting.lua` now keeps the last non-zero value per pair and uses it when the game answers 0. This covers every reader of relations, not only the strategist. A relation that really falls to 0 keeps its old value until the next non-zero one.
+- **Ruins:** the strategist's map showed a ruin as `WAR:rebels`. It now says `RUIN (resettling halves the army)`.
+- **Real LLM test** (Codex `gpt-6.1-terra`, low, vanilla Sassanids T33 to T34, no turn errors, files restored): one strategic review. All 18 compared relations matched the commander's within 4 points, none was a false 0. Ruins at Phra, Abarshahr and Harev were marked, and the plan kept a "colonization reserve". The tag's text was longer in this run and was shortened afterwards. MK 1212 was not tested in the game.
+
+### 28 December 2026 — Swapping a building is no longer called an upgrade
+
+- **Problem:** every option for an occupied slot was marked `u` (upgrade), also when it replaced a building with another of the same or a lower level (grain 2 to sheep 2) at full price, and the rules prefer upgrades. Counted by level number in the building key, the MK 1212 playtest ordered 57 swaps (166,235 gold) and 39 real upgrades (140,113 gold); vanilla 27 swaps (52,656) and 70 upgrades (183,525). 47 and 56 more orders were new buildings or had no matching option in the draft prompt.
+- **Change:** such options have `kind: "swap"`, shown as `s`, and come after upgrades and new buildings. During a food shortage every food building counted as urgent, so grain for sheep was offered first; a swap within the same category is no longer urgent. Quiet cities' `top_interior_upgrades` leaves swaps out. Keys without a level number use the building data's level; if that is missing too, the option stays an upgrade.
+- **Real LLM test** (Codex `gpt-6.1-terra`, low, Nicaea and France T36 to T37, no turn errors, files restored): 135 swaps and 58 upgrades offered; all 11 ordered buildings were upgrades. The playtest had 5 swaps by the same factions on these turns, played by other models or settings in part. A case where a swap is the right choice was not tested, nor vanilla or Dawnless Days.
+
+### 28 December 2026 — Independent review of the day's changes, and fixes
+
+A separate agent reviewed the uncommitted diff. Each finding was checked against code and logs before fixing.
+
+- **Native AI upgrades were cancelled in Dawnless Days:** the guard read the level only at the end of a key, so `cavalry_2_major` to `cavalry_3_major` read as 0 to 0. It now also reads a number before a last word, and leaves a construction alone when a level is unknown.
+- **`staged` could be learned from a march that just ran out:** the limit was fixed at 0.85 x 37 tiles, while recorded Dawnless Days armies often move 16-21. It is now 0.85 of the army's own `movement_per_turn`, and the fixed value only when that is missing. No false case had been recorded. A long winding march can still look short in a straight line.
+- **Smaller:** deals the game does not allow show `(not possible)` in `declined_deals`; an unfinished approach names the city, not a tile that may be behind the army; `read_compact_prompt.py` reads `s` options.
+- **Tests:** four out-of-date tests updated. `test_faction_ai`, `test_prompt_format` and `test_directed_movement`: 205 of 206 pass. `test_run_faction_turn_strategic_review_and_error_fallback` fails on the committed version too. Other test files were not run.
+- **Live** (Dawnless Days, Gondor T42 to T43, Codex `gpt-6.1-terra`, low, same save as `stage_lotr`): on T42 the earlier run cancelled a cavalry and a port upgrade and the native AI spent 0; now nothing was cancelled and it spent 8,000. Which buildings that paid for was not read back. Marches of 2-10 tiles were still recognised as `staged`. Files restored.
+- **Open:** the first launch of this test timed out waiting for `state_reader`; the second, with an identical mod list and the same installed files, worked. Cause unknown.

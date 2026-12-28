@@ -2935,7 +2935,8 @@ def watch_turns(
                             if spec_pool is not None
                             else []
                         )
-                        prep_cfg: dict[str, Any] = {"focus_factions": focus_factions_list}
+                        prep_cfg: dict[str, Any] = {"focus_factions": focus_factions_list,
+                                                    "prevent_cai_downgrades": not native_construction}
                         if peer_list:
                             prep_cfg["peer_factions"] = peer_list
                         hold_cmd, _ = arm_fn(
@@ -3235,6 +3236,9 @@ def watch_turns(
                     )
                 if isinstance(prepared_data, dict) and prepared_data.get("restored_cai_muster"):
                     _log(f"Turn {held_turn_num}: restored {len(prepared_data['restored_cai_muster'])} army(s) from involuntary native CAI stance: {prepared_data['restored_cai_muster']}")
+                for item in (prepared_data or {}).get("cancelled_cai_downgrades") or ():
+                    _log(f"Turn {held_turn_num}: native CAI wanted {item.get('ordered')} on {item.get('building_key')} "
+                         f"({item.get('region_key')}:{item.get('slot_index')}) -> {item.get('message')}")
                 faction_ai = ai_settings[faction_key]
                 audit_turn("turn_prepared", prepare_command_id=prep_cmd_id,
                            prepared_request_id=(prepared_data or {}).get("state_request_id"))
@@ -3725,7 +3729,8 @@ def watch_turns(
                             if spec_pool is not None
                             else []
                         )
-                        next_prep_cfg: dict[str, Any] = {"focus_factions": focus_factions_list}
+                        next_prep_cfg: dict[str, Any] = {"focus_factions": focus_factions_list,
+                                                         "prevent_cai_downgrades": not native_construction}
                         if next_peer_list:
                             next_prep_cfg["peer_factions"] = next_peer_list
                         next_prep_cmd = sw_write.build_command(
@@ -4248,7 +4253,7 @@ def watch_turns(
             sw_write.enable_serialized_writes(prev_serial_writes[0], ack_timeout_s=prev_serial_writes[1])
 
         config.LLM_CONTROLLED_FACTIONS = frozenset()
-        config.reset_hostile_staging_ring()
+        config.reset_closest_staging()
 
         emit("stopped", status=final_status, reason=final_reason, release_status=release_status, recovery=recovery)
 

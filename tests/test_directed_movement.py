@@ -181,31 +181,37 @@ class DirectedMovementTests(unittest.TestCase):
         self.assertEqual(rejected, [])
         self.assertEqual((valid[0]["x"], valid[0]["y"]), (10, 10))
 
-    def test_hostile_city_staging_and_support_use_the_reachable_ring(self):
-        # Start close, then exercise the wider fallback used after a refusal.
+    def test_enemy_city_staging_marches_far_to_near_and_learns_the_closest_tile(self):
+        self.addCleanup(config.reset_closest_staging)
+        self.board["our_faction"]["at_war_with"] = ["enemy"]
         self.board["notable_factions"] = [
             {"key": "enemy", "relation": "at_war", "nearby_regions": [{"key": "fort", "x": 20, "y": 20}]}
         ]
+        self.army.update(x=5, y=15)
         stage = {"type": "stage_near_settlement", "cqi": 11, "target_region_key": "fort"}
         orders, rejected, goals = directed_movement.resolve_orders([stage], self.board, self.map, {}, resume=False)
         self.assertEqual(rejected, [])
-        distance = math.dist((orders[0]["x"], orders[0]["y"]), (20, 20))
-        self.assertTrue(5.10 <= distance <= 5.80, distance)
-        campaign = self.board.get("campaign_name")
-        self.addCleanup(config.reset_hostile_staging_ring, campaign)
-        config.promote_hostile_staging_ring(campaign)
-        orders, rejected, _ = directed_movement.resolve_orders([stage], self.board, self.map, {}, resume=False)
+        valid, rejected = executor.validate_orders(orders, self.board, terrain_map=self.map, directed_goal_cqis={11})
         self.assertEqual(rejected, [])
-        distance = math.dist((orders[0]["x"], orders[0]["y"]), (20, 20))
-        self.assertTrue(7.28 <= distance <= 7.62, distance)
+        self.assertIn(11, directed_movement.validated_goals(goals, valid))
+        distances = [math.dist(tile, (20, 20)) for tile in valid[0]["waypoints"]]
+        self.assertEqual(distances, sorted(distances, reverse=True))
+        self.assertTrue(3.0 <= distances[-1] < 4.0, distances)
+        moves = [a for b in executor.build_state_writer_batches(valid, "own", mid_turn=True) for a in b["actions"]]
+        self.assertEqual([a["queued"] for a in moves], [False] + [True] * (len(moves) - 1))
 
+        # The game stopped the army 9 tiles out after a short march from full movement: that is as close as it gets.
+        end = (11, 19)
+        observed = {"from_xy": (5, 15), "to_xy": end, "writer_acknowledged": True, "movement_before_pct": 100,
+                    "stance_after": "DEFAULT", "status": "moved"}
+        directed_movement.note_closest_staging(valid[0], observed, self.board)
+        self.assertEqual(observed["status"], "staged")
         attack = {"type": "attack_settlement", "cqi": 12, "target_region_key": "fort", "support_cqis": [11]}
-        self.army.update(x=27, y=22)  # 7.3 tiles from the city
-        self.assertIsNone(executor._attack_support_error(attack, {11: self.army}, self.lead, (20, 20),
-                                                         config.active_settlement_support_radius(campaign)))
-        self.army.update(x=30, y=20)  # 10 tiles
-        error = executor._attack_support_error(attack, {11: self.army}, self.lead, (20, 20), config.active_settlement_support_radius(campaign))
-        self.assertIn("10.0 tiles from the target and must be within 7.6", error)
+        radius = config.settlement_support_radius(self.board.get("campaign_name"), "fort")
+        self.army.update(x=11, y=19)
+        self.assertIsNone(executor._attack_support_error(attack, {11: self.army}, self.lead, (20, 20), radius))
+        self.army.update(x=10, y=19)
+        self.assertIn("must be within 9.2", executor._attack_support_error(attack, {11: self.army}, self.lead, (20, 20), radius))
 
     def test_spent_reading_after_a_move_still_allows_one_continuation(self):
         after = {"x": 4, "y": 2, "movement_percent": 100, "in_settlement": False,
@@ -243,23 +249,20 @@ class DirectedMovementTests(unittest.TestCase):
         run_turn._apply_movement_estimates(long_march, walked2, {11: 3168.0}, set())
         self.assertNotIn("movement_estimated", long_march["our_faction"]["armies"][0])
 
-    def test_refused_hostile_staging_steps_one_ring_outward(self):
-        # Live: Eblana allowed 9.06 tiles but refused 8.06; Philippopolis allowed 7.28.
+    def test_spent_or_distant_march_is_not_taken_as_the_closest_tile(self):
+        self.addCleanup(config.reset_closest_staging)
+        self.board["our_faction"]["at_war_with"] = ["enemy"]
         self.board["notable_factions"] = [
             {"key": "enemy", "relation": "at_war", "nearby_regions": [{"key": "fort", "x": 20, "y": 20}]}
         ]
-        goal = {"type": "stage_near_settlement", "cqi": 11, "target_region_key": "fort", "target_owner": "enemy"}
-        order = {"type": "move_army", "cqi": 11, "x": 13, "y": 18}
-        observed = {"status": "blocked", "to_xy": (5, 15), "movement_left_pct": 100}
-        retry, method = directed_movement.outer_staging_retry(order, observed, goal, self.board, self.map, avoid=set())
-        distance = math.dist((retry["x"], retry["y"]), (20, 20))
-        self.assertEqual(method, "outer_staging_ring")
-        self.assertTrue(math.dist((13, 18), (20, 20)) + 1.2 <= distance <= math.dist((13, 18), (20, 20)) + 3.0)
-        # Out of movement or an own city: no outward retry.
-        self.assertIsNone(directed_movement.outer_staging_retry(
-            order, {**observed, "movement_left_pct": 0}, goal, self.board, self.map, avoid=set()))
-        self.assertIsNone(directed_movement.outer_staging_retry(
-            order, observed, {**goal, "target_owner": "own"}, self.board, self.map, avoid=set()))
+        order = {"approach_region_key": "fort"}
+        base = {"from_xy": (5, 15), "to_xy": (11, 19), "writer_acknowledged": True, "movement_before_pct": 100,
+                "stance_after": "DEFAULT", "status": "moved"}
+        for change in ({"movement_before_pct": 0}, {"from_xy": (45, 19)}, {"to_xy": (6, 15)}, {"stance_after": "SET_CAMP"}):
+            observed = {**base, **change}
+            directed_movement.note_closest_staging(order, observed, self.board)
+            self.assertEqual(observed["status"], "moved", change)
+        self.assertIsNone(config.closest_staging(self.board.get("campaign_name"), "fort"))
 
     def test_staging_near_a_city_before_war_is_allowed(self):
         # Live 2 Dec 2026: England and Hungary tried to stage outside a target before declaring war.
@@ -269,8 +272,7 @@ class DirectedMovementTests(unittest.TestCase):
         stage = {"type": "stage_near_settlement", "cqi": 11, "target_region_key": "town"}
         orders, rejected, goals = directed_movement.resolve_orders([stage], self.board, self.map, {}, resume=False)
         self.assertEqual(rejected, [])
-        low, high = config.HOSTILE_SETTLEMENT_STAGING_RING
-        self.assertTrue(low <= math.dist((orders[0]["x"], orders[0]["y"]), (20, 20)) <= high)
+        self.assertEqual(orders[0]["approach_region_key"], "town")
         self.assertEqual(goals[11]["target_owner"], "neighbour")
         # An unknown city is still rejected.
         _, rejected, _ = directed_movement.resolve_orders(
@@ -322,7 +324,7 @@ class DirectedMovementTests(unittest.TestCase):
         valid, _ = executor.validate_orders([order], self.board, terrain_map=near_gap)
         self.assertIn("waypoints", valid[0])
 
-    def test_move_inside_enemy_city_ring_stages_on_the_ring(self):
+    def test_move_right_beside_an_enemy_city_becomes_an_approach(self):
         self.board["notable_factions"] = [
             {"key": "enemy", "relation": "at_war", "nearby_regions": [{"key": "fort", "x": 20, "y": 20}]},
             {"key": "friend", "relation": "trading", "nearby_regions": [{"key": "town", "x": 5, "y": 25}]},
@@ -330,11 +332,12 @@ class DirectedMovementTests(unittest.TestCase):
         order = {"type": "move_army", "cqi": 11, "x": 17, "y": 18}
         valid, rejected = executor.validate_orders([order], self.board, terrain_map=self.map)
         self.assertEqual(rejected, [])
-        low, high = config.HOSTILE_SETTLEMENT_STAGING_RING
-        self.assertTrue(low <= math.dist((valid[0]["x"], valid[0]["y"]), (20, 20)) <= high)
-        self.assertEqual(valid[0]["ring_snapped_from"], [17, 18])
-        # An army already staged on the ring is refused instead of bouncing along it.
-        self.army.update(x=valid[0]["x"], y=valid[0]["y"])
+        self.assertEqual(valid[0]["approach_region_key"], "fort")
+        self.assertGreater(len(valid[0]["waypoints"]), 1)
+        # An army already as close as the game allows is refused instead of being sent again.
+        self.addCleanup(config.reset_closest_staging)
+        self.army.update(x=12, y=20)
+        config.learn_closest_staging(self.board.get("campaign_name"), "fort", 8.0)
         valid2, rejected2 = executor.validate_orders([order], self.board, terrain_map=self.map)
         self.assertEqual(valid2, [])
         self.assertIn("already staged", rejected2[0]["reason"])
@@ -345,7 +348,7 @@ class DirectedMovementTests(unittest.TestCase):
                 [{"type": "move_army", "cqi": 11, "x": x, "y": y}], self.board, terrain_map=self.map,
             )
             self.assertEqual((valid[0]["x"], valid[0]["y"]), (x, y))
-            self.assertNotIn("ring_snapped_from", valid[0])
+            self.assertNotIn("approach_region_key", valid[0])
 
     def test_route_skips_a_corner_next_to_the_army(self):
         with (

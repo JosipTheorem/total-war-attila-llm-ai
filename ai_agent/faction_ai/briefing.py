@@ -606,7 +606,7 @@ def _annotate_assault_odds(
         best_support: list[int] = []
         best_dist = float("inf")
         support_radius = (
-            config.active_settlement_support_radius(campaign_name)
+            config.settlement_support_radius(campaign_name, target.get("key"))
             if is_reg
             else config.REINFORCEMENT_CANDIDATE_RADIUS
         )
@@ -670,6 +670,13 @@ def _annotate_assault_odds(
         if best_cluster_n > 1:
             odds["grouped_ratio"] = grouped_ratio
             odds["support_cqis"] = best_support
+        # The strongest army is often not the one standing at the city: name the others that could win alone.
+        others = sorted((
+            (round(_estimate_combat_power(a, is_region=False) / denom, 2), a["cqi"]) for a in in_reach
+            if a.get("cqi") is not None and a is not best_oa and a["cqi"] not in best_support
+        ), reverse=True)[:2]
+        if also := {cqi: ratio for ratio, cqi in others if ratio >= 0.9}:
+            odds["also"] = also
         if rally_ratio > eff_ratio and len(rally_pool) > best_cluster_n:
             odds["rally_ratio"] = rally_ratio
             odds["rally_cqis"] = [x.get("cqi") for x in rally_pool if x.get("cqi") is not None]
@@ -1183,6 +1190,8 @@ def _extract_mobile_armies(
             entry["cannot_attack_in_march"] = True
         elif stance in ("SET_CAMP", "MUSTER", "RAIDING", "AMBUSH") and not ch.get("is_besieging") and not is_at_sea:
             entry["can_restore_move_via_default"] = True
+            if stance == "MUSTER":  # the game keeps it there until the last recruit arrives (83 of 86 armies, 28 Dec 2026)
+                entry["recruits_in_training"] = True
         if isinstance(force.get("upkeep"), (int, float)) and force["upkeep"] > 0:
             entry["upkeep"] = int(round(force["upkeep"]))
         if reg_key:
@@ -1476,6 +1485,16 @@ _MILITARY_TOKENS = (
 )
 
 
+def _is_building_swap(old_key: str, new_key: str, db_buildings: dict[str, dict[str, Any]]) -> bool:
+    """True when `new_key` would replace `old_key` without a higher level (grain_2 -> sheep_2)."""
+    numbers = [re.search(r"_(\d+)(?:_[a-z]+)?$", key) for key in (old_key, new_key)]
+    if all(numbers):
+        old, new = (int(m[1]) for m in numbers)
+    else:  # keys without a level number, in some mods
+        old, new = ((db_buildings.get(key) or {}).get("level") for key in (old_key, new_key))
+    return old is not None and new is not None and int(new) <= int(old)
+
+
 def classify_building_category(
     building_key: str,
     chain: str = "",
@@ -1630,9 +1649,15 @@ def rank_and_diversify_build_options(
         cost = int(opt.get("cost") or 0)
         upkeep = int(opt.get("upkeep_cost") if opt.get("upkeep_cost") is not None else (binfo.get("upkeep_cost") or 0))
         prior = (prior_rank_by_key or {}).get(bk, (0,))
+        is_swap = opt.get("kind") == "swap"
+        old_key = str(opt.get("from_building") or "")
+        # Grain for sheep does not end a food shortage: such a swap is never urgent.
+        same_use = is_swap and cat == classify_building_category(old_key, slot_type=stype, slot_index=sidx)
 
         urgency = 0
-        if needs_san and cat == "sanitation":
+        if same_use:
+            pass
+        elif needs_san and cat == "sanitation":
             urgency = -32 if (sq - san >= 2.0 or severe_po) else -30
         elif severe_po and cat == "public_order":
             urgency = -29
@@ -1647,7 +1672,9 @@ def rank_and_diversify_build_options(
 
         upkeep_pen = 1 if (losing_money and urgency == 0 and upkeep > 0) else 0
         is_upg = opt.get("kind") == "upgrade"
-        if is_upg:
+        if is_swap:  # full price for no higher level: after upgrades and new buildings
+            sort_key = (urgency, 2, calm_upg_cat_order.get(cat, 6), upkeep_pen, -cost, sidx, bk)
+        elif is_upg:
             cat_rank = calm_upg_cat_order.get(cat, 6)
             # Prefer higher-tier / higher-impact investments over cheap filler when calm,
             # while putting upgrades ahead of non-urgent new buildings.
@@ -1667,6 +1694,7 @@ def rank_and_diversify_build_options(
                 "group": div_group,
                 "urgency": urgency,
                 "is_upg": is_upg,
+                "is_swap": is_swap,
                 "sort_key": sort_key,
             }
         )
@@ -1674,7 +1702,8 @@ def rank_and_diversify_build_options(
     enriched.sort(key=lambda item: item["sort_key"])
 
     upgrades = [it for it in enriched if it["is_upg"]]
-    new_blds = [it for it in enriched if not it["is_upg"]]
+    new_blds = [it for it in enriched if not it["is_upg"] and not it["is_swap"]]
+    swaps = [it for it in enriched if it["is_swap"]]
 
     # 1. Deduplicate branching upgrades: Pass-1 takes best 1 upgrade per occupied slot; extras go to overflow.
     upg_pass1: list[dict[str, Any]] = []
@@ -1719,7 +1748,7 @@ def rank_and_diversify_build_options(
 
     # First lock in urgent crisis solutions (at most 1 best per urgent category first so both san + PO fit!).
     urgent_cats_taken: set[str] = set()
-    for it in [*upg_pass1, *new_pass1]:
+    for it in [*upg_pass1, *new_pass1, *swaps]:
         if it["urgency"] < 0 and it["cat"] not in urgent_cats_taken:
             urgent_cats_taken.add(it["cat"])
             _take(it)
@@ -1728,7 +1757,7 @@ def rank_and_diversify_build_options(
     # so branching upgrades never starve an empty slot to 0 options (urgent new fixes are already locked in above).
     if new_pass1 and max_options >= 5:
         min_new_quota = 2
-        already_new = sum(1 for it in selected if not it["is_upg"])
+        already_new = sum(1 for it in selected if not it["is_upg"] and not it["is_swap"])
         need_more_new = max(0, min(len(new_pass1) - already_new, min_new_quota - already_new))
         upg_cap_now = max(0, max_options - len(selected) - need_more_new)
     else:
@@ -1749,7 +1778,7 @@ def rank_and_diversify_build_options(
         _take(it)
     for it in upg_overflow:
         _take(it)
-    for it in new_overflow:
+    for it in [*new_overflow, *swaps]:
         _take(it)
 
     # Return in final priority order (urgent crisis fixes first, then upgrades, then diversified new buildings).
@@ -1868,7 +1897,7 @@ def _build_region_slots_and_options(
                 if has_bld:
                     slot_upgrades.append(
                         {
-                            "kind": "upgrade",
+                            "kind": "swap" if _is_building_swap(str(bkey or ""), ckey, db_buildings) else "upgrade",
                             "slot_index": idx,
                             "from_building": bkey,
                             "building_key": ckey,

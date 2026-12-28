@@ -24,8 +24,8 @@ _ROLE_SHORT = {
 
 # One line: early_turn.py and front_checks.py pick rules by line.
 _BUILD_LEGEND = (
-    '`build_options` "slot_index:u|n:building_key:cost g/turns t[/upk upkeep_cost]", u = upgrade of the building now in '
-    "that slot, n = new building in an empty slot. "
+    '`build_options` "slot_index:u|s|n:building_key:cost g/turns t[/upk upkeep_cost]", u = upgrade of the building now in '
+    "that slot, s = swaps it for another building of the same or lower level, n = new building in an empty slot. "
     '`repair_options` "slot_index:building_key@health%:cost g". '
     "`interior_summary.top_interior_upgrades` = more upgrades you can order, in quiet cities. "
 )
@@ -72,12 +72,15 @@ def _slot_buildings(slots: Any) -> dict[str, str]:
     return found
 
 
+_BUILD_KINDS = {"upgrade": "u", "swap": "s", "new_building": "n"}
+
+
 def build_option(option: Any, buildings: dict[str, str] | None = None) -> Any:
     """`buildings` are the ones the model sees in `slots`; an upgrade of another building names it."""
-    if not isinstance(option, dict) or option.get("kind") not in ("upgrade", "new_building") or not _num(option.get("cost")):
+    if not isinstance(option, dict) or option.get("kind") not in _BUILD_KINDS or not _num(option.get("cost")):
         return option
     slot, old = option.get("slot_index"), option.get("from_building")
-    text = f"{slot}:{'u' if option['kind'] == 'upgrade' else 'n'}:{option.get('building_key')}:{option['cost']}g"
+    text = f"{slot}:{_BUILD_KINDS[option['kind']]}:{option.get('building_key')}:{option['cost']}g"
     if option.get("create_time") is not None:
         text += f"/{option['create_time']}t"
     if option.get("upkeep_cost"):
@@ -430,6 +433,29 @@ def _history_line(text: Any) -> Any:
     return text
 
 
+def declined_deals(deals: dict[str, Any]) -> dict[str, str]:
+    """{"trade_agreement": "faction, faction 500g"}: who refused lately, and the most gold offered to them.
+
+    The game itself did not allow a deal marked "(not possible)": gold does not help there.
+    """
+    refused: dict[str, dict[str, int]] = {}
+    blocked: set[tuple[str, str]] = set()
+    for key, rec in deals.items():
+        target, _, actions = key.partition(":")
+        gold = rec.get("max_gold") or 0
+        if gold:
+            actions = ",".join(a for a in actions.split(",") if a != "payments") or "payments"
+        offers = refused.setdefault(actions, {})
+        offers[target] = max(gold, offers.get(target, 0))
+        if rec.get("unavailable"):
+            blocked.add((actions, target))
+    return {
+        actions: ", ".join(
+            f"{t} (not possible)" if (actions, t) in blocked else f"{t} {g}g" if g else t for t, g in offers.items())
+        for actions, offers in refused.items()
+    }
+
+
 def compact_memory(memory: dict[str, Any]) -> dict[str, Any]:
     out = dict(memory)
     if isinstance(out.get("strategic_plan"), dict):  # without fields that have no content
@@ -438,7 +464,7 @@ def compact_memory(memory: dict[str, Any]) -> dict[str, Any]:
         if isinstance(out.get(field), list):
             out[field] = [write(row) for row in out[field]]
     if isinstance(out.get("declined_deals"), dict):
-        out["declined_deals"] = {k: _fields(v) for k, v in out["declined_deals"].items()}
+        out["declined_deals"] = declined_deals(out["declined_deals"])
     return out
 
 

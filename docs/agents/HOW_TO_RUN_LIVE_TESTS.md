@@ -274,6 +274,11 @@ Always verify in `finally` (and after the final block):
 ## Known ATTILA Loop Edge Cases (Handled in Python, Zero Computer Use)
 
 - **`button_end_turn_state_inactive` with empty `blocking_ui`:** Usually caused by `appoint_new_general` or an unacknowledged turn event. `end_turn.py` already handles this when `auto_dilemma="last"` is set. If still stuck with empty `blocking_ui` and no active battle, send `[{"type": "disable_end_turn", "disable": False}, {"type": "force_end_turn", "force": True}]` and call `et_mod.wait_for_next_turn(...)` (see `stress100/run_stress100.py` lines 619–647).
+- **MK 1212 stalls fixed on 27 Dec 2026** (no code needed in new runners that call `run_end_turn` with the flags above, except the second one):
+  - *Papal conclave (Turn 11, `pope_conclave_holder`):* `auto_dilemma="last"` answers it.
+  - *Button still inactive at the start of the turn (Turn 16, `active_phase: FactionTurnStart`):* the game ignores `force_end_turn` in this phase. Wait about 6 s and call `run_end_turn` again. `run_live_test.py` does this itself; other runners must do it. The wait has not been needed in a live run since it was added.
+  - *Diplomacy offer whose button ignores the click (Turn 33, Navarre):* `end_turn.py` falls back to `PostMessageW` by itself.
+  - If a run stops anyway, read `reason`, `blocking_ui` and `active_phase` in the `Stopping on a non-completed End Turn` line of `watch.log`, then continue with `--restore-latest`.
 - **Scripted cutscene (`event_movie_panel`) pausing `TimeTrigger`:** Very rare; only case where sending `Escape` to the Attila window is needed (`_skip_movie_if_paused`).
 - **Ephemeral subshells / background jobs:** Keep the Python runner process alive until the 5-turn block finishes (e.g., run it as a single background task in `run_command` and wait for completion notification — do not exit the parent shell while child `Attila.exe` is expected to keep running inside a job-object-bound shell).
 - **Serializing bridge writes:** Always call `sw_write.enable_serialized_writes(True, ack_timeout_s=12.0)` whenever `watch_turns` and `end_turn` run in the same Python process.

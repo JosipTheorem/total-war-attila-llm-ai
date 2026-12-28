@@ -606,6 +606,7 @@ def _known_writer(path: Path) -> bool:
         "3f209c6ccd4b9dd7665f540a1fbc72862a1504ab412c759d635512255cc50bd5",
         "6c3a67622788bb2a120031c0fc06e277c6eca6c66b563c219e627c0992239525",  # public build until 26 Dec 2026
         "02cf18cd0ffbddfa9a60e5829319757af556b68832cdbb0e2c3bcc86e60aea59",  # test build of 27 Dec 2026
+        "0e63bea9d69354f08338f45b67ca009a2726cc4a6efcf4befa0088eefb8919cd",  # public build until 28 Dec 2026
     } or (DLL_SOURCE.is_file() and digest == file_sha256(DLL_SOURCE))
 
 

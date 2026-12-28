@@ -124,50 +124,40 @@ MAX_DIPLOMACY_NOTES: int = 8
 MAX_COURT_ROUNDS: int = 8
 CHAT_HISTORY_TURNS: int = 2
 
-# Straight-line planning hint only. The game decides battle reinforcement eligibility (~5-6 tiles in Attila).
-REINFORCEMENT_CANDIDATE_RADIUS: float = 6.0
-# Hostile settlement staging uses a 2-tier adaptive ring so it works across mods with different ZoC sizes:
-# - Inner ring (default): 5.10-5.80 tiles (verified on Dawnless Days Minas Morgul, 7 Dec 2026: 5.10 reached and
-#   joined the assault for a 4.16x decisive victory, whereas 7.21/7.28 failed to join).
-# - Outer ring (auto-promoted on blocked/refused inner moves): 7.28-7.62 tiles (verified on MK 1212 Philippopolis,
-#   1 Dec 2026: 7.07 refused, 7.28 reached and joined the assault).
-HOSTILE_SETTLEMENT_STAGING_RING: tuple[float, float] = (5.10, 5.80)
-HOSTILE_SETTLEMENT_STAGING_RING_OUTER: tuple[float, float] = (7.28, 7.62)
-SETTLEMENT_SUPPORT_RADIUS: float = 6.0
-SETTLEMENT_SUPPORT_RADIUS_OUTER: float = 7.62
-_OUTER_STAGING_CAMPAIGNS: set[str] = set()
+# Straight-line planning hint for field battles; the game decides who joins. MK 1212, 28 Dec 2026: an enemy army
+# 7.3 tiles from the target joined, our own army at 8.6 did not.
+REINFORCEMENT_CANDIDATE_RADIUS: float = 7.5
+# Live probes (1 Dec 2026): ~37 open-ground tiles per turn at action_points_per_turn 3168.
+TILE_AP_COST: float = 86.0
+# At a city whose closest tile is not known yet: at Minas Morgul (Dawnless Days) armies 7.2 tiles away did not join.
+DEFAULT_CITY_SUPPORT_RADIUS: float = 6.0
+# How close a field army may stand to a hostile city differs per city, and an army on the closest tile the game
+# accepts joins the assault (live 28 Dec 2026: 4.1 tiles at Isengard, 10.8 at Sinope). Learned from observed marches.
+MAX_CITY_STAGING_TILES: float = 11.0
+_CLOSEST_STAGING: dict[tuple[str, str], float] = {}
 
 
-def _staging_campaign_key(campaign_name: str | None) -> str:
-    return str(campaign_name or "default").strip().lower() or "default"
+def closest_staging(campaign_name: str | None, region_key: str | None) -> float | None:
+    """Distance at which an army stands as close to this city as the game allows, or None if not seen yet."""
+    return _CLOSEST_STAGING.get((str(campaign_name or ""), str(region_key or "")))
 
 
-def active_hostile_staging_ring(campaign_name: str | None = None) -> tuple[float, float]:
-    """Return the active (low, high) staging ring for this campaign (inner by default, outer if promoted)."""
-    if _staging_campaign_key(campaign_name) in _OUTER_STAGING_CAMPAIGNS:
-        return HOSTILE_SETTLEMENT_STAGING_RING_OUTER
-    return HOSTILE_SETTLEMENT_STAGING_RING
+def learn_closest_staging(campaign_name: str | None, region_key: str, distance: float) -> None:
+    """Remember a refused further approach. Sides of a city differ, so the widest accepted one counts."""
+    key = (str(campaign_name or ""), region_key)
+    _CLOSEST_STAGING[key] = max(distance, _CLOSEST_STAGING.get(key, 0.0))
 
 
-def active_settlement_support_radius(campaign_name: str | None = None) -> float:
-    """Return the active settlement support radius matching the campaign's staging ring."""
-    if _staging_campaign_key(campaign_name) in _OUTER_STAGING_CAMPAIGNS:
-        return SETTLEMENT_SUPPORT_RADIUS_OUTER
-    return SETTLEMENT_SUPPORT_RADIUS
+def settlement_support_radius(campaign_name: str | None, region_key: str | None) -> float:
+    """How near a city an army must stand to count as support for an assault on it."""
+    learned = closest_staging(campaign_name, region_key)
+    return DEFAULT_CITY_SUPPORT_RADIUS if learned is None else learned + 0.1
 
 
-def promote_hostile_staging_ring(campaign_name: str | None = None) -> tuple[float, float]:
-    """Promote a campaign from the inner ring to the outer ring after the engine refuses an inner-ring move."""
-    _OUTER_STAGING_CAMPAIGNS.add(_staging_campaign_key(campaign_name))
-    return HOSTILE_SETTLEMENT_STAGING_RING_OUTER
+def reset_closest_staging() -> None:
+    _CLOSEST_STAGING.clear()
 
 
-def reset_hostile_staging_ring(campaign_name: str | None = None) -> None:
-    """Reset adaptive staging-ring promotion (for tests or fresh campaigns)."""
-    if campaign_name is None:
-        _OUTER_STAGING_CAMPAIGNS.clear()
-    else:
-        _OUTER_STAGING_CAMPAIGNS.discard(_staging_campaign_key(campaign_name))
 # Re-run the native trade-eligibility probe at most this often while trade inputs are unchanged.
 TRADE_PROBE_INTERVAL_TURNS: int = 5
 # Plan the turn early, then let the same session review the draft against the real turn start (plan_ahead.py):
@@ -188,6 +178,8 @@ FRONT_AGENT_MIN_TIMEOUT_S: float = 25.0
 DRAFT_MIN_TIMEOUT_S: float = 75.0
 # Instant (<1ms) policy fast-path for free routine trade/NAP/access offers without waking the LLM.
 FAST_POLICY_DIPLOMACY_ENABLED: bool = True
+# A refused deal is shown to the model for this many turns. Asking again sooner almost never works; waiting longer does not help.
+DECLINED_DEAL_TURNS: int = 5
 # When a free peace offer is refused, Python sends one paid peace offer of this size without another model
 # call (0 = off). It is skipped if the treasury would fall below the reserve, if the model already offered
 # gold to that faction this turn, or if a paid offer of at least this size was refused in the last few turns.

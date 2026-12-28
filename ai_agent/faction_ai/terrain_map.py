@@ -1549,54 +1549,30 @@ def is_cached_route_detour(
     return length > ROUTE_DETOUR_RATIO * straight and length - straight >= ROUTE_DETOUR_MIN_EXTRA_TILES
 
 
-def snap_outside_hostile_ring(
-    tmap: TerrainMap,
-    briefing: dict[str, Any],
-    faction_key: str,
-    start: tuple[int, int],
-    destination: tuple[int, int],
-    hostile_cities: list[tuple[str, tuple[int, int]]],
-    ring: tuple[float, float],
-) -> tuple[tuple[int, int], str] | None:
-    """Move a field destination the game would refuse (too close to an at-war city) out to the staging ring.
+def city_approach_tiles(
+    tmap: TerrainMap, start: tuple[int, int], center: tuple[int, int], taken: set[tuple[int, int]],
+) -> list[tuple[int, int]]:
+    """Land tiles in a straight line towards a city, far to near, to send as one queued march.
 
-    Returns `(tile, region_key)` or None when nothing should change: the destination is outside
-    every ring, sits on the city tile itself, or the army already stands closer than the ring (it was
-    allowed there, e.g. after a battle). An army standing on the ring band gets its own tile back, so
-    the caller can refuse the move instead of bouncing it along the ring.
+    How close a field army may stand differs per city (4.5 to 11 tiles in the live probes of 28 Dec 2026).
+    The game skips the tiles it refuses, so the army ends on the closest one it accepts.
     """
-    low, high = ring
-    inside = sorted(
-        (math.dist(destination, xy), key, xy) for key, xy in hostile_cities
-        if 0 < math.dist(destination, xy) < low
-    )
-    if not inside:
-        return None
-    _, city_key, center = inside[0]
-    start_dist = math.dist(start, center)
-    if start_dist < low:
-        return None
-    if start_dist <= high:
-        return start, city_key
-    blocked, zoc = collect_astar_obstacles(briefing, faction_key)
-    city_tiles = {xy for _, xy in hostile_cities}
-    span = math.ceil(high)
-    candidates = [
-        (center[0] + dx, center[1] + dy)
-        for dx in range(-span, span + 1) for dy in range(-span, span + 1)
-        if low * low <= dx * dx + dy * dy <= high * high
-    ]
-    free = [
-        p for p in candidates
-        if p not in zoc and p not in city_tiles and p != start and _is_walkable_land(tmap, p[0], p[1], blocked)
-    ]
-    if not free:
-        return None
-    best = min(
-        free,
-        key=lambda p: (exposed_move_tile(tmap, briefing, p), math.dist(p, destination), math.dist(p, start), p),
-    )
-    return best, city_key
+    distance = math.dist(start, center)
+    radius = 13.0 if distance > 18 else distance - 0.5
+    tiles: list[tuple[int, int]] = []
+    closest = distance
+    while radius >= 3.0:
+        aim = [c + (s - c) * radius / distance for s, c in zip(start, center)]
+        near = [
+            tile for dx in range(-3, 4) for dy in range(-3, 4)
+            if 3.0 <= math.dist(tile := (round(aim[0]) + dx, round(aim[1]) + dy), center) <= closest - 0.2
+            and _is_walkable_land(tmap, *tile, taken) and all(math.dist(tile, other) >= 2 for other in taken)
+        ]
+        if near:
+            tiles.append(min(near, key=lambda tile: math.dist(tile, aim)))
+            closest = math.dist(tiles[-1], center)
+        radius -= 0.5
+    return tiles
 
 
 def route_move_waypoints(

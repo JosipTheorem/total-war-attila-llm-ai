@@ -261,7 +261,7 @@ def build_hybrid_briefing(
             losing_money=bool(our.get("losing_money")),
         )
         for reg_rank_idx, opt in enumerate(ranked_calm):
-            if not isinstance(opt, dict):
+            if not isinstance(opt, dict) or opt.get("kind") == "swap":
                 continue
             is_upg = 1 if opt.get("kind") == "upgrade" else 0
             cat = classify_building_category(
@@ -466,6 +466,9 @@ def cluster_empire_theaters(
             out = dict(entity)
             out.pop("assault_odds", None)
             return out
+        if odds.get("also"):
+            odds = {**odds, "also": {c: ratio for c, ratio in odds["also"].items() if c in allowed_cqis}}
+            entity = {**entity, "assault_odds": odds}
         if isinstance(odds.get("rally_cqis"), list):
             local_rally = [c for c in odds["rally_cqis"] if c in allowed_cqis]
             if len(local_rally) != len(odds["rally_cqis"]):
