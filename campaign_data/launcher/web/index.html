@@ -27,6 +27,10 @@
             title="Check again: Attila, mods, saves, the connection to the game and your AI apps">
             <span class="btn-glyph">↻</span> <span id="refresh-all-label">Refresh</span>
           </button>
+          <button id="btn-open-doctor" class="btn btn-secondary" type="button"
+            title="Diagnose AI apps, logins, quotas and game bridge with one-click fixes">
+            <span class="btn-glyph">✚</span> Doctor
+          </button>
           <div class="mode-switch" role="group" aria-label="Launcher mode">
             <button id="mode-simple" class="mode-btn" type="button">Simple</button>
             <button id="mode-advanced" class="mode-btn" type="button">Advanced</button>
@@ -751,6 +755,39 @@
       </div>
       <div class="modal-footer">
         <button class="btn btn-primary" data-close-modal="modal-lore" type="button">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL: SYSTEM DOCTOR ==================== -->
+  <div id="modal-doctor" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal modal-lg">
+      <div class="modal-header">
+        <div>
+          <h2 class="panel-heading">System Doctor</h2>
+          <p class="card-hint">Checks every AI app and your game bridge without using any model quota. You only need one ready AI app to play.</p>
+        </div>
+        <button class="modal-close" data-close-modal="modal-doctor" type="button" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body doctor-body">
+        <div id="doctor-banner" class="doctor-banner tone-neutral">Checking AI apps and game setup…</div>
+
+        <div class="doctor-section">
+          <h3 class="section-legend">AI Providers</h3>
+          <div id="doctor-ai-list" class="doctor-list"></div>
+        </div>
+
+        <div id="doctor-game-section" class="doctor-section">
+          <h3 class="section-legend">Game &amp; Bridge</h3>
+          <div id="doctor-game-list" class="doctor-list"></div>
+        </div>
+      </div>
+      <div class="modal-footer modal-footer-between">
+        <div class="btn-group">
+          <button id="btn-doctor-rerun" class="btn btn-secondary" type="button">↻ Re-run Doctor</button>
+          <button id="btn-doctor-copy" class="btn btn-secondary" type="button">Copy Report</button>
+        </div>
+        <button class="btn btn-primary" data-close-modal="modal-doctor" type="button">Done</button>
       </div>
     </div>
   </div>

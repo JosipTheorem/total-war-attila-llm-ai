@@ -116,6 +116,8 @@ def find_agy() -> str:
         home / ".gemini" / "bin" / "agy",
         local / "agy" / "bin" / "agy.exe",
         home / ".local" / "bin" / "agy",
+        local / "Microsoft" / "WinGet" / "Links" / "agy.exe",
+        *(local / "Microsoft" / "WinGet" / "Packages").glob("Google.AntigravityCLI_*/agy.exe"),
     ):
         if path.is_file():
             return str(path)

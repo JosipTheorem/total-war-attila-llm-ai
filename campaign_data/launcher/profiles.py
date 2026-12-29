@@ -971,11 +971,15 @@ def reset_faction_memory(profile_name: str, faction_key: str | None = None, base
                 path.unlink()
                 removed += 1
     session_dir = base / "sessions" / _profile_id(profile_name)
-    for slot_file in ("campaign_slots.json", "campaign_slot_swap.json"):
+    for slot_file in ("campaign_slots.json", "campaign_slot_swap.json", "fingerprints.json"):
         p = session_dir / slot_file
         if p.is_file():
             try:
                 p.unlink()
             except OSError:
                 pass
+    for sub_dir in ("chat", "campaigns"):
+        d = session_dir / sub_dir
+        if d.is_dir():
+            shutil.rmtree(d, ignore_errors=True)
     return removed

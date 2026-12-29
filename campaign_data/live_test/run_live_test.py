@@ -126,6 +126,7 @@ class Plan:
     construction: str = config.CONSTRUCTION_MODE
     export_final_save: str | None = None
     ai_by_faction: dict[str, config.AISettings] = field(default_factory=dict)
+    prompt_by_faction: dict[str, Path] = field(default_factory=dict)
     plan_ahead: str = config.PLAN_AHEAD
     strategic_thinking: str | None = config.STRATEGIC_THINKING
     memory_from: Path | None = None
@@ -184,6 +185,15 @@ def build_plan(args: argparse.Namespace, *, save_dir: Path | None = None, game_r
             plan.problems.append(f"--ai needs FACTION=agent:model:thinking for an LLM faction, got {item!r}")
         else:
             plan.ai_by_faction[faction] = config.AISettings(agent, model or None, thinking or None)
+    for item in args.prompt_for or []:
+        faction, sep_eq, fname = item.partition("=")
+        pfile = PROMPT_DIR / fname.strip()
+        if not sep_eq or faction not in factions or not fname.strip():
+            plan.problems.append(f"--prompt-for needs FACTION=FILENAME for an LLM faction, got {item!r}")
+        elif not pfile.is_file():
+            plan.problems.append(f"Personality prompt not found for {faction}: {pfile}")
+        else:
+            plan.prompt_by_faction[faction] = pfile
     if plan.memory_from and not plan.fresh:
         plan.problems.append("--memory-from requires --fresh")
     elif plan.memory_from and not plan.memory_from.is_dir():
@@ -228,6 +238,7 @@ def _describe(plan: Plan) -> str:
          f"| imperial mode={plan.imperial_mode or config.IMPERIAL_MODE} | movement goals={plan.directed_movement} "
          f"| construction={plan.construction}"),
         *(f"AI for {fk}={ai.agent} / {ai.model} / {ai.thinking}" for fk, ai in plan.ai_by_faction.items()),
+        *(f"Prompt for {fk}={pf.name}" for fk, pf in plan.prompt_by_faction.items()),
         f"plan ahead={plan.plan_ahead} "
         f"| strategist thinking={plan.strategic_thinking} | memory from={plan.memory_from or 'this run'}"
         f" | player turn={plan.player_seconds:g}s",
@@ -513,7 +524,8 @@ def run(plan: Plan, *, kill_running: bool) -> int:
         _save_snapshot(init_state, plan.factions, snapshots_dir)
 
         primary, *others = plan.factions
-        additional = {fk: (plan.prompt_file, memory_dir / f"{fk}.json") for fk in others}
+        primary_prompt = plan.prompt_by_faction.get(primary, plan.prompt_file)
+        additional = {fk: (plan.prompt_by_faction.get(fk, plan.prompt_file), memory_dir / f"{fk}.json") for fk in others}
         ai_map = {fk: plan.ai_by_faction.get(fk, plan.ai) for fk in plan.factions}
         armed: set[str] = set()
 
@@ -564,7 +576,7 @@ def run(plan: Plan, *, kill_running: bool) -> int:
             try:
                 wt.watch_turns(
                     agent=plan.ai.agent, model=plan.ai.model, thinking=plan.ai.thinking,
-                    faction_key=primary, player_faction_key=player, prompt_file=plan.prompt_file,
+                    faction_key=primary, player_faction_key=player, prompt_file=primary_prompt,
                     memory_file=memory_dir / f"{primary}.json", additional_factions=additional,
                     ai_settings_by_faction=ai_map, chat_dir=chat_dir, max_steps=plan.max_steps,
                     auto_diplomacy="decline", auto_battle="autoresolve", continue_on_error=True,
@@ -622,6 +634,15 @@ def run(plan: Plan, *, kill_running: bool) -> int:
                 except Exception as exc2:  # noqa: BLE001
                     res = {"status": "timeout", "error": f"{exc} | after_escape: {exc2}"}
             status = str(res.get("status") or "")
+            if status == "blocked" and res.get("reason") == "button_end_turn_state_inactive":
+                # Attila / MK 1212 can still be in FactionTurnStart animations or spawning a start-of-turn popup.
+                _log(label, "End Turn button inactive (possible FactionTurnStart transition); waiting 6s and retrying...")
+                _skip_movie_if_paused(label)
+                time.sleep(6.0)
+                res = et_mod.run_end_turn(confirm_warning=True, auto_diplomacy="decline", auto_dilemma="last",
+                                          auto_battle="autoresolve", timeout_s=plan.end_turn_timeout,
+                                          poll_interval_s=0.8)
+                status = str(res.get("status") or "")
             if status in ("blocked", "blocked_after_click", "turn_did_not_advance_button_state_inactive"):
                 # Known ATTILA edge case: inactive End Turn button with no visible popup.
                 _log(label, f"End Turn returned {status}; recovering with force_end_turn...")
@@ -716,6 +737,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--model", help="Model name (default: config default for the default app, else the app's default).")
     p.add_argument("--thinking", help="Thinking level, e.g. none/low/medium/high.")
     p.add_argument("--prompt", help=f"Personality prompt file in ai_agent/faction_ai/prompts (default {DEFAULT_PROMPT}).")
+    p.add_argument("--prompt-for", action="append", metavar="FACTION=FILE",
+                   help="Personality prompt file for one faction (repeatable); others use --prompt.")
     p.add_argument("--used-mods", help="'keep' (current mod list), 'empty' (vanilla) or a used_mods.txt file to apply.")
     p.add_argument("--max-steps", type=int, default=config.MAX_TURN_STEPS, help="Re-plans per turn, 1-3 (default 3).")
     p.add_argument("--ai", action="append", metavar="FACTION=agent:model:thinking",

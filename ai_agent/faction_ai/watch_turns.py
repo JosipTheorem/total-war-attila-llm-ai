@@ -785,7 +785,7 @@ def handle_pending_diplomacy_request(
             turn_num = int(briefing.get("turn") or 0)
             since_turn = max(1, turn_num - max(0, config.CHAT_HISTORY_TURNS - 1)) if turn_num > 0 else None
             conversation = diplomatic_chat.thread(
-                chat_dir, faction_key, proposer, since_turn=since_turn, include_unread=True,
+                chat_dir, faction_key, proposer, since_turn=since_turn, until_turn=turn_num or None, include_unread=True,
             ) or None
 
         respond_kw: dict[str, Any] = {
@@ -963,7 +963,7 @@ def handle_pending_player_chat(
     turn_num = int(briefing.get("turn") or 0)
     since_turn = max(1, turn_num - max(0, config.CHAT_HISTORY_TURNS - 1)) if turn_num > 0 else None
     conversation = diplomatic_chat.thread(
-        chat_dir, faction_key, player_faction_key, since_turn=since_turn, include_unread=True,
+        chat_dir, faction_key, player_faction_key, since_turn=since_turn, until_turn=turn_num or None, include_unread=True,
     )
     new_messages = [
         {**msg, "turn": msg.get("turn") if msg.get("turn") is not None else (turn_num or None)}
@@ -1740,6 +1740,8 @@ def watch_turns(
     on_event_fn: Callable[[dict[str, Any]], None] | None = None,
     on_audit_fn: Callable[[dict[str, Any]], None] | None = None,
     on_player_turn_fn: Callable[[int], bool] | None = None,
+    expected_campaign_id: str | None = None,
+    read_campaign_id_fn: Callable[[], str | None] | None = None,
     verification_telemetry: bool = False,
     stop_event: threading.Event | None = None,
     pause_event: threading.Event | None = None,
@@ -3010,6 +3012,19 @@ def watch_turns(
                             armed_cmd_id = None
                         continue
                     if vm_reset_detected:
+                        if expected_campaign_id and read_campaign_id_fn is not None:
+                            try:
+                                live_cid = read_campaign_id_fn()
+                            except Exception:  # noqa: BLE001
+                                live_cid = expected_campaign_id
+                            if live_cid != expected_campaign_id:
+                                final_status = "campaign_changed"
+                                final_reason = "Loaded a different campaign save. Click Start / Attach for the new campaign."
+                                _log(
+                                    f"Detected a different campaign after Lua VM reset "
+                                    f"(expected {expected_campaign_id!r}, got {live_cid!r}); stopping cleanly."
+                                )
+                                break
                         if armed_cmd_id is not None and primary_faction not in pending:
                             pending[primary_faction] = armed_cmd_id
                         _clear_live_pending_in_lua(vm_reset_live_pending)
@@ -3041,6 +3056,19 @@ def watch_turns(
                         )
                         continue
                     if reloaded_turn is not None:
+                        if expected_campaign_id and read_campaign_id_fn is not None:
+                            try:
+                                live_cid = read_campaign_id_fn()
+                            except Exception:  # noqa: BLE001
+                                live_cid = expected_campaign_id
+                            if live_cid != expected_campaign_id:
+                                final_status = "campaign_changed"
+                                final_reason = "Loaded a different campaign save. Click Start / Attach for the new campaign."
+                                _log(
+                                    f"Detected a different campaign on turn drop to Turn {reloaded_turn} "
+                                    f"(expected {expected_campaign_id!r}, got {live_cid!r}); stopping cleanly without pruning chat."
+                                )
+                                break
                         if armed_cmd_id is not None and primary_faction not in pending:
                             pending[primary_faction] = armed_cmd_id
                         _clear_live_pending_in_lua(None)

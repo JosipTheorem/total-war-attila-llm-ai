@@ -421,7 +421,7 @@ def _order_batch(batch: Any) -> Any:
 
 
 _HISTORY_PHRASES = (
-    ("Unverified planner note — ", "Unverified: "),
+    ("Unverified planner note — ", "Planned: "),  # memories from before 29 Dec 2026
     ("(confirmed by the game; `treasury` already includes it)", "(confirmed, already in `treasury`)"),
 )
 
@@ -492,6 +492,18 @@ CHANGES_NOTE = (
 # ---------- the model's answer ----------
 
 MAX_RECRUIT_COUNT = 20  # a full army; the limit per turn is checked for every unit later
+
+
+def move_gold_out_of_actions(orders: Any) -> None:
+    """Read "offer_gold:900" written among a deal's `actions` as the gold field it stands for."""
+    for order in orders if isinstance(orders, list) else []:
+        if not isinstance(order, dict) or order.get("type") != "propose_deal" or not isinstance(order.get("actions"), list):
+            continue
+        for term in list(order["actions"]):
+            gold = re.fullmatch(r"(offer_gold|demand_gold)\s*[:=]\s*(\d+)", str(term).strip())
+            if gold:
+                order["actions"].remove(term)
+                order[gold[1]] = order.get(gold[1]) or int(gold[2])
 
 
 def expand_recruit_counts(orders: Any) -> Any:

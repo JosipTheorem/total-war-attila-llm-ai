@@ -921,7 +921,13 @@ local function click_ui_component(target_btn, target_snap, label, root)
     elseif not ok_c then
         return false, label .. " " .. click_method .. " error: " .. tostring(ret_c), nil
     elseif ret_c == false then
-        return false, label .. " " .. click_method .. " returned false", nil
+        return false, label .. " " .. click_method .. " returned false", {
+            clicked = false,
+            method = click_method,
+            button = target_snap,
+            pos = pos_info,
+            ret = ret_c,
+        }
     end
     return true, label .. ": clicked " .. tostring(target_snap and target_snap.id) .. " via " .. click_method, {
         clicked = true,
@@ -2758,8 +2764,8 @@ local function run_single_action(cm, model, world, action)
                     else
                         local c_ok, c_msg, c_ret = click_ui_component(target_btn, target_snap, panel_name, root)
                         ok_call = c_ok
-                        if c_ok and type(c_ret) == "table" then
-                            detail = c_msg .. " (" .. choice .. ")"
+                        if type(c_ret) == "table" then
+                            detail = c_ok and (c_msg .. " (" .. choice .. ")") or c_msg
                             c_ret.panel = panel_name
                             c_ret.container = matched_container
                             c_ret.choice = choice
@@ -2876,19 +2882,66 @@ local function run_single_action(cm, model, world, action)
                         detail = "appoint_new_general visible but no clickable confirm button found; tree=" .. describe_visible_tree(ang_comp, ui_ctor, nil, 4)
                     end
                 else
-                    local req_rows = collect_required_event_rows(root, ui_ctor)
-                    if #req_rows > 0 then
-                        local row = req_rows[1]
-                        local c_ok, c_msg, c_ret = click_ui_component(row.comp, row.snap, "events_dropdown", root)
-                        ok_call = c_ok
-                        detail = c_msg .. " (opened_required_event)"
-                        if c_ok and type(c_ret) == "table" then
-                            c_ret.panel = "events_dropdown"
-                            c_ret.opened_required_event = true
-                            res.return_value = c_ret
+                    local pope_comp = find_ui_component(root, "pope_conclave_holder")
+                    local pope_snap = read_component_snapshot(pope_comp)
+                    local handled_pope = false
+                    if pope_comp and pope_snap.found and pope_snap.visible == true then
+                        local pbtn, psnap = find_visible_clickable_in_tree(
+                            pope_comp,
+                            ui_ctor,
+                            { "button_vote", "button_confirm", "button_ok", "button_tick", "button_accept", "button_close", "choice_button" },
+                            nil,
+                            6
+                        )
+                        if pbtn and psnap then
+                            local c_ok, c_msg, c_ret = click_ui_component(pbtn, psnap, "pope_conclave_holder", root)
+                            ok_call = c_ok
+                            detail = c_msg .. " (pope_conclave_holder:" .. tostring(psnap.id) .. ")"
+                            if c_ok and type(c_ret) == "table" then
+                                c_ret.panel = "pope_conclave_holder"
+                                c_ret.opened_required_event = true
+                                res.return_value = c_ret
+                            end
+                            handled_pope = c_ok
                         end
-                    else
-                        detail = "no open event_dilemma, appoint_new_general, or pending requires_response event row"
+                    end
+                    if not handled_pope then
+                        local req_rows = collect_required_event_rows(root, ui_ctor)
+                        if #req_rows > 0 then
+                            local row = req_rows[1]
+                            local c_ok, c_msg, c_ret = click_ui_component(row.comp, row.snap, "events_dropdown", root)
+                            if not c_ok then
+                                -- Try clicking the first interactive child inside the required event row
+                                local rbtn, rsnap = find_visible_clickable_in_tree(
+                                    row.comp,
+                                    ui_ctor,
+                                    { "button", "icon", "button_open", "button_ok", "choice_button", "event_button" },
+                                    nil,
+                                    4
+                                )
+                                if rbtn and rsnap then
+                                    c_ok, c_msg, c_ret = click_ui_component(rbtn, rsnap, "events_dropdown_child", root)
+                                end
+                            end
+                            ok_call = c_ok
+                            local extra = ""
+                            if not c_ok then
+                                extra = "; row_tree=" .. describe_visible_tree(row.comp, ui_ctor, nil, 3)
+                                if pope_comp and pope_snap.found and pope_snap.visible == true then
+                                    extra = extra .. "; pope_tree=" .. describe_visible_tree(pope_comp, ui_ctor, nil, 4)
+                                end
+                            end
+                            detail = c_msg .. " (opened_required_event)" .. extra
+                            if c_ok and type(c_ret) == "table" then
+                                c_ret.panel = "events_dropdown"
+                                c_ret.opened_required_event = true
+                                res.return_value = c_ret
+                            end
+                        else
+                            local ptree = (pope_comp and pope_snap.found and pope_snap.visible == true)
+                                and ("; pope_tree=" .. describe_visible_tree(pope_comp, ui_ctor, nil, 4)) or ""
+                            detail = "no open event_dilemma, appoint_new_general, or pending requires_response event row" .. ptree
+                        end
                     end
                 end
             end

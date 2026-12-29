@@ -88,6 +88,7 @@ def find_claude() -> str:
 
     home = Path.home()
     appdata = Path(os.environ.get("APPDATA", str(home / "AppData/Roaming")))
+    winget = Path(os.environ.get("LOCALAPPDATA", str(home / "AppData/Local"))) / "Microsoft" / "WinGet"
     for path in (
         home / ".local" / "bin" / "claude.exe",
         home / ".local" / "bin" / "claude",
@@ -95,6 +96,8 @@ def find_claude() -> str:
         home / ".claude" / "local" / "claude.cmd",
         home / ".claude" / "local" / "claude",
         appdata / "npm" / "claude.cmd",
+        winget / "Links" / "claude.exe",
+        *(winget / "Packages").glob("Anthropic.ClaudeCode_*/claude.exe"),
     ):
         if path.is_file():
             return str(path)

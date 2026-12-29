@@ -515,7 +515,7 @@ def _order_schema_text(
 ) -> str:
     r_sfx = ', "reason": "why"' if debug_reasons else ""
     short = config.COMPACT_PROMPT_TEXT
-    count_field, zero_gold = (',"count":2', "") if short else ("", ',"offer_gold":0,"demand_gold":0')
+    count_field, zero_gold = (',"count":2', ',"offer_gold":0') if short else ("", ',"offer_gold":0,"demand_gold":0')
     if native_construction:
         include_repair = include_redevelop_military = False
     examples = [
@@ -1178,6 +1178,7 @@ def _strip_json_fences(raw_text: str) -> dict[str, Any]:
         raise ValueError(f"Expected a JSON object from AI, got: {raw_text[:200]!r}")
     if isinstance(parsed.get("orders"), list):
         parsed["orders"] = prompt_format.expand_recruit_counts(parsed["orders"])
+        prompt_format.move_gold_out_of_actions(parsed["orders"])
     return parsed
 
 

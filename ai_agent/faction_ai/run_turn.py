@@ -15,6 +15,7 @@ import sys
 import threading
 import time
 import uuid
+from collections import Counter
 from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
@@ -1082,11 +1083,14 @@ def _order_receipt_summary(
         locations = f" (affected slots: {', '.join(failed_slots)})" if failed_slots else ""
         summaries.append(f"{label} results — {', '.join(counts)}{locations}.")
     if rejected_orders:
-        labels = dict.fromkeys(
-            str((item["order"] if isinstance(item.get("order"), dict) else {}).get("type") or "invalid order")
+        refused = Counter(
+            (str((item["order"] if isinstance(item.get("order"), dict) else {}).get("type") or "invalid order"),
+             str(item.get("reason") or "refused").removeprefix("not sent: ")[:90])
             for item in rejected_orders
         )
-        summaries.append(f"Validation blocked {len(rejected_orders)} ({', '.join(list(labels)[:5])}).")
+        summaries.append("Not done: " + "; ".join(
+            f"{n}x {kind} ({why})" for (kind, why), n in refused.most_common(3)
+        ) + (f"; {len(refused) - 3} more" if len(refused) > 3 else "") + ".")
 
     other_failures = dict.fromkeys(
         str(result.get("type") or "unknown")
@@ -1101,17 +1105,6 @@ def _order_receipt_summary(
     )
     if confirmed:
         summaries.append(f"Verified in writer state for {', '.join(confirmed)}.")
-
-    dispatched = dict.fromkeys(
-        str(result["type"]) for result in results
-        if result.get("ok") is True and result.get("confirmed") is not True
-        and result.get("type") in (
-            "move_to", "attack", "force_declare_war", "force_make_peace",
-            "faction_offers_peace_to_other_faction", "instantly_dismantle_building",
-        )
-    )
-    if dispatched:
-        summaries.append(f"Dispatch acknowledgments for {', '.join(dispatched)}. Check game state for outcomes.")
 
     for fact in combat_updates[-3:]:
         target = fact.get("target") or fact.get("target_region") or fact.get("target_cqi") or "target"
@@ -3296,6 +3289,7 @@ def run_faction_turn(
                     busy_slots=turn_constructing_slots,
                 )
             economy_orders, economy_waiting, review_prompt = settled["economy"], settled["waiting"], settled["prompt"]
+            rejected_orders.extend(settled["skipped"])
             audited_economy_orders = list(economy_orders)
             if (
                 execute
@@ -4523,7 +4517,7 @@ def run_faction_turn(
     if receipt_summary or (isinstance(planner_note, str) and planner_note.strip()):
         final_memory_update = dict(final_memory_update or {})
         final_memory_update["turn_note"] = (
-            f"{receipt_summary} Unverified planner note — {planner_note}".strip()
+            f"{receipt_summary} Planned: {planner_note}".strip()
             if isinstance(planner_note, str) and planner_note.strip() else receipt_summary
         )
 

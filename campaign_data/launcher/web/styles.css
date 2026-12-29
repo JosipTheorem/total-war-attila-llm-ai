@@ -1502,6 +1502,179 @@ html, body {
 .rivals-item { display: flex; padding: 8px 12px; }
 .rivals-item:hover { background: var(--bg-hover); }
 
+/* System Doctor Modal */
+.doctor-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.doctor-banner {
+  padding: 11px 14px;
+  border-radius: var(--radius-md);
+  font-size: 13.5px;
+  font-weight: 600;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-inset);
+  color: var(--text-primary);
+}
+.doctor-banner.tone-good {
+  background: var(--good-bg);
+  border-color: var(--good-border);
+  color: var(--good-text);
+}
+.doctor-banner.tone-warn {
+  background: var(--warn-bg);
+  border-color: var(--warn-border);
+  color: var(--warn-text);
+}
+.doctor-banner.tone-error {
+  background: var(--err-bg);
+  border-color: var(--err-border);
+  color: var(--err-text);
+}
+
+.doctor-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.doctor-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.doctor-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-inset);
+}
+.doctor-card.status-ok {
+  border-color: rgba(114, 224, 174, 0.2);
+}
+.doctor-card.status-warn {
+  border-color: rgba(246, 198, 108, 0.28);
+}
+.doctor-card.status-error {
+  border-color: rgba(245, 130, 140, 0.28);
+}
+
+.doctor-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.doctor-card-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.doctor-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  font-size: 12px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+.doctor-icon.status-ok {
+  background: var(--good-bg);
+  color: var(--good-text);
+  border: 1px solid var(--good-border);
+}
+.doctor-icon.status-warn {
+  background: var(--warn-bg);
+  color: var(--warn-text);
+  border: 1px solid var(--warn-border);
+}
+.doctor-icon.status-error {
+  background: var(--err-bg);
+  color: var(--err-text);
+  border: 1px solid var(--err-border);
+}
+
+.doctor-name {
+  font-weight: 600;
+  font-size: 13.5px;
+  color: var(--text-primary);
+}
+
+.doctor-sub {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.doctor-detail {
+  font-size: 12px;
+  color: var(--text-secondary);
+  padding-left: 32px;
+  word-break: break-word;
+}
+
+.doctor-diag, .doctor-fix {
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  padding-left: 32px;
+  line-height: 1.45;
+}
+.doctor-diag strong, .doctor-fix strong {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.doctor-cmd-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-left: 32px;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  background: rgba(6, 9, 13, 0.72);
+  border: 1px solid var(--border-subtle);
+}
+
+.doctor-cmd-code {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--gold-bright);
+  overflow-x: auto;
+  white-space: nowrap;
+}
+
+.doctor-copy-btn {
+  flex-shrink: 0;
+  min-width: 68px;
+}
+
+.doctor-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding-left: 32px;
+  margin-top: 2px;
+}
+
+.doctor-url-hint {
+  font-size: 12px;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+}
+
 /* F9 Overlay Specific Styles */
 body.overlay-body {
   background: rgba(12, 16, 22, 0.96);

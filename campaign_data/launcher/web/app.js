@@ -420,6 +420,11 @@
       syncSettingsModal(state);
     }
 
+    // 7b. System Doctor Modal (keep synced if open)
+    if (!$("modal-doctor").classList.contains("hidden")) {
+      renderDoctor(state);
+    }
+
     // 8. Edit Faction live model refresh
     if (!$("modal-edit-faction").classList.contains("hidden")) {
       $("ef-model-status").textContent = state.model_status || "";
@@ -528,6 +533,7 @@
         })
       )
     );
+    const isCustomCount = s.count !== null && s.count !== undefined && !s.counts.includes(s.count);
     $("simple-count").replaceChildren(
       ...s.counts.map((n) =>
         choiceButton({
@@ -537,6 +543,32 @@
           onClick: () => chooseSimple({ count: n }),
         })
       ),
+      choiceButton({
+        name: isCustomCount ? String(s.count) : "Custom…",
+        detail: isCustomCount ? "custom nearby" : "any number",
+        selected: isCustomCount,
+        onClick: async () => {
+          const maxN = s.max_count || 20;
+          const raw = await showDialog({
+            title: "How many nearby rivals?",
+            message: `Enter how many of the biggest factions around you the AI should play (1–${maxN}).`,
+            mode: "prompt",
+            initialValue: String(s.count || 4),
+            okText: "Apply",
+          });
+          if (raw === null) return;
+          const parsed = Number.parseInt(String(raw).trim(), 10);
+          if (!Number.isInteger(parsed) || parsed < 1 || parsed > maxN || String(parsed) !== String(raw).trim()) {
+            await showDialog({
+              title: "Invalid number",
+              message: `Please enter a whole number between 1 and ${maxN}.`,
+              mode: "info",
+            });
+            return;
+          }
+          await chooseSimple({ count: parsed });
+        },
+      }),
       choiceButton({
         name: "I choose…",
         detail: s.picked.length ? `${s.picked.length} chosen` : "pick factions",
@@ -1248,6 +1280,219 @@
     delBtn.disabled = !state.can_delete_profile;
   }
 
+  // ==================== SYSTEM DOCTOR MODAL ====================
+
+  async function copyTextToClipboard(text) {
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch (_) {
+      // Fallback below for restricted WebView2 contexts
+    }
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand("copy");
+      document.body.removeChild(ta);
+      return ok;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function formatDoctorText(report) {
+    const icons = { ok: "✓", warn: "!", error: "✕" };
+    const lines = ["ATTILA LLM AI doctor", report.headline || "", "", "AI Providers:"];
+    for (const item of report.ai_checks || []) {
+      const ic = icons[item.status] || "?";
+      lines.push(`  ${ic} ${item.name}: ${item.summary}${item.detail ? ` (${item.detail})` : ""}`);
+      if (item.status !== "ok") {
+        if (item.diagnosis) lines.push(`      Cause: ${item.diagnosis}`);
+        if (item.fix) lines.push(`      Fix:   ${item.fix}`);
+        if (item.command) lines.push(`      Run:   ${item.command}`);
+      }
+    }
+    if ((report.game_checks || []).length) {
+      lines.push("", "Game & Bridge:");
+      for (const item of report.game_checks) {
+        const ic = icons[item.status] || "?";
+        lines.push(`  ${ic} ${item.name}: ${item.summary}`);
+        if (item.status !== "ok") {
+          if (item.diagnosis) lines.push(`      Cause: ${item.diagnosis}`);
+          if (item.fix) lines.push(`      Fix:   ${item.fix}`);
+          if (item.command) lines.push(`      Run:   ${item.command}`);
+        }
+      }
+    }
+    return lines.join("\n");
+  }
+
+  function buildDoctorCard(item, state) {
+    const icons = { ok: "✓", warn: "!", error: "✕" };
+    const card = document.createElement("div");
+    card.className = `doctor-card status-${item.status}`;
+
+    const head = document.createElement("div");
+    head.className = "doctor-card-head";
+
+    const titleWrap = document.createElement("div");
+    titleWrap.className = "doctor-card-title-wrap";
+    const icon = document.createElement("span");
+    icon.className = `doctor-icon status-${item.status}`;
+    icon.textContent = icons[item.status] || "?";
+    const nameBlock = document.createElement("div");
+    const nameEl = document.createElement("div");
+    nameEl.className = "doctor-name";
+    nameEl.textContent = item.name;
+    nameBlock.appendChild(nameEl);
+    if (item.subtitle) {
+      const subEl = document.createElement("div");
+      subEl.className = "doctor-sub";
+      subEl.textContent = item.subtitle;
+      nameBlock.appendChild(subEl);
+    }
+    titleWrap.append(icon, nameBlock);
+
+    const pill = document.createElement("span");
+    const pillTone = item.status === "ok" ? "badge-good" : item.status === "warn" ? "badge-warning" : "badge-error";
+    pill.className = `badge ${pillTone}`;
+    pill.textContent = item.summary;
+    head.append(titleWrap, pill);
+    card.appendChild(head);
+
+    if (item.detail && item.status === "ok") {
+      const det = document.createElement("div");
+      det.className = "doctor-detail";
+      det.textContent = item.detail;
+      card.appendChild(det);
+    }
+
+    if (item.status !== "ok") {
+      if (item.diagnosis) {
+        const diag = document.createElement("div");
+        diag.className = "doctor-diag";
+        const lbl = document.createElement("strong");
+        lbl.textContent = "Cause: ";
+        diag.append(lbl, document.createTextNode(item.diagnosis));
+        card.appendChild(diag);
+      }
+      if (item.fix) {
+        const fix = document.createElement("div");
+        fix.className = "doctor-fix";
+        const lbl = document.createElement("strong");
+        lbl.textContent = "How to fix: ";
+        fix.append(lbl, document.createTextNode(item.fix));
+        card.appendChild(fix);
+      }
+      if (item.command) {
+        const box = document.createElement("div");
+        box.className = "doctor-cmd-box";
+        const code = document.createElement("code");
+        code.className = "doctor-cmd-code";
+        code.textContent = item.command;
+        const copyBtn = document.createElement("button");
+        copyBtn.type = "button";
+        copyBtn.className = "btn btn-secondary btn-sm doctor-copy-btn";
+        copyBtn.textContent = "Copy";
+        copyBtn.addEventListener("click", async () => {
+          const ok = await copyTextToClipboard(item.command);
+          copyBtn.textContent = ok ? "Copied ✓" : "Failed";
+          setTimeout(() => { copyBtn.textContent = "Copy"; }, 1400);
+        });
+        box.append(code, copyBtn);
+        card.appendChild(box);
+      }
+      if (item.action || item.url) {
+        const actions = document.createElement("div");
+        actions.className = "doctor-actions";
+        if (item.action === "install_bridge") {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "btn btn-primary btn-sm";
+          btn.textContent = item.action_label || "Fix / Install Bridge";
+          btn.disabled = !state.action_states.setup_idle;
+          btn.addEventListener("click", () => confirmBridgeAndRun("install"));
+          actions.appendChild(btn);
+        } else if (item.action === "enable_vanilla") {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "btn btn-secondary btn-sm";
+          btn.textContent = item.action_label || "Allow Vanilla / Empty Mods";
+          btn.disabled = !state.action_states.setup_idle;
+          btn.addEventListener("click", async () => {
+            const res = await api().enable_vanilla_quick();
+            if (res.ok && res.state) applyState(res.state);
+          });
+          actions.appendChild(btn);
+        }
+        if (item.url) {
+          const urlHint = document.createElement("span");
+          urlHint.className = "doctor-url-hint";
+          urlHint.textContent = `Download: ${item.url}`;
+          actions.appendChild(urlHint);
+        }
+        card.appendChild(actions);
+      }
+    }
+    return card;
+  }
+
+  function renderDoctor(state) {
+    const running = Boolean(state.doctor_running);
+    const report = state.doctor_report;
+    const banner = $("doctor-banner");
+    const rerunBtn = $("btn-doctor-rerun");
+    const copyBtn = $("btn-doctor-copy");
+    rerunBtn.disabled = running;
+    rerunBtn.textContent = running ? "Checking…" : "↻ Re-run Doctor";
+    copyBtn.disabled = !report;
+
+    if (running && !report) {
+      banner.className = "doctor-banner tone-neutral";
+      banner.textContent = "Checking all AI apps, logins, and game setup…";
+      $("doctor-ai-list").innerHTML = "";
+      $("doctor-game-list").innerHTML = "";
+      return;
+    }
+    if (!report) {
+      banner.className = "doctor-banner tone-neutral";
+      banner.textContent = "Click Re-run Doctor to inspect your AI apps and game bridge.";
+      return;
+    }
+
+    const tone = report.headline_tone || "neutral";
+    banner.className = `doctor-banner tone-${tone}`;
+    banner.textContent = running ? `${report.headline} (re-checking…)` : report.headline;
+
+    const aiList = $("doctor-ai-list");
+    aiList.replaceChildren(...(report.ai_checks || []).map((item) => buildDoctorCard(item, state)));
+
+    const gameList = $("doctor-game-list");
+    const gameChecks = report.game_checks || [];
+    if (gameChecks.length) {
+      gameList.replaceChildren(...gameChecks.map((item) => buildDoctorCard(item, state)));
+    } else {
+      const note = document.createElement("div");
+      note.className = "doctor-detail";
+      note.textContent = "Game preflight checks have not run yet — click Refresh in the top bar to check Attila and the bridge.";
+      gameList.replaceChildren(note);
+    }
+  }
+
+  async function openDoctorModal(runFresh) {
+    openModal("modal-doctor");
+    if (S) renderDoctor(S);
+    if (runFresh || !S || !S.doctor_report) {
+      await api().run_doctor(true);
+    }
+  }
+
   // ==================== EDIT FACTION MODAL ====================
 
   async function openEditFactionModal(key) {
@@ -1481,6 +1726,18 @@
     $("btn-open-settings").addEventListener("click", () => {
       if (S) syncSettingsModal(S);
       openModal("modal-settings");
+    });
+
+    $("btn-open-doctor").addEventListener("click", () => openDoctorModal(true));
+    $("btn-doctor-rerun").addEventListener("click", async () => {
+      await api().run_doctor(true);
+    });
+    $("btn-doctor-copy").addEventListener("click", async () => {
+      if (!S || !S.doctor_report) return;
+      const ok = await copyTextToClipboard(formatDoctorText(S.doctor_report));
+      const btn = $("btn-doctor-copy");
+      btn.textContent = ok ? "Copied ✓" : "Copy failed";
+      setTimeout(() => { btn.textContent = "Copy Report"; }, 1600);
     });
 
     $("btn-refresh-all").addEventListener("click", async () => {
@@ -1882,11 +2139,8 @@
 
     $("btn-refresh-models").addEventListener("click", () => api().refresh_models());
     $("btn-why-missing").addEventListener("click", () => {
-      showDialog({
-        title: "Model discovery",
-        message: (S && S.model_errors) || "Every CLI answered.",
-        mode: "info",
-      });
+      closeModal("modal-settings");
+      openDoctorModal(true);
     });
 
     $("btn-open-memory-limits").addEventListener("click", openMemoryLimitsModal);

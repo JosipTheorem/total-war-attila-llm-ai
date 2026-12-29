@@ -20,6 +20,7 @@ PROFILE_ID = "simple-mode"
 MODES = ("simple", "advanced")
 RIVAL_COUNTS = profiles.AUTO_RIVAL_COUNTS
 MAX_PICKED = 10
+MAX_AUTO_RIVALS = 20
 MAX_REMEMBERED_CAMPAIGNS = 20
 
 AI_NAMES = {
@@ -63,6 +64,12 @@ def _prefs_file() -> Path:
     return profiles.DATA_DIR / "simple_mode.json"
 
 
+def _valid_rival_count(value: Any) -> int | None:
+    if type(value) is int and 1 <= value <= MAX_AUTO_RIVALS:
+        return value
+    return None
+
+
 def load_prefs() -> dict[str, Any]:
     try:
         raw = json.loads(_prefs_file().read_text(encoding="utf-8"))
@@ -70,10 +77,11 @@ def load_prefs() -> dict[str, Any]:
         raw = {}
     raw = raw if isinstance(raw, dict) else {}
     picked, last = raw.get("picked"), raw.get("last_rivals")
+    saved_count = _valid_rival_count(raw.get("count"))
     return {
         "mode": raw.get("mode") if raw.get("mode") in MODES else "simple",
         "ai": raw.get("ai") if raw.get("ai") in AI_NAMES else None,
-        "count": raw.get("count") if raw.get("count") in RIVAL_COUNTS else profiles.AUTO_RIVALS,
+        "count": saved_count if saved_count is not None else profiles.AUTO_RIVALS,
         "style": raw.get("style") if raw.get("style") in STYLE_NAMES else "mixed",
         "picked": [key for key in picked if isinstance(key, str)][:MAX_PICKED] if isinstance(picked, list) else [],
         "last_rivals": {
@@ -211,8 +219,10 @@ class SimpleModeMixin:
             if "ai" in patch and patch["ai"] in AI_NAMES:
                 self.prefs["ai"] = patch["ai"]
                 self._sync_simple_ai_unlocked()
-            if "count" in patch and patch["count"] in RIVAL_COUNTS:
-                self.prefs["count"], self.prefs["picked"] = patch["count"], []
+            if "count" in patch:
+                valid_count = _valid_rival_count(patch["count"])
+                if valid_count is not None:
+                    self.prefs["count"], self.prefs["picked"] = valid_count, []
             if "style" in patch and patch["style"] in STYLE_NAMES:
                 self.prefs["style"] = patch["style"]
             if isinstance(patch.get("picked"), list):
@@ -417,6 +427,7 @@ class SimpleModeMixin:
                 )
             ) if ai_ready else "",
             "counts": list(RIVAL_COUNTS),
+            "max_count": MAX_AUTO_RIVALS,
             "count": None if self.prefs["picked"] else self.prefs["count"],
             "picked": [self._faction_name(key) for key in self.prefs["picked"]],
             "styles": [{"id": key, "name": name, "detail": detail} for key, (name, detail) in STYLE_NAMES.items()],

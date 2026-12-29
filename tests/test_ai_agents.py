@@ -44,11 +44,18 @@ class TestCodexAgent(unittest.TestCase):
     def setUp(self) -> None:
         _patch_cli_probes(self)
 
+    def _without_store_app(self) -> None:
+        for name, value in (("_store_codex_from_registry", []), ("_store_codex_from_powershell", None)):
+            patcher = mock.patch.object(codex_client, name, return_value=value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
     def test_find_codex_uses_path_first(self) -> None:
         with mock.patch.object(codex_client.shutil, "which", return_value="C:/bin/codex.exe"):
             self.assertEqual(codex_client.find_codex(), "C:/bin/codex.exe")
 
     def test_find_codex_discovers_windows_fallback(self) -> None:
+        self._without_store_app()
         with tempfile.TemporaryDirectory() as td:
             home = Path(td)
             exe = home / ".codex" / ".sandbox-bin" / "codex.exe"
@@ -56,14 +63,15 @@ class TestCodexAgent(unittest.TestCase):
             exe.write_bytes(b"MZ")
             with mock.patch.object(codex_client.shutil, "which", return_value=None), mock.patch.object(
                 codex_client.Path, "home", return_value=home
-            ):
+            ), mock.patch.dict(codex_client.os.environ, {"LOCALAPPDATA": td, "CODEX_HOME": td}):
                 self.assertEqual(codex_client.find_codex(), str(exe))
 
     def test_find_codex_fails_when_missing(self) -> None:
+        self._without_store_app()
         with tempfile.TemporaryDirectory() as td:
             with mock.patch.object(codex_client.shutil, "which", return_value=None), mock.patch.object(
                 codex_client.Path, "home", return_value=Path(td)
-            ), mock.patch.dict(codex_client.os.environ, {"APPDATA": td}):
+            ), mock.patch.dict(codex_client.os.environ, {"APPDATA": td, "LOCALAPPDATA": td, "CODEX_HOME": td}):
                 with self.assertRaises(FileNotFoundError):
                     codex_client.find_codex()
 

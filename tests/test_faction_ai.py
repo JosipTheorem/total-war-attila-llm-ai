@@ -1595,10 +1595,9 @@ class TestRunTurn(unittest.TestCase):
             {"type": "instantly_dismantle_building", "ok": False, "message": "has_building=true"},
         ]}]
         results = rt._extract_immediate_results(acks)
-        note = rt._order_receipt_summary(results, [{"order": {"type": "recruit_unit"}}])
-        self.assertIn("Validation blocked 1 (recruit_unit)", note)
+        note = rt._order_receipt_summary(results, [{"order": {"type": "recruit_unit"}, "reason": "not sent: the target retreated"}] * 3)
+        self.assertIn("Not done: 3x recruit_unit (the target retreated).", note)
         self.assertIn("Writer reported failure for instantly_dismantle_building", note)
-        self.assertIn("Dispatch acknowledgments for move_to, force_declare_war", note)
         compact, = mem._compact_order_results([{"immediate_results": results}])
         self.assertNotIn("succeeded", compact)
         self.assertEqual(len(compact["dispatched"]), 2)
@@ -1958,7 +1957,7 @@ class TestMidTurnAndWatchTurns(unittest.TestCase):
             receipt = "Construction results — 1 started, 1 rejected by Attila (affected slots: att_reg_eildon:1)."
             self.assertEqual(out["thought_summary"], f"{receipt} Model plan — Queued industry in slot 1")
             saved_mem = mem.load_memory(mem_path, "mk_fact_scotland")
-            self.assertTrue(saved_mem["recent_history"][-1].endswith(f"{receipt} Unverified planner note — Queued industry Later: Queued both projects"))
+            self.assertTrue(saved_mem["recent_history"][-1].endswith(f"{receipt} Planned: Queued industry Later: Queued both projects"))
             self.assertEqual(saved_mem["locked_slots"].get("att_reg_eildon:1"), "mk_bld_weskingdoms_castle_1")
 
     def _run_two_step_build_turn(self, *, live_refresh: bool) -> tuple[dict, list[str]]:
@@ -2691,6 +2690,25 @@ class TestNavalAndForceManagement(unittest.TestCase):
         p_debug = pl.build_turn_prompt("Be bold.", m, brief, debug_reasons=True)
         self.assertNotIn('"reason":"why"', p_compact)
         self.assertIn('"reason": "why"', p_debug)
+
+    def test_destroyed_faction_is_eliminated_and_landless_one_made_peace(self) -> None:
+        names = {k: {"name": k, "total_regions": 0, "treaties": []} for k in ("dead", "horde")}
+        memory = {
+            "_prev_snapshot": {"turn": 4, "armies": {}, "regions": {}, "at_war_with": ["dead", "horde"], "notable": names},
+            "declined_deals": {"dead:peace": {"last_turn": 4}, "horde:peace": {"last_turn": 4}},
+        }
+        briefing = {"turn": 5, "our_faction": {"key": "us"}, "notable_factions": []}
+        updated = mem.record_turn_observations(
+            memory, briefing, turn=5, state={"factions": [{"key": "us"}, {"key": "horde"}]})
+        self.assertEqual(updated["milestones"], ["T5: dead eliminated", "T5: Peace with horde"])
+        self.assertEqual(list(updated["declined_deals"]), ["horde:peace"])
+
+    def test_gold_written_among_deal_actions_becomes_the_gold_field(self) -> None:
+        from ai_agent.faction_ai.prompt_format import move_gold_out_of_actions
+
+        orders = [{"type": "propose_deal", "actions": ["non_aggression_pact", "offer_gold:900"]}]
+        move_gold_out_of_actions(orders)
+        self.assertEqual(orders, [{"type": "propose_deal", "actions": ["non_aggression_pact"], "offer_gold": 900}])
 
     def test_long_term_memory_milestones_declined_deals_and_lessons(self) -> None:
         st1 = _sample_state()

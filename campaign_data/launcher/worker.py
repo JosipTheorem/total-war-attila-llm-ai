@@ -284,6 +284,7 @@ class SessionWorker:
         self.profile: profiles.Profile | None = None
         self.player: str | None = None
         self.campaign: str | None = None
+        self.campaign_id: str | None = None
         self.process: GameProcess | None = None
         self.lease: contextlib.ExitStack | None = None
         self.recovery: dict[str, Any] = {}
@@ -477,6 +478,7 @@ class SessionWorker:
         with self.lock:
             self.player = None
             self.campaign = None
+            self.campaign_id = None
             self.profile = None
             self.rivals = self.next_profile = None
             self.recovery = {}
@@ -674,10 +676,19 @@ class SessionWorker:
     def _bind_campaign_memory(self, profile: profiles.Profile, state: dict[str, Any]) -> str:
         """Pick the attached campaign's memory slot (campaign ID in the save, else region fingerprint)."""
         assert self.process is not None
+        folder = profile.folder(self.data_dir)
         with self.slot_lock:
             result = campaign_slots.resolve_campaign(
-                profile.folder(self.data_dir), state, read_id=self._read_campaign_id, write_id=self._write_campaign_id,
+                folder, state, read_id=self._read_campaign_id, write_id=self._write_campaign_id,
             )
+            current_turn = state.get("turn")
+            if isinstance(current_turn, int) and not isinstance(current_turn, bool) and current_turn > 0:
+                chat_dir = folder / "chat"
+                if diplomatic_chat.max_recorded_turn(chat_dir) > current_turn:
+                    diplomatic_chat.prune_future_turns(chat_dir, current_turn)
+        with self.lock:
+            cid = result.get("campaign_id")
+            self.campaign_id = cid if isinstance(cid, str) and cid else None
         self.emit("campaign_slot", **result)
         return result["how"]
 
@@ -943,6 +954,8 @@ class SessionWorker:
                 stop_event=self.stop, pause_event=self.pause, is_running_fn=self.process.running,
                 on_event_fn=on_event, on_turn_fn=on_turn,
                 on_audit_fn=record_audit, on_player_turn_fn=self._rivals_need_change,
+                expected_campaign_id=self.campaign_id,
+                read_campaign_id_fn=(lambda: self._read_campaign_id(attempts=1)) if self.campaign_id else None,
                 include_faction_lore=profile.include_faction_lore, game_root=profile.game_root,
                 directed_movement=profile.directed_movement,
                 native_construction=profile.construction == "native",

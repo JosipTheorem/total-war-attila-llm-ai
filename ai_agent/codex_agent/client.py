@@ -174,6 +174,62 @@ def _read_cli_output(cmd: list[str], timeout: float = 20.0, *, include_stderr: b
     return f"{out or ''}\n{err or ''}"
 
 
+_STORE_PACKAGES_KEY = (
+    r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages"
+)
+_store_powershell_hit: Path | None = None
+
+
+def _store_codex_from_registry() -> list[Path]:
+    """codex.exe inside the Microsoft Store Codex app, newest version first (its folder is never on PATH)."""
+    if os.name != "nt":
+        return []
+    import winreg
+
+    found: list[tuple[list[int], Path]] = []
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _STORE_PACKAGES_KEY) as packages:
+            for index in range(winreg.QueryInfoKey(packages)[0]):
+                name = winreg.EnumKey(packages, index)
+                if not name.startswith("OpenAI.Codex_"):
+                    continue
+                try:
+                    with winreg.OpenKey(packages, name) as package:
+                        root = str(winreg.QueryValueEx(package, "PackageRootFolder")[0])
+                except OSError:
+                    continue
+                version = [int(part) for part in re.findall(r"\d+", name.split("_")[1])]
+                found.append((version, Path(root) / "app" / "resources" / "codex.exe"))
+    except OSError:
+        return []
+    return [path for _, path in sorted(found, reverse=True)]
+
+
+def _store_codex_from_powershell() -> Path | None:
+    """Ask Windows itself for the Store app folder. Slow, so it is the last resort and a hit is remembered."""
+    global _store_powershell_hit
+    if os.name != "nt":
+        return None
+    if _store_powershell_hit is not None and _store_powershell_hit.is_file():
+        return _store_powershell_hit
+    _store_powershell_hit = None
+    try:
+        result = _ORIG_SUBPROCESS_RUN(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+             "(Get-AppxPackage -Name OpenAI.Codex).InstallLocation"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15,
+            stdin=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    for line in (result.stdout or "").splitlines():
+        path = Path(line.strip()) / "app" / "resources" / "codex.exe"
+        if line.strip() and path.is_file():
+            _store_powershell_hit = path
+            return path
+    return None
+
+
 def find_codex() -> str:
     """Find the official codex CLI on PATH or common Windows locations."""
     found = shutil.which("codex")
@@ -181,18 +237,37 @@ def find_codex() -> str:
         return found
 
     home = Path.home()
-    candidates = sorted(
+    codex_home = Path(os.environ.get("CODEX_HOME") or (home / ".codex"))
+    local = Path(os.environ.get("LOCALAPPDATA", str(home / "AppData/Local")))
+    # The standalone installer, the Microsoft Store app, then the desktop app's copies (newest first).
+    candidates = [
+        local / "Programs" / "OpenAI" / "Codex" / "bin" / "codex.exe",
+        codex_home / "packages" / "standalone" / "current" / "bin" / "codex.exe",
+        *_store_codex_from_registry(),
+    ]
+    desktop = local / "OpenAI" / "Codex" / "bin"
+    candidates += sorted(
+        [desktop / "codex.exe", *desktop.glob("*/codex.exe")],
+        key=lambda path: path.stat().st_mtime if path.is_file() else 0.0,
+        reverse=True,
+    )
+    candidates += sorted(
         (home / ".vscode" / "extensions").glob("openai.chatgpt-*/bin/windows-x86_64/codex.exe"),
         reverse=True,
     )
     candidates += [
         home / ".codex" / ".sandbox-bin" / "codex.exe",
         Path(os.environ.get("APPDATA", str(home / "AppData/Roaming"))) / "npm" / "codex.cmd",
+        local / "Microsoft" / "WinGet" / "Links" / "codex.exe",
         home / ".local" / "bin" / "codex",
     ]
     for path in candidates:
         if path.is_file():
             return str(path)
+
+    store = _store_codex_from_powershell()
+    if store is not None:
+        return str(store)
 
     raise FileNotFoundError("codex CLI not found on PATH or standard install locations.")
 

@@ -741,6 +741,19 @@ class WebLauncherControllerTests(unittest.TestCase):
              mock.patch.object(overlay_mod, "_process_image_name", return_value="other.exe"):
             self.assertEqual(overlay_mod.find_attila_hwnd(), 0)
 
+    def test_simple_mode_accepts_custom_nearby_rival_count(self) -> None:
+        ctrl = self._simple("codex")
+        res = ctrl.set_simple_options({"count": 7})
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["state"]["simple"]["count"], 7)
+        self.assertEqual(res["state"]["simple"]["max_count"], web_app.simple_mode.MAX_AUTO_RIVALS)
+        # Invalid counts (0, negative, bool, above max) are ignored and leave 7 intact.
+        for bad in (0, -3, True, web_app.simple_mode.MAX_AUTO_RIVALS + 1, "8"):
+            ctrl.set_simple_options({"count": bad})
+            self.assertEqual(ctrl.get_state()["simple"]["count"], 7)
+        # Persisted custom count reloads cleanly.
+        self.assertEqual(web_app.simple_mode.load_prefs()["count"], 7)
+
 
 if __name__ == "__main__":
     unittest.main()

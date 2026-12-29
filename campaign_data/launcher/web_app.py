@@ -24,7 +24,7 @@ except ImportError:  # pragma: no cover - non-Windows
     winsound = None  # type: ignore[assignment]
 
 import app_paths
-from ai_agent import model_catalog
+from ai_agent import doctor, model_catalog
 from ai_agent.faction_ai import config
 from ai_agent.faction_ai.faction_lore import get_faction_description
 from game_controler.start_game_continue.launch_continue import is_attila_running
@@ -266,6 +266,8 @@ class WebLauncherController(simple_mode.SimpleModeMixin):
         tk_app.rebuild_ai_levels(self.model_catalog)
         self.model_status = self._model_status_text()
         self._models_refreshing = False
+        self.doctor_report: dict[str, Any] | None = None
+        self._doctor_running = False
 
         self.active_courts: list[str] = []
         self.histories: dict[str, list[dict[str, Any]]] = {}
@@ -384,6 +386,82 @@ class WebLauncherController(simple_mode.SimpleModeMixin):
 
         threading.Thread(target=work, name="refresh-models", daemon=True).start()
         return {"ok": True}
+
+    def run_doctor(self, refresh_models: bool = True) -> dict[str, Any]:
+        """Run one-click AI + game/bridge diagnostics in the background (uses zero model quota)."""
+        with self._lock:
+            if self._doctor_running:
+                return {"ok": True, "already_running": True}
+            self._doctor_running = True
+            if refresh_models:
+                self._models_refreshing = True
+                self.model_status = "Models · checking " + ", ".join(profiles.AGENTS) + "…"
+            checks_snapshot = (
+                list(self.checks)
+                if bool(self.raw and self.checked_profile == self._check_signature_unlocked())
+                else []
+            )
+            cached_catalog = self.model_catalog
+        self._notify_change()
+
+        def work() -> None:
+            fresh_catalog = cached_catalog
+            if refresh_models:
+                fresh = model_catalog.discover_all()
+                with self._lock:
+                    if not self.closing:
+                        self.model_catalog = model_catalog.merge_catalog(self.model_catalog, fresh)
+                        try:
+                            model_catalog.save_cache(_model_cache_file(), self.model_catalog)
+                        except OSError:
+                            pass
+                        tk_app.rebuild_ai_levels(self.model_catalog)
+                        self.model_status = self._model_status_text()
+                        if self._simple() and self.phase in ("idle", "checking"):
+                            self._sync_simple_ai_unlocked()
+                        fresh_catalog = self.model_catalog
+            report = doctor.run_doctor(
+                catalog=fresh_catalog,
+                preflight_checks=checks_snapshot,
+            )
+            with self._lock:
+                self._doctor_running = False
+                if refresh_models:
+                    self._models_refreshing = False
+                if self.closing:
+                    return
+                self.doctor_report = report
+            self._notify_change()
+
+        threading.Thread(target=work, name="run-doctor", daemon=True).start()
+        return {"ok": True}
+
+    def _doctor_state_unlocked(self, current_checks: bool) -> dict[str, Any] | None:
+        if self.doctor_report is None:
+            return None
+        report = dict(self.doctor_report)
+        game_checks = doctor.diagnose_preflight_checks(list(self.checks) if current_checks else [])
+        report["game_checks"] = game_checks
+        ready_ai = int(report.get("ready_ai_count") or 0)
+        total_ai = int(report.get("total_ai_count") or len(doctor.AGENTS))
+        failed_game = [item for item in game_checks if item["status"] != "ok"]
+        bridge_failed = any(item.get("action") == "install_bridge" for item in failed_game)
+        if ready_ai == 0:
+            report["ok"] = False
+            report["headline"] = "No AI app is ready yet — set up at least one provider below."
+            report["headline_tone"] = "error"
+        elif failed_game:
+            report["ok"] = False
+            if bridge_failed:
+                report["headline"] = f"{ready_ai} of {total_ai} AI apps ready · Game bridge needs installation."
+            else:
+                report["headline"] = f"{ready_ai} of {total_ai} AI apps ready · {len(failed_game)} game check(s) need attention."
+            report["headline_tone"] = "warn"
+        else:
+            report["ok"] = True
+            report["headline"] = f"All systems ready · {ready_ai} of {total_ai} AI apps available."
+            report["headline_tone"] = "good"
+        return report
 
     def _first_model(self, agent: str) -> str | None:
         names = [m["model"] for m in model_catalog.models_for(self.model_catalog, agent) if m.get("model")]
@@ -2543,6 +2621,8 @@ class WebLauncherController(simple_mode.SimpleModeMixin):
             "model_status": self.model_status,
             "model_errors": self._model_errors() or "Every CLI answered.",
             "models_refreshing": self._models_refreshing,
+            "doctor_report": self._doctor_state_unlocked(current_checks),
+            "doctor_running": self._doctor_running,
             "models_by_agent": models_by_agent,
             "ai_levels": ai_levels,
             "prompts": prompt_items,
@@ -2691,6 +2771,9 @@ class _WebJsApi:
 
     def refresh_models(self) -> dict[str, Any]:
         return self._c.refresh_models()
+
+    def run_doctor(self, refresh_models: bool = True) -> dict[str, Any]:
+        return self._c.run_doctor(refresh_models=bool(refresh_models))
 
     def get_memory_limits(self) -> dict[str, Any]:
         return self._c.get_memory_limits()

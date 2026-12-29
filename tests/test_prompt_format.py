@@ -152,7 +152,7 @@ class MemoryAndFollowupTests(unittest.TestCase):
             "combat_history": ["turn=9|army=Alexander|captured=false|distance_to_target_before_after=[9.8,0.0]|stalled_attempts=2"],
             "declined_deals": {"peace": "england", "trade_agreement": "france 500g, wales (not possible)"},
             "last_order_results": [{"order_counts": {"move_army": 2}, "dispatched": ["2x move_to: dispatched"], "failures": [{"reason": "x"}]}],
-            "recent_history": ["Turn 8: Unverified: T8: marched"],
+            "recent_history": ["Turn 8: Planned: T8: marched"],
         })
         self.assertEqual(memory, before)
 

@@ -50,11 +50,19 @@ def messages(folder: Path, recipient: str, *, include_read: bool = False) -> lis
     return [(path, message) for path, message in _read_messages(paths) if message.get("recipient") == recipient]
 
 
-def court_history(folder: Path, faction: str, since_turn: int) -> list[dict[str, Any]]:
+def court_history(
+    folder: Path,
+    faction: str,
+    since_turn: int,
+    *,
+    until_turn: int | None = None,
+) -> list[dict[str, Any]]:
     return [
         message for _, message in _read_messages(list((folder / "read").glob("*.json")))
         if message.get("live") is True and faction in (message.get("sender"), message.get("recipient"))
-        and isinstance(message.get("turn"), int) and message["turn"] >= since_turn
+        and isinstance(message.get("turn"), int) and not isinstance(message.get("turn"), bool)
+        and message["turn"] >= since_turn
+        and (until_turn is None or message["turn"] <= until_turn)
     ]
 
 
@@ -64,6 +72,7 @@ def thread(
     faction_b: str,
     *,
     since_turn: int | None = None,
+    until_turn: int | None = None,
     include_unread: bool = True,
 ) -> list[dict[str, Any]]:
     """Return ordered messages exchanged between `faction_a` and `faction_b`."""
@@ -76,8 +85,11 @@ def thread(
         if {message.get("sender"), message.get("recipient")} != pair:
             continue
         msg_turn = message.get("turn")
-        if since_turn is not None and isinstance(msg_turn, int) and msg_turn < since_turn:
-            continue
+        if isinstance(msg_turn, int) and not isinstance(msg_turn, bool):
+            if since_turn is not None and msg_turn < since_turn:
+                continue
+            if until_turn is not None and msg_turn > until_turn:
+                continue
         result.append(message)
     return result
 
@@ -105,6 +117,27 @@ def mark_read(
                 path.replace(archive / path.name)
             except FileNotFoundError:
                 pass
+
+
+def max_recorded_turn(folder: Path) -> int:
+    """Return the highest integer turn found in mailbox messages, or 0 if none."""
+    if not folder.is_dir():
+        return 0
+    highest = 0
+    candidates = list(folder.glob("*.json"))
+    read_dir = folder / "read"
+    if read_dir.is_dir():
+        candidates.extend(read_dir.glob("*.json"))
+    for path in candidates:
+        try:
+            message = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(message, dict):
+            msg_turn = message.get("turn")
+            if isinstance(msg_turn, int) and not isinstance(msg_turn, bool) and msg_turn > highest:
+                highest = msg_turn
+    return highest
 
 
 def prune_future_turns(folder: Path, reloaded_turn: int) -> int:
