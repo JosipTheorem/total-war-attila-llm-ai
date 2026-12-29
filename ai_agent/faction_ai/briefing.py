@@ -2961,6 +2961,8 @@ def build_briefing(
             item["faction"] = ev_fac
         if ev_reg and "region" not in item:
             item["region"] = ev_reg
+        if battle_obj and char_to_faction.get(battle_obj.get("defender_cqi")) == faction_key:
+            item.update(char_cqi=battle_obj["defender_cqi"], faction=faction_key, defence=battle_obj.get("defender_battle_result"))
 
         # Collapse duplicate battle/event records (e.g. attacker + defender firing two identical CharacterCompletedBattle entries)
         dedup_sig = (
@@ -2970,6 +2972,7 @@ def build_briefing(
             item.get("faction") if ev_name != "CharacterCompletedBattle" else None,
             item.get("other_faction"),
             item.get("str"),
+            item["char_cqi"] if "defence" in item else None,
         )
         if dedup_sig in seen_event_sigs:
             continue
