@@ -351,8 +351,11 @@ def attach_chat_context(
     ]
     out = dict(briefing)
     if include_court_chat:
+        since_turn = int(since_court_turn or 0)
+        if config.COURT_HISTORY_TURNS > 0 and turn_num > 0:
+            since_turn = min(since_turn, max(1, turn_num - config.COURT_HISTORY_TURNS + 1))
         court_history = [
-            m for m in diplomatic_chat.court_history(chat_dir, faction_key, int(since_court_turn or 0))
+            m for m in diplomatic_chat.court_history(chat_dir, faction_key, since_turn)
             if isinstance(m.get("turn"), int) and m["turn"] <= turn_num
         ]
         if court_history:
@@ -701,16 +704,25 @@ def check_fronts(
 
 
 def ask_front_agents(asks: list[tuple[TurnSession, str]]) -> tuple[list[dict[str, Any]], dict[str, int] | None]:
-    """All questions at the same time. Returns each answer with its time, and the tokens of all of them together."""
+    """All questions at the same time. Returns each answer with its time, and the tokens of all of them together.
+
+    A front whose agent fails changes nothing; the others count. Only if all fail is that an error.
+    """
     def ask(item: tuple[TurnSession, str]) -> dict[str, Any]:
         agent, prompt = item
         text = prompt if agent.uses_custom_system_prompt or agent.has_context else f"{agent.system_prompt}\n\n{prompt}"
         started = time.monotonic()
-        answer = agent.plan_prompt(text)["plan"]
+        try:
+            answer = agent.plan_prompt(text)["plan"]
+        except Exception as exc:  # noqa: BLE001
+            agent.close()  # a later question to this front goes to a new agent
+            return {"answer": {}, "seconds": round(time.monotonic() - started, 2), "usage": None, "error": str(exc)}
         return {"answer": answer, "seconds": round(time.monotonic() - started, 2), "usage": agent.last_usage}
 
     with ThreadPoolExecutor(max_workers=max(1, len(asks)), thread_name_prefix="front") as pool:
         replies = list(pool.map(ask, asks))
+    if replies and all("error" in reply for reply in replies):
+        raise RuntimeError(replies[0]["error"])
     usage: dict[str, int] = {}
     for reply in replies:
         for name, value in (reply["usage"] or {}).items():
@@ -758,8 +770,9 @@ def start_front_agents(session: TurnSession, count: int) -> list[TurnSession]:
     if session.draft_seconds is not None:
         limit = min(limit, max(config.FRONT_AGENT_MIN_TIMEOUT_S, session.draft_seconds))
     timeout = min(session.timeout, config.provider_timeout(session.agent, limit))
+    front_model, front_thinking = config.resolve_front_agent_ai(session.agent, session.model, session.thinking)
     agents = [TurnSession(
-        agent=session.agent, model=session.model, thinking=session.thinking, timeout=timeout, steps_budget=1,
+        agent=session.agent, model=front_model, thinking=front_thinking, timeout=timeout, steps_budget=1,
         system_prompt=front_checks.build_front_system_prompt(),
     ) for _ in range(max(0, count))]
     for agent in agents:
@@ -2966,6 +2979,9 @@ def run_faction_turn(
             our["home_region"] = memory["home_region"]
         if isinstance(our_f, dict) and "treasury_change_last_turn" in our_f:
             our["treasury_change_last_turn"] = our_f["treasury_change_last_turn"]
+        for key in ("income", "expenses", "net_income"):  # the last finished round's totals, read only at turn start
+            if isinstance(our_f, dict) and key in our_f:
+                our.setdefault(key, our_f[key])
         show_unfinished_orders(memory, refreshed, replaced={
             o.get("cqi") for o in valid_orders if o.get("type") in REPLACING_ORDERS
         })

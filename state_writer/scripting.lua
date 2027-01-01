@@ -2425,6 +2425,15 @@ local function run_single_action(cm, model, world, action)
                         local ok_pj, pj = pcall(json.decode, n_info.pool_json)
                         if ok_pj and type(pj) == "table" then
                             n_info.pool = pj
+                            local db = resolve_global("twase")
+                            if type(db) == "table" and type(db.unit) == "function" then
+                                for _, option in ipairs(pj) do
+                                    local ok_u, unit = pcall(db.unit, option.key)
+                                    if ok_u and type(unit) == "table" then
+                                        option.upkeep_cost, option.create_time = unit.upkeep_cost, unit.create_time
+                                    end
+                                end
+                            end
                         end
                         n_info.pool_json = nil
                     end

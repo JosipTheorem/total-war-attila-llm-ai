@@ -1227,6 +1227,8 @@
     $("set-strategic_plan_interval").value = st.strategic_plan_interval || "Off";
     $("set-strategic_thinking").value = st.strategic_thinking || "Match faction";
     $("set-max_steps").value = st.max_steps || "3";
+    $("set-plan_ahead").value = st.plan_ahead || "early";
+    $("set-front_agent_mode").value = st.front_agent_mode || "same";
     setSelectOptions($("set-overlay_hotkey"), CFG.overlay_hotkeys, st.overlay_hotkey || "F9");
 
     const boolKeys = [
@@ -2096,7 +2098,7 @@
     for (const k of [
       "thinking", "ollama_num_ctx", "prompt",
       "auto_battle", "auto_diplomacy", "construction",
-      "strategic_plan_interval", "strategic_thinking", "max_steps", "overlay_hotkey",
+      "strategic_plan_interval", "strategic_thinking", "max_steps", "plan_ahead", "front_agent_mode", "overlay_hotkey",
     ]) {
       $(`set-${k}`).addEventListener("change", async (e) => {
         const res = await api().update_settings({ [k]: e.target.value });

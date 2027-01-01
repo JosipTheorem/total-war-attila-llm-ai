@@ -916,7 +916,8 @@ class SessionWorker:
             "strategic_plan_interval": profile.strategic_plan_interval,
             "strategic_thinking": profile.strategic_thinking,
             "strategic_plan_async": profile.strategic_plan_async,
-            "max_steps": profile.max_steps, "memory_limits": profile.memory_limits,
+            "max_steps": profile.max_steps, "plan_ahead": profile.plan_ahead,
+            "front_agent_mode": profile.front_agent_mode, "memory_limits": profile.memory_limits,
             "debug_order_reasons": profile.debug_order_reasons,
             "debug_keep_bridge_results": profile.debug_keep_bridge_results,
             "interactive": profile.interactive, "lock_native_diplomacy": profile.lock_native_diplomacy,
@@ -933,6 +934,8 @@ class SessionWorker:
             "STRATEGIC_PLAN_INTERVAL": profile.strategic_plan_interval,
             "STRATEGIC_THINKING": profile.strategic_thinking,
             "STRATEGIC_PLAN_ASYNC": profile.strategic_plan_async,
+            "PLAN_AHEAD": profile.plan_ahead,
+            "FRONT_AGENT_MODE": profile.front_agent_mode,
             "DEBUG_ORDER_REASONS": profile.debug_order_reasons,
             "DEBUG_KEEP_BRIDGE_RESULTS": profile.debug_keep_bridge_results,
         }

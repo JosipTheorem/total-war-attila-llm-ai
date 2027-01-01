@@ -960,7 +960,8 @@ def record_turn_observations(
         c_units = int(ca.get("unit_count") or 0)
         c_val = int(ca.get("army_value") or 0)
         val_drop = p_val > 0 and c_val <= int(p_val * 0.55)
-        unit_drop = p_units >= 4 and c_units <= p_units - 3
+        # The value follows the strength of the units: fewer units with the same value were only combined.
+        unit_drop = p_units >= 4 and c_units <= p_units - 3 and (not p_val or c_val < p_val * 0.9)
         if val_drop or unit_drop:
             _append_milestone(
                 milestones,

@@ -245,6 +245,8 @@ SETTING_HELP: dict[str, str] = {
     "strategic_plan_interval": "How often each faction makes a deeper big-picture plan (goals, wars, alliances).",
     "strategic_thinking": "Thinking level for that strategic plan. 'Match faction' uses the faction's own level.",
     "max_steps": "How many times the AI may look at the result of its orders and re-plan within one turn. More = smarter reactions, more tokens.",
+    "plan_ahead": "'early' drafts each AI's turn in advance for faster turns and runs parallel front checks when the map changes. 'off' plans fresh only when the faction's turn starts.",
+    "front_agent_mode": "Model used by parallel front-check agents in early-draft mode. 'faster' steps heavy models (Opus, Astra, Neon) down to a faster mid-tier model of the same provider.",
     "overlay_hotkey": "Key that opens the Diplomatic Court overlay on top of Attila.",
     "backup": "Keep up to 5 rolling copies of the selected save before launching.",
     "interactive": "When a battle, dilemma or other popup appears for you, the AI waits until you resolve it.",
@@ -864,6 +866,7 @@ class Launcher:
             "game_root", "save_dir", "save_name", "campaign_folder", "player", "agent",
             "model", "thinking", "imperial_mode", "construction", "auto_battle", "auto_diplomacy", "prompt",
             "strategic_plan_interval", "strategic_thinking", "max_steps",
+            "plan_ahead", "front_agent_mode",
             "overlay_hotkey", "ollama_num_ctx",
         ):
             self.vars[name] = tk.StringVar()
@@ -1637,6 +1640,8 @@ class Launcher:
             ("strategic_plan_interval", "Strategic plan", ("Off", "Every 3 turns", "Every 5 turns", "Every 7 turns")),
             ("strategic_thinking", "Strategy thinking", ("Match faction", "low", "medium", "high")),
             ("max_steps", "Re-plans per turn", ("1", "2", "3", "4", "5")),
+            ("plan_ahead", "Early turn drafting", config.PLAN_AHEAD_MODES),
+            ("front_agent_mode", "Front-check agents", config.FRONT_AGENT_MODES),
             ("overlay_hotkey", "Overlay hotkey", overlay_mod.OVERLAY_HOTKEYS),
         )
         for row, (key, label, choices) in enumerate(rule_fields):
@@ -1857,6 +1862,10 @@ class Launcher:
                 var.set("Match faction" if not st else str(st))
             elif key == "max_steps":
                 var.set(str(self.raw.get(key, config.MAX_TURN_STEPS)))
+            elif key == "plan_ahead":
+                var.set(str(self.raw.get(key, config.PLAN_AHEAD)))
+            elif key == "front_agent_mode":
+                var.set(str(self.raw.get(key, config.FRONT_AGENT_MODE)))
             elif key == "ollama_num_ctx":
                 size = self.raw.get(key, config.OLLAMA_NUM_CTX)
                 var.set(next((lbl for lbl, n in profiles.OLLAMA_CONTEXT_CHOICES.items() if n == size), str(size)))

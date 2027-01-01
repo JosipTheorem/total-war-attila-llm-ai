@@ -520,6 +520,9 @@ def validate_orders(
         otype = order.get("type")
         if otype == "upgrade_building":
             otype = "construct_building"
+        if otype == "offer_peace" and (order.get("offer_gold") or order.get("demand_gold")):
+            otype = "propose_deal"  # only a deal can carry the gold
+            order = {**order, "type": otype, "actions": ["peace"]}
 
         if otype in DIPLOMACY_ORDER_TYPES:
             target = order.get("target_faction_key")
@@ -925,7 +928,8 @@ def validate_orders(
             cur_units = int(army.get("unit_count") or 0)
             max_units = int(army.get("max_units") or 20)
             if cur_units + rec_done >= max_units:
-                rejected.append({"order": order, "reason": f"army {cqi} is already at unit cap ({cur_units}/{max_units})"})
+                ordered = f" units + {rec_done} ordered this turn" if rec_done else ""
+                rejected.append({"order": order, "reason": f"army {cqi} is already at unit cap ({cur_units}{ordered}/{max_units})"})
                 continue
             rec_opts = army.get("recruit_options")
             if not isinstance(rec_opts, list):
@@ -2642,7 +2646,9 @@ def submit_batches(
         if a.get("type") in ("move_to", "join_garrison") and _is_int(a.get("character_cqi"))
     }
     acks: list[dict[str, Any]] = []
-    new_army_acks: list[dict[str, Any]] = []  # returned last: callers pair batches and acks by position
+    # Recruits of new armies go last in both lists: callers pair batches and acks by position.
+    new_army_batches: list[dict[str, Any]] = []
+    new_army_acks: list[dict[str, Any]] = []
     saw_move_to = False
     saw_stance_flip = False
     saw_attack = False
@@ -2676,6 +2682,7 @@ def submit_batches(
         if is_siege_followup and undefended_fallback_cqis:
             acts = [action for action in acts if action.get("character_cqi") not in undefended_fallback_cqis]
             if not acts:
+                acks.append({"command_id": batch["command_id"], "status": "skipped", "actions": []})
                 continue
             batch = {**batch, "actions": acts}
         if is_siege_followup and siege_wait_s > 0:
@@ -2843,6 +2850,7 @@ def submit_batches(
                                 "ok": isinstance(rec_res, dict) and rec_res.get("ok") is True,
                                 "message": str(rec_res.get("message") or "") if isinstance(rec_res, dict) else "",
                             })
+                new_army_batches.append(rec_batch)
                 new_army_acks.append(rec_ack)
         if muster_dependencies:
             muster_confirmed.update(_observed_muster(ack))
@@ -2869,4 +2877,5 @@ def submit_batches(
             saw_siege_attack = True
         if is_propose_deal_batch:
             saw_propose_deal = True
+    batches.extend(new_army_batches)
     return acks + new_army_acks

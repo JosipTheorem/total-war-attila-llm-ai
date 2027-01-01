@@ -20,6 +20,7 @@ from . import config
 QUIET_S = 0.2  # nothing may change for this long
 MIN_QUIET_READS = 4
 READ_GAP_S = 0.03
+OPEN_BATTLE_LIMIT_S = 10.0  # an attack sent while a battle is open is lost, and the game still answers ok
 
 _MOVE_ACTIONS = ("move_to", "join_garrison", "attack")
 _MOVE_ORDERS = ("move_army", "attack_army", "attack_settlement")
@@ -106,7 +107,7 @@ def attack_started(
     clock: Callable[[], float] = time.monotonic,
     **paths: Any,
 ) -> bool:
-    """Pause between consecutive attack batches until the previous attacker has left its tile (or up to `limit_s`)."""
+    """Pause between consecutive attack batches until the previous attacker has left its tile and no battle is open."""
     if not config.SETTLE_CHECKS or limit_s <= 0:
         if limit_s > 0:
             sleep_fn(limit_s)
@@ -127,13 +128,17 @@ def attack_started(
         return False
     deadline = clock() + limit_s
     reader = read or (lambda watch: read_characters(watch, timeout_s=min(3.0, max(0.3, deadline - clock())), **paths))
+    battle_open = False
     while clock() < deadline:
         try:
             chars, pending = reader([prev_cqi])
         except (OSError, RuntimeError, TimeoutError, ValueError, KeyError):
             break
         ch = chars.get(prev_cqi) or {}
-        if pending or ch.get("exists") is False or (ch.get("x"), ch.get("y")) != prev_xy:
+        if pending:
+            if not battle_open:
+                battle_open, deadline = True, clock() + OPEN_BATTLE_LIMIT_S
+        elif battle_open or ch.get("exists") is False or (ch.get("x"), ch.get("y")) != prev_xy:
             return True
         if (rest := deadline - clock()) > 0:
             sleep_fn(min(READ_GAP_S, rest))

@@ -1091,7 +1091,7 @@ def _attach_recruit_options(
             if cost <= 0 or cost > treasury:
                 continue
             seen_keys.add(ukey)
-            uinfo = db_units.get(ukey) or {}
+            uinfo = db_units.get(ukey) or entry  # db_units has only units already on the map or in the levy pool
             low_k = ukey.lower()
             is_instant = (
                 bool(entry.get("instant"))

@@ -159,6 +159,8 @@ class Profile:
     strategic_thinking: str | None = config.STRATEGIC_THINKING
     strategic_plan_async: bool = config.STRATEGIC_PLAN_ASYNC
     max_steps: int = config.MAX_TURN_STEPS
+    plan_ahead: str = config.PLAN_AHEAD
+    front_agent_mode: str = config.FRONT_AGENT_MODE
     debug_order_reasons: bool = config.DEBUG_ORDER_REASONS
     debug_keep_bridge_results: bool = config.DEBUG_KEEP_BRIDGE_RESULTS
     overlay_hotkey: str = "F9"
@@ -250,6 +252,8 @@ def builtin_profile(preset: str = "mk1212") -> dict[str, Any]:
         "strategic_thinking": config.STRATEGIC_THINKING,
         "strategic_plan_async": config.STRATEGIC_PLAN_ASYNC,
         "max_steps": config.MAX_TURN_STEPS,
+        "plan_ahead": config.PLAN_AHEAD,
+        "front_agent_mode": config.FRONT_AGENT_MODE,
         "debug_order_reasons": config.DEBUG_ORDER_REASONS,
         "debug_keep_bridge_results": config.DEBUG_KEEP_BRIDGE_RESULTS,
         "overlay_hotkey": "F9",
@@ -320,6 +324,12 @@ def resolve_profile(raw: dict[str, Any]) -> Profile:
     max_steps_raw = values.get("max_steps", config.MAX_TURN_STEPS)
     if type(max_steps_raw) is not int or not 1 <= max_steps_raw <= 5:
         raise ValueError("Max intra-turn steps must be an integer between 1 and 5.")
+    plan_ahead_raw = values.get("plan_ahead", config.PLAN_AHEAD)
+    if plan_ahead_raw not in config.PLAN_AHEAD_MODES:
+        raise ValueError(f"Invalid plan-ahead mode: {plan_ahead_raw!r}.")
+    front_mode_raw = values.get("front_agent_mode", config.FRONT_AGENT_MODE)
+    if front_mode_raw not in config.FRONT_AGENT_MODES:
+        raise ValueError(f"Invalid front-agent mode: {front_mode_raw!r}.")
     return Profile(
         _profile_id(values["name"]), preset, _path(values["game_root"], "Game root"),
         _path(values["save_dir"], "Save directory"), save, _key(values["campaign_folder"], "campaign folder"),
@@ -336,6 +346,8 @@ def resolve_profile(raw: dict[str, Any]) -> Profile:
         strat_thinking_raw,
         _bool(values.get("strategic_plan_async", config.STRATEGIC_PLAN_ASYNC), "Async strategic review"),
         max_steps_raw,
+        plan_ahead_raw,
+        front_mode_raw,
         _bool(values.get("debug_order_reasons", config.DEBUG_ORDER_REASONS), "Debug order reasons"),
         _bool(values.get("debug_keep_bridge_results", config.DEBUG_KEEP_BRIDGE_RESULTS), "Debug keep bridge results"),
         _choice(values.get("overlay_hotkey", "F9"), "overlay hotkey", OVERLAY_HOTKEYS),

@@ -859,12 +859,26 @@ class CodexSession:
                     self.last_usage = dict(self._app.last_usage) if self._app.last_usage else None
                     self.app_build = self._app.app_build
                     return reply
-            except (OSError, RuntimeError, ValueError, TimeoutError):
+            except TimeoutError:
                 if self._app is not None:
                     self._app.close(kill=True)
                     self._app = None
                 self._use_app_server = False
-                if self._step > 0 or self._closed:  # closed by another thread: no new call after a stop
+                raise
+            except (OSError, RuntimeError) as exc:
+                if self._app is not None:
+                    self._app.close(kill=True)
+                    self._app = None
+                self._use_app_server = False
+                msg = str(exc)
+                from ai_agent.usage_limits import is_usage_limit
+
+                if (
+                    self._step > 0
+                    or self._closed
+                    or msg.startswith(("codex turn failed:", "codex turn/start error:"))
+                    or is_usage_limit(msg)
+                ):
                     raise
                 self.thread_id = None  # the app-server's thread is gone with it: `codex exec` starts a new one
         executable = find_codex()

@@ -64,6 +64,8 @@ STRING_SETTING_KEYS: tuple[str, ...] = (
     "strategic_plan_interval",
     "strategic_thinking",
     "max_steps",
+    "plan_ahead",
+    "front_agent_mode",
     "overlay_hotkey",
     "ollama_num_ctx",
 )
@@ -586,6 +588,10 @@ class WebLauncherController(simple_mode.SimpleModeMixin):
                 self.vars[key] = "Match faction" if not st else str(st)
             elif key == "max_steps":
                 self.vars[key] = str(self.raw.get(key, config.MAX_TURN_STEPS))
+            elif key == "plan_ahead":
+                self.vars[key] = str(self.raw.get(key, config.PLAN_AHEAD))
+            elif key == "front_agent_mode":
+                self.vars[key] = str(self.raw.get(key, config.FRONT_AGENT_MODE))
             elif key == "ollama_num_ctx":
                 size = self.raw.get(key, config.OLLAMA_NUM_CTX)
                 self.vars[key] = next(

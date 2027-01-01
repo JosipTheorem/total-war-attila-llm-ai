@@ -123,6 +123,8 @@ MAX_COMBAT_HISTORY: int = 8
 MAX_DIPLOMACY_NOTES: int = 8
 MAX_COURT_ROUNDS: int = 8
 CHAT_HISTORY_TURNS: int = 2
+# Letters between AI courts shown again in the prompt, in turns. 0 = only those since the court's last turn.
+COURT_HISTORY_TURNS: int = 8
 
 # Straight-line planning hint for field battles; the game decides who joins. MK 1212, 28 Dec 2026: an enemy army
 # 7.3 tiles from the target joined, our own army at 8.6 did not.
@@ -168,6 +170,44 @@ TRADE_PROBE_INTERVAL_TURNS: int = 5
 #                    sent as drafted (impossible ones are skipped) and only army orders can still be changed (default).
 PLAN_AHEAD_MODES = ("off", "early")
 PLAN_AHEAD: str = "early"
+# Model choice for parallel front-check agents in "early" mode:
+#   "same"   -> use the faction's own model and thinking level (default).
+#   "faster" -> step heavy frontier models down to a smaller/faster model of the same provider (low thinking).
+FRONT_AGENT_MODES = ("same", "faster")
+FRONT_AGENT_MODE: str = "same"
+
+
+def resolve_front_agent_ai(
+    agent: str,
+    model: str | None,
+    thinking: str | None,
+    *,
+    mode: str | None = None,
+) -> tuple[str | None, str | None]:
+    """Return (model, thinking) for parallel front-check agents."""
+    chosen = (mode or FRONT_AGENT_MODE or "same").strip().lower()
+    if chosen != "faster":
+        return model, thinking
+    ag = (agent or "").strip().lower()
+    m = (model or "").strip()
+    ml = m.lower()
+    if ag == "claude":
+        if "opus" in ml:
+            return "sonnet", "low"
+        if "sonnet" in ml:
+            return "haiku", "low"
+        return m or "haiku", "low"
+    if ag == "codex":
+        if any(k in ml for k in ("astra", "sol")) or not m:
+            return "gpt-6.1-terra", "low"
+        return m, "low"
+    if ag == "agy":
+        if "neon" in ml:
+            return "gemini-4-carbon-low", "low"
+        if "carbon" in ml or not m:
+            return "gemini-helium-low", "low"
+        return m, "low"
+    return model, thinking
 # Longest wait for one front agent. They answered in 2-18 s in the recorded runs; twice one hung until the full timeout.
 # Then the question goes to a new process or to the drafting session. The limit is the time this turn's draft took, at
 # least FRONT_AGENT_MIN_TIMEOUT_S, so that slow models and high thinking levels get more.

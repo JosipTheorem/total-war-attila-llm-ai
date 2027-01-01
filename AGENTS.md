@@ -9,6 +9,13 @@
 - Distinguish documented APIs, offline tests and real in-game tests. Never invent
   telemetry, costs, reachability, faction keys, model availability or passing results.
 
+## How we work
+
+- Simple, elegant code. Fix the cause with the smallest change. No bloat.
+- Prompts for the LLM rulers give information, not orders, so they think for themselves. Orders are rare exceptions.
+- When a prompt causes a problem, reword or cut what is there. Add text only when really needed, never blocks of it.
+- Prove changes in the real game. Run unit tests only when asked.
+
 ## Repo Layout & Key Landmines
 
 - `state_reader/` & `state_writer/` (Lua + x86 `state_writer.dll`): file-IPC bridge. Never re-enable `routed_in_battle()` or `body_guard_casulties()` in `state_reader/scripting.lua` (post-battle `0xc0000005` crashes). After editing Lua or rebuilding `state_writer.dll`, re-sync via `python state_writer/install.py --install --with-state-reader` (add `--lua-only` if Attila is open and only `.lua` changed).
@@ -31,4 +38,3 @@
   logins; no separately billed API fallback or subscription proxy by default.
 - Do not overwrite third-party packs or campaign entry points. Check active mod
   load order and actual game root before proposing installed paths.
-- Test safety-relevant changes with `python -m unittest discover -s tests -v`.
